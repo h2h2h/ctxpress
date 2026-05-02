@@ -1,0 +1,177 @@
+# 客户端集成调研：Claude Code / OpenCode
+
+> Phase 1 必须正确适配这两个客户端。本文记录它们的 API 行为、接入方式、
+> 已知坑点。
+
+---
+
+## 一、Claude Code (CC)
+
+### 1.1 接入方式
+
+```bash
+export ANTHROPIC_BASE_URL=http://127.0.0.1:5757
+claude
+```
+
+或永久化：
+
+```bash
+alias claudevc='ANTHROPIC_BASE_URL=http://127.0.0.1:5757 claude'
+```
+
+也支持其他 Anthropic 标准环境变量：
+
+| 变量 | 用途 |
+|---|---|
+| `ANTHROPIC_BASE_URL` | 改 base URL |
+| `ANTHROPIC_API_KEY` | API key（透传到上游）|
+| `ANTHROPIC_AUTH_TOKEN` | 部分版本支持的 OAuth token |
+
+### 1.2 API 格式
+
+CC 走 **Anthropic Messages API**：
+
+- `POST /v1/messages`
+- 请求体顶层 keys：`model`, `system`, `messages`, `tools`, `stream`,
+  `max_tokens`, `metadata`, `tool_choice`, `betas` 等；
+- `system` 是字符串或 `[{type:"text", text:"...", cache_control:{...}}]` 列表；
+- `tools` 是 `[{name, description, input_schema}]`；
+- `messages` 中 `content` 可以是字符串，也可以是 block 数组（含
+  `text`/`tool_use`/`tool_result`/`image`/`thinking` 等 type）。
+
+### 1.3 关键行为
+
+- **Prompt cache 极度依赖**：CC 的 system prompt + tool definitions 极
+  长（~15K token），靠 `cache_control: {type: "ephemeral"}` 复用。
+  **任何破坏前缀字节序的 mutation 都会让 cache miss，反而省 token**。
+- **流式默认开启**：`stream: true`，SSE 事件类型多（`message_start`,
+  `content_block_start`, `content_block_delta`, `content_block_stop`,
+  `message_delta`, `message_stop`, `ping`）。
+- **Tool use 链很长**：一次会话 50+ tool calls 是常态，每个 tool result
+  会作为新的 user message 加入历史。
+- **`/compact` 命令**：CC 自带的客户端侧压缩。压缩后 system prompt 可能
+  会变（包含一段"前面对话的摘要"）—— **会话识别需要鲁棒**。
+
+### 1.4 已知踩坑（来自 virtual-context 经验）
+
+- Node.js Anthropic SDK 对 SSE 字节级敏感——代理**绝对不能**解码再重编码。
+- CC 在 tool use 期间可能发起 `interrupted` 状态的请求，需要正确处理
+  非流式 / 错误路径。
+- `metadata.user_id` 字段对会话识别**不稳定**——CC 不一定每次都带。
+
+---
+
+## 二、OpenCode (OC)
+
+### 2.1 项目背景
+
+[OpenCode](https://github.com/sst/opencode) 是 SST 团队仿 Claude Code 的
+开源 CLI Agent。**支持多 provider**，默认走 Anthropic 但可配置 OpenAI、
+Gemini、本地模型等。
+
+> 注意：本文档中的 "OpenCode" 指 sst/opencode，不是 [virtual-context 仓库
+> 里的 openclaw 插件](../../projects/virtual-context/virtual_context/openclaw/)。
+
+### 2.2 接入方式
+
+OpenCode 的 provider 配置在 `opencode.json` / `opencode.jsonc`：
+
+```jsonc
+{
+  "provider": {
+    "anthropic": {
+      "options": {
+        "baseURL": "http://127.0.0.1:5757"
+      }
+    }
+  }
+}
+```
+
+或环境变量（与 Anthropic SDK 一致）：
+
+```bash
+ANTHROPIC_BASE_URL=http://127.0.0.1:5757 opencode
+```
+
+如果用户用 OpenAI provider：
+
+```bash
+OPENAI_BASE_URL=http://127.0.0.1:5757 opencode
+```
+
+### 2.3 API 格式
+
+取决于 provider。Phase 1 重点支持：
+
+- **Anthropic provider** → 同 § 1.2；
+- **OpenAI provider** → OpenAI Chat Completions：
+  - `POST /v1/chat/completions`
+  - 顶层：`model`, `messages`, `tools`, `stream`, `temperature` 等；
+  - `messages` 包含 `system` / `user` / `assistant` / `tool` 角色；
+  - 工具调用通过 `assistant.tool_calls` 字段返回；
+  - 流式 SSE 事件结构与 Anthropic 不同（OpenAI 是 `data: {...}\n\n`，
+    内容增量在 `choices[0].delta.content`）。
+
+### 2.4 关键行为
+
+- 兼容 OpenAI 标准的客户端众多（如 [LiteLLM](https://litellm.ai/)
+  路由后的请求）—— Phase 1 的 OpenAI Chat 适配应能直接服务这一大类用户。
+- OpenCode 也支持 **OpenAI Responses API**（`/v1/responses`）—— Phase 1
+  暂不适配，后续按需。
+
+### 2.5 已知问题
+
+- OpenCode 的 prompt cache 实现取决于上游 provider。我们仅做透传，让
+  上游处理。
+- OpenCode 的 system prompt 不一定每轮都相同（用户可能 `/init` 重置）—
+  会话识别需要兜底策略。
+
+---
+
+## 三、其他可被 Phase 1 覆盖到的客户端
+
+由于 Phase 1 适配的是**协议**而非"具体客户端"，理论上所有走 Anthropic
+Messages 或 OpenAI Chat 协议的客户端都能开箱即用：
+
+| 客户端 | 协议 | 接入方式 |
+|---|---|---|
+| Cursor | OpenAI Chat（部分版本支持自定义 endpoint） | OPENAI_BASE_URL（受 Cursor 限制） |
+| Cline | 多 provider | 在 Cline 设置里改 base URL |
+| Continue.dev | 多 provider | 在 config.json 改 endpoint |
+| 直接用 anthropic-py / openai-py 的脚本 | 标准 SDK | 改 SDK 的 `base_url` 参数 |
+| LiteLLM proxy | OpenAI Chat | 把 LiteLLM 的上游指向 ctxpress |
+
+不在 Phase 1 范围（但会自然兼容）：
+- Aider（Anthropic / OpenAI / 其他）
+- Plandex（OpenAI）
+
+---
+
+## 四、Phase 1 验证清单
+
+启动 ctxpress proxy 后，按下表逐项验证：
+
+| 客户端 | 验证项 | 预期 |
+|---|---|---|
+| `curl` 直发 Anthropic 格式 | 字节相等转发 | 无差异 |
+| `curl` 直发 OpenAI 格式 | 字节相等转发 | 无差异 |
+| 真实 CC 会话（5 分钟）| 完整 5+ tool calls 不出错 | 行为完全一致；TUI 看到事件 |
+| 真实 OC 会话（Anthropic provider）| 同上 | 同上 |
+| 真实 OC 会话（OpenAI provider）| 同上 | 同上 |
+| CC `/compact` 后继续 | 会话能继续（即使 session_id 漂移）| 不阻断对话 |
+| CC `/init` 后开新会话 | TUI 看到第二个会话 | session 列表 +1 |
+
+---
+
+## 五、未解问题（Phase 1 启动前需要确认）
+
+- [ ] OpenCode 默认 provider 在最新版本里是 Anthropic 还是别的？
+- [ ] OpenCode 是否会带 `User-Agent` 标识自己？这能用来辅助会话识别。
+- [ ] CC 的 betas / extended-thinking header 行为是否需要透传？默认应
+      该原样转发。
+- [ ] Anthropic 最新的 prompt caching v2（多 breakpoint）我们的 cache_hint
+      analyzer 是否能识别？
+
+这些问题在 RFC 实施 M1（Hello Proxy）阶段通过实测确认。
