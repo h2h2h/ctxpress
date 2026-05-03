@@ -36,6 +36,7 @@ class TurnRecord:
     usage: TokenUsage | None
     status_code: int
     response_chars: int
+    response_preview: str
     error: str | None
 
 
@@ -112,6 +113,7 @@ class MemoryStore:
                 usage=ev.usage,
                 status_code=ev.status_code,
                 response_chars=ev.response_text_chars,
+                response_preview=ev.response_preview,
                 error=ev.error,
             )
         )

@@ -17,6 +17,7 @@ class SessionList(ListView):
         height: 1fr;
         border: round $primary;
         padding: 0;
+        align-vertical: top;
     }
     SessionList > ListItem {
         padding: 0 1;

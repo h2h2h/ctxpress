@@ -240,6 +240,7 @@ async def _forward_buffered(
             status_code=resp.status_code,
             usage=accum.snapshot() if fmt_name != "unknown" else None,
             response_text_chars=accum.text_chars,
+            response_preview=accum.preview,
             error=None if 200 <= resp.status_code < 400 else f"http_{resp.status_code}",
         )
     )
@@ -302,6 +303,7 @@ async def _forward_streaming(
                     status_code=resp.status_code,
                     usage=accum.snapshot(),
                     response_text_chars=accum.text_chars,
+                    response_preview=accum.preview,
                     error=(
                         None
                         if 200 <= resp.status_code < 400

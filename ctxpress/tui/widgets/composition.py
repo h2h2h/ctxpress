@@ -21,7 +21,7 @@ _BAR_WIDTH = 28
 class CompositionPanel(Static):
     DEFAULT_CSS = """
     CompositionPanel {
-        height: 8;
+        height: 9;
         border: round $primary;
         padding: 0 1;
     }
@@ -56,7 +56,7 @@ class CompositionPanel(Static):
             line.append(f"  {fmt_pct(value, total):>6}", style="dim")
             lines.append(line)
 
-        # Trailing meta-info row.
+        # Trailing meta-info row 1: high-level counts.
         meta = Text()
         meta.append(
             f"  {a.tool_count} tool defs   "
@@ -65,4 +65,56 @@ class CompositionPanel(Static):
             style="dim italic",
         )
         lines.append(meta)
+
+        # Trailing meta-info row 2: CC-style sub-buckets — only emit when
+        # at least one of them is non-zero so the panel doesn't get noisy
+        # for plain OpenAI Chat traffic.
+        sub = self._sub_breakdown_line(a)
+        if sub is not None:
+            lines.append(sub)
         self.update(Text("\n").join(lines))
+
+    @staticmethod
+    def _sub_breakdown_line(a: PayloadAnalysis) -> Text | None:
+        chunks: list[tuple[str, str, str]] = []  # (label, value, style)
+        if a.mcp_tool_count:
+            chunks.append(
+                (
+                    "MCP",
+                    f"{a.mcp_tool_count}t {fmt_tokens(a.mcp_tool_tokens)}",
+                    "magenta",
+                )
+            )
+        if a.system_reminder_count:
+            chunks.append(
+                (
+                    "<reminder>",
+                    f"{a.system_reminder_count}× {fmt_tokens(a.system_reminder_tokens)}",
+                    "magenta",
+                )
+            )
+        if a.tool_use_block_count:
+            chunks.append(
+                (
+                    "tool_use",
+                    f"{a.tool_use_block_count}× {fmt_tokens(a.tool_use_tokens)}",
+                    "yellow",
+                )
+            )
+        if a.tool_result_block_count:
+            chunks.append(
+                (
+                    "tool_result",
+                    f"{a.tool_result_block_count}× {fmt_tokens(a.tool_result_tokens)}",
+                    "cyan",
+                )
+            )
+        if not chunks:
+            return None
+        line = Text("  ", style="dim")
+        for i, (label, value, style) in enumerate(chunks):
+            if i:
+                line.append("  ·  ", style="dim")
+            line.append(f"{label} ", style=style)
+            line.append(value, style="dim")
+        return line

@@ -266,3 +266,6 @@ def test_events_emitted_for_lifecycle(proxy_with_recorder):
     assert e.usage.cache_read_input_tokens == 20
     assert e.usage.output_tokens == 5
     assert e.response_text_chars == len("hi")
+    # The streamed text fragments are captured into a preview so the
+    # inspector can show what the assistant actually said this turn.
+    assert e.response_preview == "hi"

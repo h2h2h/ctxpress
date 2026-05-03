@@ -75,6 +75,91 @@ def anthropic_body() -> dict:
 
 
 @pytest.fixture
+def cc_like_body() -> dict:
+    """Mimics a Claude Code request shape:
+
+    - multi-block `system` with cache_control on the static block
+    - mix of built-in and MCP tools (mcp__ prefix) with cache_control on the
+      last built-in tool (the cache breakpoint)
+    - first user message wrapped in <system-reminder> (CLAUDE.md + date)
+    - subsequent turns with tool_use / tool_result blocks
+    """
+    return {
+        "model": "claude-sonnet-4-20250514",
+        "max_tokens": 4096,
+        "stream": True,
+        "system": [
+            {
+                "type": "text",
+                "text": "Attribution header text",
+            },
+            {
+                "type": "text",
+                "text": "Static core instructions (cached globally for all CC users).",
+                "cache_control": {"type": "ephemeral"},
+            },
+            {
+                "type": "text",
+                "text": "Dynamic suffix — output style, MCP instructions.",
+            },
+        ],
+        "tools": [
+            {
+                "name": "Bash",
+                "description": "Run shell commands.",
+                "input_schema": {"type": "object"},
+            },
+            {
+                "name": "Read",
+                "description": "Read a file.",
+                "input_schema": {"type": "object"},
+                "cache_control": {"type": "ephemeral"},
+            },
+            {
+                "name": "mcp__custom__search",
+                "description": "Search via MCP.",
+                "input_schema": {"type": "object"},
+            },
+        ],
+        "messages": [
+            {
+                "role": "user",
+                "content": (
+                    "<system-reminder>\n"
+                    "# claudeMd\nAlways write tests.\n"
+                    "# currentDate\n2026-05-03\n"
+                    "</system-reminder>"
+                ),
+            },
+            {"role": "user", "content": "Fix the auth bug"},
+            {
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "tu_1",
+                        "name": "Bash",
+                        "input": {"command": "ls /repo"},
+                    }
+                ],
+            },
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "tu_1",
+                        "content": "src/main.py\nsrc/auth.py\n",
+                    }
+                ],
+            },
+            {"role": "assistant", "content": "I see the auth module."},
+            {"role": "user", "content": "Now show me /src/auth.py"},
+        ],
+    }
+
+
+@pytest.fixture
 def openai_body() -> dict:
     return {
         "model": "gpt-4o-mini",

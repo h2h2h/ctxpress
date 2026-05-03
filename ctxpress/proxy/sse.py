@@ -87,6 +87,9 @@ def _parse_block(block: bytes) -> _SSEEvent | None:
 # ---------------------------------------------------------------------------
 
 
+_RESPONSE_PREVIEW_MAX_CHARS = 500
+
+
 class UsageAccumulator:
     def __init__(self, format_name: str) -> None:
         self._fmt = format_name
@@ -95,6 +98,8 @@ class UsageAccumulator:
         self._cache_create = 0
         self._cache_read = 0
         self._text_chars = 0
+        self._preview_buf: list[str] = []
+        self._preview_len = 0
 
     def feed_event(self, ev: _SSEEvent) -> None:
         if not ev.data:
@@ -120,7 +125,9 @@ class UsageAccumulator:
             if isinstance(content, list):
                 for blk in content:
                     if isinstance(blk, dict) and blk.get("type") == "text":
-                        self._text_chars += len(blk.get("text", "") or "")
+                        text = blk.get("text", "") or ""
+                        self._text_chars += len(text)
+                        self._capture_preview(text)
         elif self._fmt == "openai-chat":
             self._merge_openai_usage(body.get("usage"))
             choices = body.get("choices")
@@ -132,6 +139,7 @@ class UsageAccumulator:
                     content = msg.get("content")
                     if isinstance(content, str):
                         self._text_chars += len(content)
+                        self._capture_preview(content)
 
     # ----------------------------------------------------------- anthropic
 
@@ -148,6 +156,7 @@ class UsageAccumulator:
             t = delta.get("text")
             if isinstance(t, str):
                 self._text_chars += len(t)
+                self._capture_preview(t)
 
     def _merge_anthropic_usage(self, usage) -> None:
         if not isinstance(usage, dict):
@@ -174,6 +183,7 @@ class UsageAccumulator:
                 content = delta.get("content")
                 if isinstance(content, str):
                     self._text_chars += len(content)
+                    self._capture_preview(content)
         self._merge_openai_usage(obj.get("usage"))
 
     def _merge_openai_usage(self, usage) -> None:
@@ -204,6 +214,22 @@ class UsageAccumulator:
     @property
     def text_chars(self) -> int:
         return self._text_chars
+
+    @property
+    def preview(self) -> str:
+        # Buffered as separate fragments to avoid quadratic concat in hot path.
+        return "".join(self._preview_buf)
+
+    def _capture_preview(self, fragment: str) -> None:
+        if self._preview_len >= _RESPONSE_PREVIEW_MAX_CHARS or not fragment:
+            return
+        remaining = _RESPONSE_PREVIEW_MAX_CHARS - self._preview_len
+        if len(fragment) <= remaining:
+            self._preview_buf.append(fragment)
+            self._preview_len += len(fragment)
+        else:
+            self._preview_buf.append(fragment[:remaining])
+            self._preview_len += remaining
 
 
 def _as_int(v) -> int:

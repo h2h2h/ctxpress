@@ -74,6 +74,41 @@ def test_openai_usage_accumulator_tracks_cached_tokens():
     assert accum.text_chars == len("hi there")
 
 
+def test_accumulator_captures_response_preview():
+    """Inspector needs to show the assistant's reply, not just its length."""
+    accum = UsageAccumulator("anthropic")
+    parser = SSEParser()
+    stream = (
+        b'event: content_block_delta\n'
+        b'data: {"type":"content_block_delta","delta":{"type":"text_delta",'
+        b'"text":"Hello "}}\n\n'
+        b'event: content_block_delta\n'
+        b'data: {"type":"content_block_delta","delta":{"type":"text_delta",'
+        b'"text":"world. Here is your answer."}}\n\n'
+    )
+    for ev in parser.feed(stream):
+        accum.feed_event(ev)
+    assert accum.text_chars == len("Hello world. Here is your answer.")
+    assert accum.preview == "Hello world. Here is your answer."
+
+
+def test_accumulator_caps_preview_at_500_chars():
+    accum = UsageAccumulator("anthropic")
+    parser = SSEParser()
+    big = "x" * 1000
+    payload = (
+        b'event: content_block_delta\n'
+        b'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"'
+        + big.encode()
+        + b'"}}\n\n'
+    )
+    for ev in parser.feed(payload):
+        accum.feed_event(ev)
+    assert accum.text_chars == 1000
+    assert len(accum.preview) == 500
+    assert accum.preview == "x" * 500
+
+
 def test_accumulator_tolerates_garbage():
     accum = UsageAccumulator("anthropic")
     parser = SSEParser()

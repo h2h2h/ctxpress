@@ -9,7 +9,9 @@ from ctxpress.observe.events import (
     PayloadAnalysis,
     RequestEnd,
     RequestStart,
+    SystemBlockBreakdown,
     TokenUsage,
+    ToolBreakdown,
 )
 from ctxpress.observe.tokens import EstimateCounter, TiktokenCounter, TokenCounter, build_counter
 
@@ -23,8 +25,10 @@ __all__ = [
     "PayloadAnalyzer",
     "RequestEnd",
     "RequestStart",
+    "SystemBlockBreakdown",
     "TiktokenCounter",
     "TokenCounter",
     "TokenUsage",
+    "ToolBreakdown",
     "build_counter",
 ]

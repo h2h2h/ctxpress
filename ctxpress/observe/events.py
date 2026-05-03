@@ -32,6 +32,30 @@ class MessageBreakdown:
     has_cache_control: bool
     preview: str  # first ~200 chars, newlines stripped
     block_kinds: tuple[str, ...] = ()  # e.g. ("text",) or ("tool_use", "text")
+    # CC injects metadata as user messages whose body starts with
+    # `<system-reminder>` (CLAUDE.md, current date, skill list, MCP delta,
+    # memory prefetch results, …). Treat them as a distinct sub-category so
+    # the inspector and composition panel can highlight them.
+    is_system_reminder: bool = False
+
+
+@dataclass(frozen=True)
+class SystemBlockBreakdown:
+    """One element of a multi-block `system` array (Anthropic shape)."""
+
+    index: int
+    tokens: int
+    char_length: int
+    has_cache_control: bool
+    preview: str
+
+
+@dataclass(frozen=True)
+class ToolBreakdown:
+    name: str
+    tokens: int
+    has_cache_control: bool
+    is_mcp: bool  # CC convention: MCP-installed tools have names like "mcp__..."
 
 
 @dataclass(frozen=True)
@@ -60,6 +84,21 @@ class PayloadAnalysis:
     cache_hint: CacheHint = field(default_factory=CacheHint)
     tool_count: int = 0
 
+    # Sub-category accounting — fully describable as "what's inside the
+    # already-counted buckets". Lets the inspector show the granular
+    # CC-style breakdown (system-reminders, MCP tools, tool_use vs
+    # tool_result blocks within messages, …) without re-parsing the body.
+    system_blocks: tuple[SystemBlockBreakdown, ...] = ()
+    tools: tuple[ToolBreakdown, ...] = ()
+    mcp_tool_count: int = 0
+    mcp_tool_tokens: int = 0
+    system_reminder_count: int = 0
+    system_reminder_tokens: int = 0
+    tool_use_block_count: int = 0
+    tool_use_tokens: int = 0
+    tool_result_block_count: int = 0
+    tool_result_tokens: int = 0
+
 
 class Event:
     """Marker base class for events emitted on the bus."""
@@ -85,4 +124,5 @@ class RequestEnd(Event):
     status_code: int
     usage: TokenUsage | None = None
     response_text_chars: int = 0
+    response_preview: str = ""  # first ~500 chars of assistant text, for inspector
     error: str | None = None

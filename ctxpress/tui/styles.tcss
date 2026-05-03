@@ -5,10 +5,7 @@ Screen {
 }
 
 #main-grid {
-    layout: grid;
-    grid-size: 2 1;
-    grid-columns: 28 1fr;
-    grid-gutter: 0 1;
+    layout: horizontal;
     height: 1fr;
     padding: 0 1;
 }
@@ -16,4 +13,6 @@ Screen {
 #right-pane {
     layout: vertical;
     height: 1fr;
+    width: 1fr;
+    margin-left: 1;
 }

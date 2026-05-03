@@ -73,6 +73,61 @@ def test_analyzer_handles_empty_body(estimate_counter):
     assert a.cache_hint.expects_cache is False
 
 
+def test_analyzer_cc_breakdown_system_blocks(estimate_counter, cc_like_body):
+    fmt = AnthropicFormat()
+    a = PayloadAnalyzer(estimate_counter).analyze(cc_like_body, fmt)
+
+    # Three system blocks in the multi-block `system` array.
+    assert len(a.system_blocks) == 3
+    # Middle block (static core) carries cache_control.
+    assert [b.has_cache_control for b in a.system_blocks] == [False, True, False]
+    # Tokens for the system bucket equal the sum of the per-block tokens.
+    assert a.system_tokens == sum(b.tokens for b in a.system_blocks)
+    # CacheHint counts every cache_control breakpoint we saw.
+    assert a.cache_hint.breakpoints >= 2  # one in system, one in tools
+
+
+def test_analyzer_cc_breakdown_mcp_tools(estimate_counter, cc_like_body):
+    fmt = AnthropicFormat()
+    a = PayloadAnalyzer(estimate_counter).analyze(cc_like_body, fmt)
+
+    assert a.tool_count == 3
+    assert a.mcp_tool_count == 1
+    assert a.mcp_tool_tokens > 0
+    # Cache breakpoint sits on the last built-in tool ("Read").
+    assert any(t.has_cache_control and t.name == "Read" for t in a.tools)
+    assert any(t.is_mcp and t.name == "mcp__custom__search" for t in a.tools)
+
+
+def test_analyzer_cc_breakdown_message_subtypes(estimate_counter, cc_like_body):
+    fmt = AnthropicFormat()
+    a = PayloadAnalyzer(estimate_counter).analyze(cc_like_body, fmt)
+
+    # The first user message body is a <system-reminder> envelope.
+    assert a.system_reminder_count == 1
+    assert a.system_reminder_tokens > 0
+    # Per-message flag must mirror that.
+    reminders = [m for m in a.per_message if m.is_system_reminder]
+    assert len(reminders) == 1
+
+    # We have 1 tool_use block (assistant turn 2) and 1 tool_result block.
+    assert a.tool_use_block_count == 1
+    assert a.tool_use_tokens > 0
+    assert a.tool_result_block_count == 1
+    assert a.tool_result_tokens > 0
+
+
+def test_analyzer_cc_current_message_is_last_user(estimate_counter, cc_like_body):
+    fmt = AnthropicFormat()
+    a = PayloadAnalyzer(estimate_counter).analyze(cc_like_body, fmt)
+    # Last user message is the plain "Now show me /src/auth.py" — NOT the
+    # system-reminder envelope, even though that one is also role=user.
+    last = a.per_message[-1]
+    assert last.role == "user"
+    assert "auth.py" in last.preview
+    assert a.current_message_tokens == last.tokens
+
+
 def test_analyzer_message_preview_strips_newlines(estimate_counter):
     body = {
         "system": "x",

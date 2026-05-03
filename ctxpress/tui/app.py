@@ -12,7 +12,7 @@ import logging
 
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Vertical
+from textual.containers import Horizontal, Vertical
 
 from ctxpress.config import Config
 from ctxpress.observe.bus import EventBus
@@ -64,7 +64,7 @@ class MonitorApp(App):
             listen=self._title_listen,
             upstream=self._title_upstream,
         )
-        with Vertical(id="main-grid"):
+        with Horizontal(id="main-grid"):
             yield SessionList()
             with Vertical(id="right-pane"):
                 yield BudgetBar()

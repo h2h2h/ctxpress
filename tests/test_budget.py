@@ -42,6 +42,7 @@ def _turn(
         usage=usage,
         status_code=200,
         response_chars=0,
+        response_preview="",
         error=None,
     )
 
