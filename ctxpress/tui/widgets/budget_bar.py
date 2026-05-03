@@ -37,12 +37,12 @@ class BudgetBar(Static):
         self._used = used
         if budget and budget > 0:
             self._budget = budget
-        self._render()
+        self._redraw()
 
     def on_mount(self) -> None:
-        self._render()
+        self._redraw()
 
-    def _render(self) -> None:
+    def _redraw(self) -> None:
         ratio = self._used / self._budget if self._budget else 0.0
         if ratio >= 0.85:
             colour = "red"

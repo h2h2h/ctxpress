@@ -33,13 +33,13 @@ class StatusHeader(Static):
     def update_counts(self, sessions: int, turns: int) -> None:
         self._sessions = sessions
         self._turns = turns
-        self._render()
+        self._redraw()
 
     def on_mount(self) -> None:
-        self._render()
-        self.set_interval(1.0, self._render)
+        self._redraw()
+        self.set_interval(1.0, self._redraw)
 
-    def _render(self) -> None:
+    def _redraw(self) -> None:
         runtime = fmt_relative(self._started)
         line1 = Text()
         line1.append("● ", style="bold green")

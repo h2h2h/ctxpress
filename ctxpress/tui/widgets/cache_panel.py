@@ -27,12 +27,12 @@ class CachePanel(Static):
     def update_usage(self, usage: TokenUsage | None, hint: CacheHint) -> None:
         self._usage = usage
         self._hint = hint
-        self._render()
+        self._redraw()
 
     def on_mount(self) -> None:
-        self._render()
+        self._redraw()
 
-    def _render(self) -> None:
+    def _redraw(self) -> None:
         u = self._usage
         if u is None:
             line = Text()

@@ -34,12 +34,12 @@ class CompositionPanel(Static):
 
     def update_analysis(self, analysis: PayloadAnalysis | None) -> None:
         self._analysis = analysis
-        self._render()
+        self._redraw()
 
     def on_mount(self) -> None:
-        self._render()
+        self._redraw()
 
-    def _render(self) -> None:
+    def _redraw(self) -> None:
         a = self._analysis
         if a is None or a.total_tokens == 0:
             self.update(Text("Waiting for first request…", style="dim"))
