@@ -77,7 +77,9 @@ class MonitorApp(App):
     def on_mount(self) -> None:
         self.set_interval(self._refresh_interval, self._refresh)
 
-    def on_session_list_selected(self, message: SessionList.Selected) -> None:
+    def on_session_list_session_changed(
+        self, message: SessionList.SessionChanged
+    ) -> None:
         self._selected_session = message.session_id
         # Refresh immediately so the right-pane updates without waiting for tick.
         self._refresh()

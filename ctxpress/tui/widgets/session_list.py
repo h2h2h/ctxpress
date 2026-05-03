@@ -14,18 +14,27 @@ class SessionList(ListView):
     DEFAULT_CSS = """
     SessionList {
         width: 28;
+        height: 1fr;
         border: round $primary;
         padding: 0;
     }
     SessionList > ListItem {
         padding: 0 1;
+        height: auto;
     }
     SessionList > ListItem.--highlight {
         background: $accent 30%;
     }
     """
 
-    class Selected(Message):
+    class SessionChanged(Message):
+        """Emitted when the highlighted session changes (cursor move OR
+        mouse click). Distinct name from ``ListView.Selected`` —
+        defining a nested ``Selected`` here would shadow the parent's
+        message class and break ListView's internal click dispatch
+        (``ListView.Selected`` is constructed with three positional args
+        whereas ours only took one)."""
+
         def __init__(self, session_id: str | None) -> None:
             super().__init__()
             self.session_id = session_id
@@ -74,7 +83,14 @@ class SessionList(ListView):
         return self._session_ids[self.index]
 
     def on_list_view_highlighted(self, event: ListView.Highlighted) -> None:
-        self.post_message(self.Selected(self.current_session_id))
+        self.post_message(self.SessionChanged(self.current_session_id))
+
+    def on_list_view_selected(self, event: ListView.Selected) -> None:
+        # Mouse click / Enter posts ListView.Selected. Treat it the same
+        # as a highlight change so single-click navigation works even when
+        # the highlighted item didn't actually change (e.g. clicking the
+        # currently-active session re-asserts the selection).
+        self.post_message(self.SessionChanged(self.current_session_id))
 
 
 def _render_session(sess: SessionState) -> Text:

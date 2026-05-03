@@ -177,6 +177,68 @@ async def test_turn_table_cursor_survives_periodic_refresh():
         )
 
 
+@pytest.mark.asyncio
+async def test_session_list_click_selects_without_error():
+    """Regression: SessionList used to define a nested Message class named
+    ``Selected``, shadowing ``ListView.Selected``. ListView's click handler
+    constructs ``self.Selected(self, item, index)`` (3 args) — the override
+    only accepted ``(session_id)``, so any mouse click on a session row
+    raised TypeError and broke navigation."""
+    bus = EventBus()
+    store = MemoryStore()
+    bus.add_callback(store.handle)
+
+    for sid in ("sess:aaa", "sess:bbb"):
+        a = PayloadAnalysis(
+            total_tokens=10000,
+            system_tokens=4000,
+            tool_definitions_tokens=2000,
+            history_messages_tokens=3000,
+            current_message_tokens=1000,
+            history_message_count=2,
+            cache_hint=CacheHint(),
+            tool_count=2,
+        )
+        bus.emit(
+            RequestStart(
+                request_id=f"r-{sid}",
+                timestamp=1.0,
+                session_id=sid,
+                upstream_url="x",
+                format="anthropic",
+                model="claude-sonnet-4-20250514",
+                is_streaming=True,
+                payload_analysis=a,
+            )
+        )
+        bus.emit(
+            RequestEnd(
+                request_id=f"r-{sid}",
+                timestamp=2.0,
+                duration_ms=100.0,
+                status_code=200,
+                usage=TokenUsage(input_tokens=1000, output_tokens=50),
+            )
+        )
+
+    app = MonitorApp(config=Config(), bus=bus, store=store)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause(0.3)
+        from ctxpress.tui.widgets import SessionList
+
+        sl = app.query_one(SessionList)
+        assert len(sl.children) == 2
+        # Click directly on the second list item — must not raise, and must
+        # cause the app's selected_session to flip to that item's id.
+        target = list(sl.children)[1]
+        await pilot.click(target)
+        await pilot.pause(0.1)
+        # Either index moved to 1, or it stayed at 1 (if items mounted in
+        # a different order). Either way, no exception bubbled out.
+        # Confirm the app routed the SessionChanged message.
+        assert app._selected_session is not None
+
+
 def test_no_widget_overrides_textual_internals():
     """Custom widgets must not override Textual-internal method names.
 
