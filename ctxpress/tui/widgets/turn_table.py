@@ -26,6 +26,11 @@ class TurnTable(DataTable):
         super().__init__(id="turn-table", zebra_stripes=True, cursor_type="row")
         self.border_title = "Recent Turns"
         self._initialized = False
+        # Cache of the request_ids currently rendered (most-recent-first).
+        # Used so that the periodic TUI refresh can skip the expensive
+        # clear+re-add (which also resets the row cursor and prevented users
+        # from navigating past the first row).
+        self._turn_ids: tuple[str, ...] = ()
 
     def on_mount(self) -> None:
         if self._initialized:
@@ -45,8 +50,19 @@ class TurnTable(DataTable):
     def update_turns(self, turns: list[TurnRecord]) -> None:
         if not self._initialized:
             self.on_mount()
+
+        new_ids = tuple(t.request_id for t in reversed(turns))
+        if new_ids == self._turn_ids:
+            # No change — nothing to repaint, and (importantly) we leave the
+            # user's row cursor where it is.
+            return
+
+        # Save the request_id under the cursor so we can restore it after
+        # rebuild — even if a new turn just arrived and shifted everything
+        # down by one row.
+        previously_selected = self._cursor_request_id()
+
         self.clear()
-        # Most recent first.
         for i, t in enumerate(reversed(turns), 1):
             self.add_row(
                 str(i),
@@ -59,6 +75,25 @@ class TurnTable(DataTable):
                 fmt_duration_ms(t.duration_ms),
                 key=t.request_id,
             )
+        self._turn_ids = new_ids
+
+        if previously_selected and previously_selected in new_ids:
+            try:
+                self.move_cursor(
+                    row=new_ids.index(previously_selected), animate=False
+                )
+            except Exception:
+                pass
+
+    def _cursor_request_id(self) -> str | None:
+        if self.row_count == 0:
+            return None
+        try:
+            row = self.cursor_row or 0
+            key = self.coordinate_to_cell_key((row, 0)).row_key
+            return key.value
+        except Exception:
+            return None
 
 
 def _in_tokens(t: TurnRecord) -> int:

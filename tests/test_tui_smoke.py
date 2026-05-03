@@ -107,6 +107,76 @@ async def test_monitor_app_renders_after_a_turn_arrives():
         assert table.row_count == 1
 
 
+@pytest.mark.asyncio
+async def test_turn_table_cursor_survives_periodic_refresh():
+    """The 10Hz refresh used to call clear() + add_row() unconditionally,
+    which reset the row cursor every tick. The user could move down to
+    Turn 2, but ~100ms later the cursor bounced back to Turn 1.
+
+    Regression check: after moving the cursor, run several refresh cycles
+    with the same data; the cursor must stay put.
+    """
+    store = MemoryStore()
+    bus = EventBus()
+    bus.add_callback(store.handle)
+
+    for i in range(5):
+        analysis = PayloadAnalysis(
+            total_tokens=10000 + i * 1000,
+            system_tokens=4000,
+            tool_definitions_tokens=2000,
+            history_messages_tokens=3000 + i * 1000,
+            current_message_tokens=1000,
+            history_message_count=i,
+            cache_hint=CacheHint(),
+            tool_count=2,
+        )
+        bus.emit(
+            RequestStart(
+                request_id=f"req-{i}",
+                timestamp=1.0 + i,
+                session_id="sess:abc",
+                upstream_url="x",
+                format="anthropic",
+                model="claude-sonnet-4-20250514",
+                is_streaming=True,
+                payload_analysis=analysis,
+            )
+        )
+        bus.emit(
+            RequestEnd(
+                request_id=f"req-{i}",
+                timestamp=2.0 + i,
+                duration_ms=100.0,
+                status_code=200,
+                usage=TokenUsage(input_tokens=100 + i * 10, output_tokens=50),
+            )
+        )
+
+    app = MonitorApp(config=Config(), bus=bus, store=store)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause(0.2)
+        from ctxpress.tui.widgets import TurnTable
+
+        table = app.query_one(TurnTable)
+        assert table.row_count == 5
+
+        # Drive the cursor directly — focus order depends on widget layout
+        # but the bug we're guarding against is independent of which widget
+        # has focus.
+        table.move_cursor(row=2, animate=False)
+        await pilot.pause(0.05)
+        assert table.cursor_row == 2
+
+        # Several refresh cycles pass with no new data; cursor must hold.
+        for _ in range(5):
+            await pilot.pause(0.15)
+
+        assert table.cursor_row == 2, (
+            f"cursor bounced from row 2 back to {table.cursor_row}"
+        )
+
+
 def test_no_widget_overrides_textual_internals():
     """Custom widgets must not override Textual-internal method names.
 
