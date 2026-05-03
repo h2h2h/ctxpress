@@ -41,20 +41,37 @@
 - [`docs/roadmap.md`](docs/roadmap.md) — 路线图
 - [`docs/research/`](docs/research/) — 调研笔记（virtual-context、客户端集成方式）
 
-## 快速开始（设计中）
+## 快速开始
 
 ```bash
-# 启动代理（默认 127.0.0.1:5757，上游为 Anthropic）
-ctxpress proxy --upstream https://api.anthropic.com
+# 1) 安装（开发模式 + 测试依赖）
+uv venv --python 3.11
+uv pip install -e ".[dev]"
 
-# 让 Claude Code 走代理
+# 2) 启动代理 + TUI（默认上游 Anthropic，监听 127.0.0.1:5757）
+ctxpress
+# 或：仅启动代理（守护模式，不开 TUI）
+ctxpress proxy
+
+# 3) 让 Claude Code 走代理（另开终端）
 ANTHROPIC_BASE_URL=http://127.0.0.1:5757 claude
 
-# 另开一个终端，启动 TUI 监控
-ctxpress monitor
+# OpenCode（Anthropic provider）：
+ANTHROPIC_BASE_URL=http://127.0.0.1:5757 opencode
+# OpenCode（OpenAI provider）：
+OPENAI_BASE_URL=http://127.0.0.1:5757 opencode
+
+# 切换上游：
+ctxpress --upstream https://api.openai.com
 ```
 
-> 上述命令是 Phase 1 设计目标，尚未实现。
+```bash
+# 跑测试
+pytest -q
+```
+
+完整配置项见 `ctxpress.yaml.example`，Phase 1 完整设计见
+[`docs/rfc/0001-phase1-proxy-monitor.md`](docs/rfc/0001-phase1-proxy-monitor.md)。
 
 ## 灵感来源与差异化
 

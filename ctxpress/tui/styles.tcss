@@ -1,0 +1,19 @@
+/* ctxpress — global TUI stylesheet. */
+
+Screen {
+    background: $surface;
+}
+
+#main-grid {
+    layout: grid;
+    grid-size: 2 1;
+    grid-columns: 28 1fr;
+    grid-gutter: 0 1;
+    height: 1fr;
+    padding: 0 1;
+}
+
+#right-pane {
+    layout: vertical;
+    height: 1fr;
+}

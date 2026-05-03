@@ -69,7 +69,10 @@ target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM"]
-ignore = ["E501"]
+# E501 — handled by line-length already; SIM105 — `try/except/pass` is a
+# deliberate pattern in TUI render paths and proxy bypass hot loops where we
+# never want a malformed event to bubble up.
+ignore = ["E501", "SIM105"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

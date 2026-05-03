@@ -1,0 +1,33 @@
+# ctxpress — example configuration. Copy to ctxpress.yaml and edit.
+# Every field has a default; this file shows the full schema.
+
+listen:
+  host: 127.0.0.1
+  port: 5757
+
+upstream:
+  # Default upstream when the client doesn't override via X-Ctxpress-Upstream.
+  # Use https://api.openai.com for OpenCode + OpenAI provider.
+  url: https://api.anthropic.com
+  timeout_s: 600
+
+token_counter:
+  # "tiktoken" is more accurate; "estimate" is char_len/4 with no extra deps.
+  type: tiktoken
+  fallback: estimate
+
+observe:
+  # Per-session ring-buffer size for in-memory turn history.
+  max_requests_in_memory: 1000
+  # SQLite persistence is wired but disabled in Phase 1.
+  persist:
+    enabled: false
+    path: .ctxpress/events.db
+
+tui:
+  # When true, `ctxpress` (default subcommand) opens the TUI alongside the proxy.
+  # Use `ctxpress proxy` or `--no-tui` for headless / daemon mode.
+  enabled: true
+  refresh_hz: 10
+
+log_level: INFO
