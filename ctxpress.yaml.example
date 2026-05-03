@@ -30,4 +30,14 @@ tui:
   enabled: true
   refresh_hz: 10
 
+context_window:
+  # Fallback when no built-in heuristic matches.
+  default: 200000
+  # Per-model overrides. Match by case-insensitive model-id prefix.
+  # Useful when you've enabled a beta context-extension header (e.g. Claude
+  # Sonnet 4.5 with the 1M-token beta) — ctxpress can't detect that header
+  # automatically.
+  per_model_prefix: {}
+    # claude-sonnet-4-5: 1000000
+
 log_level: INFO

@@ -32,11 +32,22 @@ class BudgetBar(Static):
         self.border_title = "Context Window"
         self._used = 0
         self._budget = DEFAULT_CONTEXT_WINDOW
+        self._source = "estimate"  # "estimate" | "upstream"
+        self._model = ""
 
-    def update_budget(self, used: int, budget: int | None = None) -> None:
+    def update_budget(
+        self,
+        used: int,
+        budget: int | None = None,
+        *,
+        source: str = "estimate",
+        model: str = "",
+    ) -> None:
         self._used = used
         if budget and budget > 0:
             self._budget = budget
+        self._source = source
+        self._model = model
         self._redraw()
 
     def on_mount(self) -> None:
@@ -58,6 +69,14 @@ class BudgetBar(Static):
         line1.append(f"{fmt_tokens(self._budget)}", style="bold")
         line1.append("   ", style="dim")
         line1.append(f"{ratio*100:5.1f}%", style=f"bold {colour}")
+
+        # Trailing source / model meta. Upstream-truth gets ✓; estimate gets ~.
+        if self._source == "upstream":
+            line1.append("   ✓ upstream", style="green dim")
+        else:
+            line1.append("   ~ estimate", style="dim")
+        if self._model:
+            line1.append(f"  {self._model}", style="dim italic")
 
         line2 = Text(bar, style=colour)
         self.update(Text("\n").join([line1, line2]))

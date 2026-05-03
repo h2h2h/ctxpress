@@ -49,14 +49,17 @@ class CachePanel(Static):
             self.update(line)
             return
 
+        # Anthropic accounting: input_tokens is the *fresh* (uncached) input.
+        # Cache creation and cache read are reported separately. The total
+        # prompt size is the sum of all three.
         hit = u.cache_read_input_tokens
         create = u.cache_creation_input_tokens
-        miss = max(0, u.input_tokens - hit - create)
-        total_in = max(1, u.input_tokens)
+        fresh = u.input_tokens
+        total_in = max(1, hit + create + fresh)
 
         bar_hit = horizontal_bar(hit, total_in, width=24)
         bar_create = horizontal_bar(create, total_in, width=24)
-        bar_miss = horizontal_bar(miss, total_in, width=24)
+        bar_miss = horizontal_bar(fresh, total_in, width=24)
 
         l1 = Text()
         l1.append("✓ Hit    ", style="bold green")
@@ -71,8 +74,8 @@ class CachePanel(Static):
         )
 
         l3 = Text()
-        l3.append("✗ Miss   ", style="bold red")
+        l3.append("✗ Fresh  ", style="bold red")
         l3.append(bar_miss, style="red")
-        l3.append(f"  {fmt_tokens(miss):>7}  {fmt_pct(miss, total_in):>6}")
+        l3.append(f"  {fmt_tokens(fresh):>7}  {fmt_pct(fresh, total_in):>6}")
 
         self.update(Text("\n").join([l1, l2, l3]))

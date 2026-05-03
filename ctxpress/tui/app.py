@@ -17,6 +17,7 @@ from textual.containers import Vertical
 from ctxpress.config import Config
 from ctxpress.observe.bus import EventBus
 from ctxpress.store.memory import MemoryStore, SessionState, TurnRecord
+from ctxpress.tui import budget as budget_calc
 from ctxpress.tui.modals.inspector import TurnInspector
 from ctxpress.tui.widgets import (
     BudgetBar,
@@ -55,7 +56,6 @@ class MonitorApp(App):
         self._title_upstream = config.upstream.url
         self._refresh_interval = max(0.05, 1.0 / max(1, config.tui.refresh_hz))
         self._selected_session: str | None = None
-        self._context_window_hint = 200_000  # adjusts to model in handle_turn
 
     # ------------------------------------------------------------ compose
 
@@ -115,9 +115,21 @@ class MonitorApp(App):
         analysis = latest.analysis if latest else None
 
         try:
+            used = budget_calc.used_tokens(latest, analysis)
+            cap = budget_calc.context_window(latest, self._config.context_window)
+            source = (
+                "upstream"
+                if (latest and latest.usage and latest.usage.input_tokens >= 0
+                    and (latest.usage.input_tokens
+                         or latest.usage.cache_read_input_tokens
+                         or latest.usage.cache_creation_input_tokens))
+                else "estimate"
+            )
             self.query_one(BudgetBar).update_budget(
-                used=analysis.total_tokens if analysis else 0,
-                budget=self._context_window_for(latest),
+                used=used,
+                budget=cap,
+                source=source,
+                model=latest.model if latest else "",
             )
             self.query_one(CompositionPanel).update_analysis(analysis)
             self.query_one(CachePanel).update_usage(
@@ -183,19 +195,6 @@ class MonitorApp(App):
         if sess is None or not sess.turns:
             return None
         return sess.turns[-1]
-
-    def _context_window_for(self, turn: TurnRecord | None) -> int:
-        # Heuristic — refined in M6. For now, key on model name.
-        if turn is None:
-            return self._context_window_hint
-        m = (turn.model or "").lower()
-        if m.startswith("claude"):
-            return 200_000
-        if m.startswith("gpt-4o") or m.startswith("gpt-4.1") or m.startswith("gpt-5"):
-            return 128_000
-        if m.startswith("o1") or m.startswith("o3") or m.startswith("o4"):
-            return 200_000
-        return self._context_window_hint
 
 
 def _empty_hint():

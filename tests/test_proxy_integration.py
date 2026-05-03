@@ -256,7 +256,9 @@ def test_events_emitted_for_lifecycle(proxy_with_recorder):
     e = ends[-1]
     assert s.format == "anthropic"
     assert s.is_streaming is True
-    assert s.session_id.startswith("sys:"), f"unexpected session_id={s.session_id}"
+    assert s.session_id.startswith("sess:"), (
+        f"unexpected session_id={s.session_id}"
+    )
     assert s.payload_analysis.total_tokens > 0
     assert e.status_code == 200
     assert e.usage is not None

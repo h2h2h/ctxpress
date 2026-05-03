@@ -56,12 +56,24 @@ class TUIConfig(BaseModel):
     refresh_hz: int = 10
 
 
+class ContextWindowConfig(BaseModel):
+    """How many tokens to treat as the model's context window for the budget bar.
+
+    `default` is the fallback; `per_model_prefix` lets users override per
+    model id (matched by case-insensitive prefix).
+    """
+
+    default: int = 200_000
+    per_model_prefix: dict[str, int] = Field(default_factory=dict)
+
+
 class Config(BaseModel):
     listen: ListenConfig = Field(default_factory=ListenConfig)
     upstream: UpstreamConfig = Field(default_factory=UpstreamConfig)
     token_counter: TokenCounterConfig = Field(default_factory=TokenCounterConfig)
     observe: ObserveConfig = Field(default_factory=ObserveConfig)
     tui: TUIConfig = Field(default_factory=TUIConfig)
+    context_window: ContextWindowConfig = Field(default_factory=ContextWindowConfig)
     log_level: str = "INFO"
 
 
