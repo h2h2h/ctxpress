@@ -128,7 +128,29 @@ OPENAI_BASE_URL=http://127.0.0.1:5757 opencode
 - OpenCode 的 system prompt 不一定每轮都相同（用户可能 `/init` 重置）—
   会话识别需要兜底策略。
 
-### 2.6 OpenCode + 自定义 baseURL provider（GLM / DeepSeek / Bedrock 等）
+### 2.6.1 关于"零客户端配置"——CC 与 OpenCode 的本质差异
+
+CC 走 ctxpress 不需要改任何配置文件，是因为 CC 自己读取
+`ANTHROPIC_BASE_URL` 环境变量。"走代理 vs 不走"是 CC 启动时的事，跟代理
+本身无关：
+
+```bash
+ANTHROPIC_BASE_URL=http://127.0.0.1:5757 claude    # 走代理
+                                          claude    # 直连 Anthropic
+```
+
+OpenCode 的等效能力**取决于具体 provider 插件**：
+
+| Provider | env 覆盖 baseURL | 备注 |
+|---|---|---|
+| 原生 Anthropic | ✅ `ANTHROPIC_BASE_URL` | 与 CC 等同 |
+| 原生 OpenAI | ✅ `OPENAI_BASE_URL` | |
+| `@ai-sdk/openai-compatible`（GLM/DeepSeek/etc.）| ❌ 无 | baseURL 只能写在 opencode.json 里 |
+
+也就是说，对**自定义 baseURL 的 provider**，无法做到"不改 opencode.json
+也能选择是否走代理"——这是 OpenCode 插件层的限制，ctxpress 单边解决不了。
+
+### 2.6.2 OpenCode + 自定义 baseURL provider（GLM / DeepSeek / Bedrock 等）
 
 OpenCode 通过 `~/.config/opencode/opencode.json`（或项目根
 `opencode.json`）声明 provider，调到 ctxpress 的关键是**让 provider 的
@@ -208,6 +230,108 @@ INFO  → POST /chat/completions [openai-chat] model=glm-4.6 stream=y body=4231B
 ```
 
 这是确认"是否进入代理"的最快方法。
+
+### 2.6.3 三条务实路径
+
+由于 OpenCode 自定义 provider 不读 env，opencode.json 一旦指向
+`http://127.0.0.1:5757`，**ctxpress 不在跑就用不了 OpenCode**。三种解法：
+
+**A. ctxpress 后台常驻（推荐）**
+
+opencode.json 永久写好，ctxpress 用系统服务管理器保活；崩了自动重启。
+
+macOS（launchd）：
+
+```xml
+<!-- ~/Library/LaunchAgents/dev.ctxpress.proxy.plist -->
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>dev.ctxpress.proxy</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/ctxpress</string>
+    <string>proxy</string>
+    <string>--upstream</string>
+    <string>https://open.bigmodel.cn/api/coding/paas/v4</string>
+    <string>--listen</string>
+    <string>127.0.0.1:5757</string>
+    <string>--pid-file</string>
+    <string>/tmp/ctxpress.pid</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>/tmp/ctxpress.log</string>
+  <key>StandardErrorPath</key><string>/tmp/ctxpress.log</string>
+</dict>
+</plist>
+```
+
+```bash
+launchctl load -w ~/Library/LaunchAgents/dev.ctxpress.proxy.plist
+# 之后想看 TUI：
+ctxpress monitor   # （Phase 2 计划支持远程 attach；Phase 1 可重启 ctxpress 一并开 TUI）
+```
+
+Linux（systemd user unit）：
+
+```ini
+# ~/.config/systemd/user/ctxpress.service
+[Unit]
+Description=ctxpress LLM proxy
+After=network.target
+
+[Service]
+ExecStart=/usr/local/bin/ctxpress proxy --upstream https://open.bigmodel.cn/api/coding/paas/v4 --listen 127.0.0.1:5757 --pid-file %t/ctxpress.pid
+PIDFile=%t/ctxpress.pid
+Restart=on-failure
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target
+```
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now ctxpress
+journalctl --user -u ctxpress -f   # 实时看日志
+```
+
+**B. 用原生 OpenAI provider 把 GLM 配进去（曲线救国）**
+
+把 GLM 当成"baseURL 不一样的 OpenAI 服务"：
+
+```jsonc
+{
+  "provider": {
+    "openai": {
+      "options": { "baseURL": "https://open.bigmodel.cn/api/coding/paas/v4" },
+      "models": { "glm-4.6": {} }
+    }
+  }
+}
+```
+
+然后 ctxpress 想插就插，不插就直连：
+
+```bash
+OPENAI_BASE_URL=http://127.0.0.1:5757 opencode   # 走代理
+opencode                                          # 直连 GLM
+```
+
+⚠️ 前提：OpenCode 的原生 OpenAI provider 把 `OPENAI_BASE_URL` env 优先
+级调高于 `options.baseURL`。需要你跑一次实测（启动 ctxpress、设 env、
+启动 opencode、看 ctxpress 头部 `Requests:` 是否在涨）。
+
+**C. shell 别名手动切换**
+
+两份 opencode.json，一份 `opencode.json`（直连）一份
+`opencode.json.via-ctxpress`（指向代理），用 `ln -sf` 或脚本切换。粗暴但
+完全可控。
 
 ---
 

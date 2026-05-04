@@ -16,9 +16,12 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import logging
+import os
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 
 import uvicorn
 
@@ -49,6 +52,15 @@ def _add_common_flags(p: argparse.ArgumentParser) -> None:
         "--no-tui",
         action="store_true",
         help="Run only the proxy, no TUI (overrides default subcommand).",
+    )
+    p.add_argument(
+        "--pid-file",
+        default=None,
+        metavar="PATH",
+        help=(
+            "Write the proxy's PID to this file at startup, remove on exit. "
+            "Useful for running ctxpress as a launchd / systemd service."
+        ),
     )
 
 
@@ -224,17 +236,40 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     proxy_only = args.command == "proxy" or args.no_tui or not cfg.tui.enabled
 
-    try:
-        if proxy_only:
-            asyncio.run(_run_proxy_only(cfg, bus, store))
-        else:
-            asyncio.run(_run_proxy_and_tui(cfg, bus, store))
-    except KeyboardInterrupt:
-        return 130
-    except Exception as e:
-        logging.getLogger("ctxpress").exception("fatal error: %s", e)
-        return 1
+    pid_file = Path(args.pid_file).expanduser().resolve() if args.pid_file else None
+    with _pid_file_guard(pid_file):
+        try:
+            if proxy_only:
+                asyncio.run(_run_proxy_only(cfg, bus, store))
+            else:
+                asyncio.run(_run_proxy_and_tui(cfg, bus, store))
+        except KeyboardInterrupt:
+            return 130
+        except Exception as e:
+            logging.getLogger("ctxpress").exception("fatal error: %s", e)
+            return 1
     return 0
+
+
+@contextlib.contextmanager
+def _pid_file_guard(path: Path | None):
+    if path is None:
+        yield
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(str(os.getpid()), encoding="utf-8")
+    except OSError as e:
+        ctx_logging.emergency_print(f"failed to write pid file {path}: {e}")
+        yield
+        return
+    try:
+        yield
+    finally:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 if __name__ == "__main__":  # pragma: no cover
