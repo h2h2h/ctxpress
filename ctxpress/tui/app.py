@@ -96,8 +96,15 @@ class MonitorApp(App):
 
         # Header.
         try:
+            # We exclude the synthetic "untracked" bucket from the visible
+            # session count so the user's real LLM sessions stand out, but
+            # still surface the count separately so wrong-routing is loud.
+            real_sessions = sum(1 for s in sessions if s.session_id != "untracked")
             self.query_one(StatusHeader).update_counts(
-                len(sessions), total_turns
+                real_sessions,
+                total_turns,
+                requests=self._store.total_requests,
+                untracked=self._store.untracked_requests,
             )
         except Exception:
             pass

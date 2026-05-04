@@ -56,6 +56,10 @@ class MemoryStore:
         self._sessions: dict[str, SessionState] = {}
         self._pending: dict[str, RequestStart] = {}
         self._max_turns = max_turns_per_session
+        # Cumulative counters since process start. Useful as a "did any
+        # traffic reach the proxy at all" diagnostic in the TUI header.
+        self._total_requests = 0
+        self._untracked_requests = 0
 
     # ------------------------------------------------------------ ingestion
 
@@ -67,6 +71,9 @@ class MemoryStore:
 
     def _on_start(self, ev: RequestStart) -> None:
         self._pending[ev.request_id] = ev
+        self._total_requests += 1
+        if ev.session_id == "untracked":
+            self._untracked_requests += 1
         # Pre-create session entry so TUI sees it immediately on first request.
         sess = self._sessions.get(ev.session_id)
         if sess is None:
@@ -134,6 +141,16 @@ class MemoryStore:
     def total_turns(self) -> int:
         return sum(s.turn_count for s in self._sessions.values())
 
+    @property
+    def total_requests(self) -> int:
+        """Every RequestStart we've seen since process start."""
+        return self._total_requests
+
+    @property
+    def untracked_requests(self) -> int:
+        """Requests we couldn't classify (non-LLM traffic, unknown shape)."""
+        return self._untracked_requests
+
     def all_turns(self) -> Iterable[TurnRecord]:
         for sess in self._sessions.values():
             yield from sess.turns
@@ -141,3 +158,5 @@ class MemoryStore:
     def clear(self) -> None:
         self._sessions.clear()
         self._pending.clear()
+        self._total_requests = 0
+        self._untracked_requests = 0

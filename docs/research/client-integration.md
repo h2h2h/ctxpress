@@ -128,6 +128,87 @@ OPENAI_BASE_URL=http://127.0.0.1:5757 opencode
 - OpenCode 的 system prompt 不一定每轮都相同（用户可能 `/init` 重置）—
   会话识别需要兜底策略。
 
+### 2.6 OpenCode + 自定义 baseURL provider（GLM / DeepSeek / Bedrock 等）
+
+OpenCode 通过 `~/.config/opencode/opencode.json`（或项目根
+`opencode.json`）声明 provider，调到 ctxpress 的关键是**让 provider 的
+`baseURL` 指向 ctxpress，而 ctxpress 的 `upstream` 指向真实 provider 的
+完整端点（含路径前缀）**。
+
+#### 推荐配置（以 GLM Coding Plan 为例）
+
+GLM 官方端点：`https://open.bigmodel.cn/api/coding/paas/v4`
+
+**步骤 1**：启动 ctxpress 时把上游设为 GLM 完整 URL：
+
+```bash
+ctxpress --upstream https://open.bigmodel.cn/api/coding/paas/v4
+```
+
+或者写到 `ctxpress.yaml`：
+
+```yaml
+upstream:
+  url: https://open.bigmodel.cn/api/coding/paas/v4
+```
+
+**步骤 2**：让 OpenCode 把 GLM provider 的 `baseURL` 指向 ctxpress：
+
+```jsonc
+// ~/.config/opencode/opencode.json
+{
+  "provider": {
+    "glm": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "GLM",
+      "options": {
+        "baseURL": "http://127.0.0.1:5757"
+      },
+      "models": { "glm-4.6": {} }
+    }
+  }
+}
+```
+
+效果链路：
+
+```
+OpenCode → POST http://127.0.0.1:5757/chat/completions
+         ↓ ctxpress forwards
+         → POST https://open.bigmodel.cn/api/coding/paas/v4/chat/completions
+```
+
+#### 易踩的坑
+
+- **不要在两端同时带路径前缀**。如果 OpenCode 的 `baseURL` 写
+  `http://127.0.0.1:5757/api/coding/paas/v4`，那么 ctxpress 的 `upstream`
+  必须只到 `https://open.bigmodel.cn`，否则会拼成
+  `.../api/coding/paas/v4/api/coding/paas/v4/...` 双重前缀。一致地把
+  路径前缀放在**ctxpress 的 upstream**这一侧最简单。
+- **不要让 OpenCode 自动追加 `/v1`**。原生 OpenAI provider 在某些 SDK 里
+  会把 `/v1` 加到 baseURL 后面，但 GLM 路径里没有 `/v1`。`@ai-sdk/openai-compatible`
+  默认不追加 `/v1`，所以推荐用它（而不是 OpenAI 原生 provider）。
+- **环境变量 `OPENAI_BASE_URL` 优先级低于 opencode.json**。如果你既改了
+  环境变量又改了配置文件，配置文件赢。
+
+#### 快速自检
+
+启动 ctxpress 之后，TUI 顶部状态栏会显示 `Requests: N`：
+
+| 现象 | 含义 |
+|---|---|
+| 黄色 `○ ctxpress`，`Requests: 0` 长时间不变 | OpenCode **没有**走 ctxpress。检查 baseURL 是否正确，是否需要重启 OpenCode 让配置生效 |
+| `Requests: N (N untracked)` | 流量到了 ctxpress 但格式没识别。把 `ctxpress proxy` 单跑一次（不开 TUI），看 info 日志的 `[unknown]` 标记和路径，可能是 CORS 预检、`/models` 列表请求等 |
+| `Requests: N`、`Sessions: M` 都在涨 | 一切正常 |
+
+`ctxpress proxy --log-level info` 模式下每个请求都会打一行日志：
+
+```
+INFO  → POST /chat/completions [openai-chat] model=glm-4.6 stream=y body=4231B
+```
+
+这是确认"是否进入代理"的最快方法。
+
 ---
 
 ## 三、其他可被 Phase 1 覆盖到的客户端

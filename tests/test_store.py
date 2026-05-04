@@ -102,3 +102,27 @@ def test_store_clear_resets_state():
     store.clear()
     assert store.list_sessions() == []
     assert store.total_turns() == 0
+    assert store.total_requests == 0
+    assert store.untracked_requests == 0
+
+
+def test_store_total_requests_counts_every_start():
+    store = MemoryStore()
+    store.handle(_start("r1", "s1"))
+    store.handle(_start("r2", "s1"))  # second turn in same session
+    store.handle(_start("r3", "s2"))
+    assert store.total_requests == 3
+    assert len(store.list_sessions()) == 2  # only 2 distinct sessions
+
+
+def test_store_untracked_request_count_is_visible():
+    """Diagnostic counter: clients that send non-LLM traffic (or that
+    ctxpress couldn't classify) accumulate under the synthetic
+    "untracked" session. Surfaced in the TUI header so users can spot
+    routing problems even when no real session ever appears."""
+    store = MemoryStore()
+    store.handle(_start("r1", "untracked"))
+    store.handle(_start("r2", "untracked"))
+    store.handle(_start("r3", "sess:real"))
+    assert store.total_requests == 3
+    assert store.untracked_requests == 2

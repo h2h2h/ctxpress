@@ -140,6 +140,20 @@ async def _dispatch(
             session_id = "untracked"
 
     fmt_name = fmt.name if fmt is not None else "unknown"
+    # One-line per-request log so `ctxpress proxy` users (no TUI) can
+    # confirm at a glance whether their client is hitting the proxy and
+    # which format we classified it as. Use INFO so the default level
+    # surfaces it; nothing here is hot-path.
+    _log.info(
+        "→ %s /%s [%s] model=%s stream=%s body=%dB",
+        method,
+        path,
+        fmt_name,
+        model or "-",
+        "y" if is_streaming else "n",
+        len(body_bytes),
+    )
+
     bus.emit(
         RequestStart(
             request_id=request_id,
