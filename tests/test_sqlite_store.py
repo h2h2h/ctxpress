@@ -310,3 +310,31 @@ def test_event_serialization_roundtrip(store: SqliteStore) -> None:
     assert recovered.request_id == "r_round"
     assert recovered.session_id == "s_round"
     assert recovered.payload_analysis.total_tokens == 10
+
+
+def test_request_end_has_session_id(store: SqliteStore) -> None:
+    store.write_event(_start("r1", sid="s_my_session"))
+    store.write_event(_end("r1"))
+
+    rows = store._conn.execute("SELECT session_id, kind FROM events ORDER BY id").fetchall()
+    assert rows[0] == ("s_my_session", "request_start")
+    assert rows[1][0] == "s_my_session"
+    assert rows[1][1] == "request_end"
+
+
+def test_close_drains_pending_writes(db_path: Path) -> None:
+    mem = MemoryStore()
+    sqlite = SqliteStore(db_path)
+    was = WriteAheadStore(mem=mem, sqlite=sqlite, warmup_events=100)
+
+    n = 20
+    for i in range(n):
+        rid = f"r_{i}"
+        was.handle(_start(rid, sid="s1"))
+        was.handle(_end(rid))
+
+    was.close()
+
+    verify = SqliteStore(db_path)
+    assert verify.event_count() == n * 2
+    verify.close()

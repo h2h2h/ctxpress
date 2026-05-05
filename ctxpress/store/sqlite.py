@@ -192,14 +192,20 @@ class SqliteStore:
 
     def _write_end(self, ev: RequestEnd) -> None:
         payload = _serialize_event(ev)
+        sid_row = self._conn.execute(
+            "SELECT session_id FROM canonical_turns WHERE turn_id = ?",
+            (ev.request_id,),
+        ).fetchone()
+        sid = sid_row[0] if sid_row else ""
         self._conn.execute(
             "INSERT INTO events (request_id, session_id, kind, timestamp, payload) "
             "VALUES (?, ?, ?, ?, ?)",
-            (ev.request_id, "", "request_end", ev.timestamp, payload),
+            (ev.request_id, sid, "request_end", ev.timestamp, payload),
         )
+        resp_preview = getattr(ev, "response_preview", None)
         self._conn.execute(
             "UPDATE canonical_turns SET response_text = ?, usage_json = ? " "WHERE turn_id = ?",
-            (None, _usage_json(ev.usage), ev.request_id),
+            (resp_preview, _usage_json(ev.usage), ev.request_id),
         )
         self._conn.execute(
             "UPDATE sessions SET last_seen = ?, turn_count = turn_count + 1 "

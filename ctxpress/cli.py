@@ -149,6 +149,8 @@ async def _run_proxy_only(cfg: Config, bus: EventBus, store) -> None:
             await bridge_task
         except (asyncio.CancelledError, Exception):
             pass
+        if hasattr(store, "close"):
+            store.close()
 
 
 async def _run_proxy_and_tui(cfg: Config, bus: EventBus, store) -> None:
@@ -201,6 +203,8 @@ async def _run_proxy_and_tui(cfg: Config, bus: EventBus, store) -> None:
             await bridge_task
         except (asyncio.CancelledError, Exception):
             pass
+        if hasattr(store, "close"):
+            store.close()
 
 
 # ---------------------------------------------------------------------------
