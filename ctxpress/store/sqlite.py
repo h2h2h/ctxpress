@@ -204,7 +204,7 @@ class SqliteStore:
         )
         resp_preview = getattr(ev, "response_preview", None)
         self._conn.execute(
-            "UPDATE canonical_turns SET response_text = ?, usage_json = ? " "WHERE turn_id = ?",
+            "UPDATE canonical_turns SET response_text = ?, usage_json = ? WHERE turn_id = ?",
             (resp_preview, _usage_json(ev.usage), ev.request_id),
         )
         self._conn.execute(
@@ -218,7 +218,7 @@ class SqliteStore:
 
     def _next_turn_index(self, session_id: str) -> int:
         row = self._conn.execute(
-            "SELECT COALESCE(MAX(turn_index), -1) + 1 FROM canonical_turns " "WHERE session_id = ?",
+            "SELECT COALESCE(MAX(turn_index), -1) + 1 FROM canonical_turns WHERE session_id = ?",
             (session_id,),
         ).fetchone()
         return row[0]
