@@ -48,3 +48,35 @@ export interface TurnsResponse {
   has_more: boolean;
   next_before?: number;
 }
+
+export interface TurnDetail {
+  turn_id: string;
+  session_id: string;
+  turn_index: number;
+  format: string;
+  model: string;
+  stream: boolean;
+  analysis: {
+    total_tokens: number;
+    system_tokens: number;
+    tool_definitions_tokens: number;
+    history_messages_tokens: number;
+    current_message_tokens: number;
+    history_message_count?: number;
+    cache_hint: {
+      creation_blocks: number;
+      read_blocks: number;
+    };
+  };
+  usage: {
+    input_tokens: number;
+    output_tokens: number;
+    cache_creation_input_tokens: number;
+    cache_read_input_tokens: number;
+  };
+}
+
+export interface WsMessage {
+  type: string;
+  data?: Record<string, unknown>;
+}
