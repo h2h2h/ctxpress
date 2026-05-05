@@ -296,8 +296,11 @@ class WriteAheadStore:
             event = self._queue.get()
             if event is None:
                 return
+            body = None
+            if isinstance(event, RequestStart):
+                body = event.raw_body
             try:
-                self._sqlite.write_event(event)
+                self._sqlite.write_event(event, body=body)
             except Exception:
                 _log.exception("sqlite write failed for %s", type(event).__name__)
 
@@ -321,7 +324,9 @@ def _now() -> float:
 
 
 def _serialize_event(event: Event) -> str:
-    return json.dumps(dataclasses.asdict(event), ensure_ascii=False, default=str)
+    d = dataclasses.asdict(event)
+    d.pop("raw_body", None)
+    return json.dumps(d, ensure_ascii=False, default=str)
 
 
 def _usage_json(usage: TokenUsage | None) -> str | None:

@@ -42,7 +42,7 @@ _log = logging.getLogger(__name__)
 _FORWARD_METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"]
 
 
-def create_app(config: Config, bus: EventBus) -> FastAPI:
+def create_app(config: Config, bus: EventBus, store=None) -> FastAPI:
     upstream = UpstreamClient(
         default_url=config.upstream.url,
         timeout_s=config.upstream.timeout_s,
@@ -56,6 +56,9 @@ def create_app(config: Config, bus: EventBus) -> FastAPI:
             yield
         finally:
             await upstream.aclose()
+            _broadcaster = getattr(_app.state, "broadcaster", None)
+            if _broadcaster is not None:
+                bus.remove_callback(_broadcaster.broadcast)
 
     app = FastAPI(
         title="ctxpress",
@@ -71,7 +74,37 @@ def create_app(config: Config, bus: EventBus) -> FastAPI:
     app.state.bus = bus
     app.state.upstream = upstream
     app.state.analyzer = analyzer
+    app.state.store = store
 
+    # 1. Health check (first, for systemd probes)
+    from ctxpress.web.routes import register_health_routes
+
+    register_health_routes(app, config, bus, store)
+
+    # 2. Web UI: REST + WebSocket (before catch-all)
+    if store is not None:
+        from ctxpress.web.routes import register_api_routes
+
+        register_api_routes(app, bus, store)
+
+    from ctxpress.web.notify import WebSocketBroadcaster
+    from ctxpress.web.routes import mount_ui, register_root_redirect
+
+    broadcaster = WebSocketBroadcaster()
+    app.state.broadcaster = broadcaster
+    bus.add_callback(broadcaster.broadcast)
+
+    from ctxpress.web.ws import register_ws_routes
+
+    register_ws_routes(app, bus, broadcaster)
+
+    # 3. Static file mount /_ui/* (SPA fallback)
+    mount_ui(app)
+
+    # 4. Root redirect / → /_ui/
+    register_root_redirect(app)
+
+    # 5. Proxy catch-all (must be last)
     @app.api_route("/{path:path}", methods=_FORWARD_METHODS)
     async def catch_all(path: str, request: Request) -> Response:
         return await _dispatch(request, path, upstream, analyzer, bus)
@@ -164,6 +197,7 @@ async def _dispatch(
             model=model,
             is_streaming=is_streaming,
             payload_analysis=analysis,
+            raw_body=parsed if parsed is not None else None,
         )
     )
 
@@ -207,9 +241,7 @@ async def _dispatch(
             )
         )
         return Response(
-            content=json.dumps(
-                {"error": {"type": "ctxpress_upstream_error", "message": str(exc)}}
-            ),
+            content=json.dumps({"error": {"type": "ctxpress_upstream_error", "message": str(exc)}}),
             status_code=502,
             media_type="application/json",
         )
@@ -233,9 +265,7 @@ async def _forward_buffered(
     bus: EventBus,
     start_time: float,
 ) -> Response:
-    resp = await upstream.client.request(
-        method, url, headers=headers, content=body, params=params
-    )
+    resp = await upstream.client.request(method, url, headers=headers, content=body, params=params)
     duration_ms = (time.monotonic() - start_time) * 1000.0
 
     # Bypass analysis — best-effort.
@@ -282,9 +312,7 @@ async def _forward_streaming(
 ) -> StreamingResponse:
     # Use httpx.send(..., stream=True) so we can read status/headers BEFORE
     # returning the StreamingResponse, then drain the body lazily.
-    req = upstream.client.build_request(
-        method, url, headers=headers, content=body, params=params
-    )
+    req = upstream.client.build_request(method, url, headers=headers, content=body, params=params)
     resp = await upstream.client.send(req, stream=True)
 
     out_headers = dict(UpstreamClient.filter_response_headers(resp.headers))
@@ -318,11 +346,7 @@ async def _forward_streaming(
                     usage=accum.snapshot(),
                     response_text_chars=accum.text_chars,
                     response_preview=accum.preview,
-                    error=(
-                        None
-                        if 200 <= resp.status_code < 400
-                        else f"http_{resp.status_code}"
-                    ),
+                    error=(None if 200 <= resp.status_code < 400 else f"http_{resp.status_code}"),
                 )
             )
 

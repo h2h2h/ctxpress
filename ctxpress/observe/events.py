@@ -114,6 +114,7 @@ class RequestStart(Event):
     model: str
     is_streaming: bool
     payload_analysis: PayloadAnalysis
+    raw_body: dict | None = None
 
 
 @dataclass(frozen=True)
