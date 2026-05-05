@@ -1,21 +1,90 @@
 # ctxpress · docs
 
-文档导航：
+> **2026-05-04 重大修订**：项目形态从"自动压缩工具"演化为"上下文 IDE"。
+> Web UI 转正、引入 HITL（人在回路）模式、`context recipe` 成为核心抽象。
+> 详见 [`00-vision.md` § 二](00-vision.md) 与 [`roadmap.md`](roadmap.md)。
+
+## 文档导航
+
+### 🤖 实施 agent 必读
+
+> 如果你是接手代码实施的 AI agent（Sonnet 4.6 或后续模型），**先读这一份**：
+>
+> | 文档 | 用途 |
+> |---|---|
+> | [`AGENT_HANDOVER.md`](AGENT_HANDOVER.md) | 实施 agent 的工作指南：必读顺序、铁律、工作流、何时升级、反模式 |
+
+### 顶层文档
 
 | 文档 | 用途 |
 |---|---|
-| [`00-vision.md`](00-vision.md) | 项目愿景、定位、设计哲学、目标用户 |
-| [`01-architecture.md`](01-architecture.md) | 整体架构、模块划分、关键技术决策 |
-| [`roadmap.md`](roadmap.md) | 路线图（Phase 1 → Phase 5 + 永不做清单） |
-| [`rfc/0001-phase1-proxy-monitor.md`](rfc/0001-phase1-proxy-monitor.md) | **当前正在实施**：Phase 1 RFC |
+| [`00-vision.md`](00-vision.md) | 项目愿景、定位、设计哲学、双模式产品形态、不变量 |
+| [`01-architecture.md`](01-architecture.md) | 整体架构、模块划分、`context recipe` pipeline、关键技术决策 |
+| [`roadmap.md`](roadmap.md) | 路线图（Phase 1 ✅ → Phase 1.5 → 2 → 3 → 4 → 5）+ 永不做清单 |
+
+### RFC 文档
+
+| RFC | 状态 | 主题 |
+|---|---|---|
+| [`rfc/0001-phase1-proxy-monitor.md`](rfc/0001-phase1-proxy-monitor.md) | ✅ 已交付 | Phase 1：proxy 拦截 + TUI 监控 |
+| [`rfc/0002-phase1.5-web-ui-transition.md`](rfc/0002-phase1.5-web-ui-transition.md) | 📝 Draft，**下一步实施** | Phase 1.5：TUI → Web UI + SQLite 持久化 |
+| [`rfc/0003-phase2-context-recipe-foundation.md`](rfc/0003-phase2-context-recipe-foundation.md) | 📝 Draft outline | Phase 2：recipe 抽象 + 块分组 + HITL beta |
+| [`rfc/0004-phase3-multilevel-hitl-ga.md`](rfc/0004-phase3-multilevel-hitl-ga.md) | 📝 Draft outline | Phase 3：多 level + LLM 摘要 + cache 可视化（**产品发布版**）|
+
+### 调研笔记
+
+| 文档 | 内容 |
+|---|---|
 | [`research/virtual-context-comparison.md`](research/virtual-context-comparison.md) | 与 virtual-context 的对照笔记 |
 | [`research/client-integration.md`](research/client-integration.md) | Claude Code / OpenCode 接入调研 |
 
-阅读顺序建议：
+> 完整 virtual-context 调研资料在 `~/repo-analyses/virtual-context-20260430/`。
 
-1. 先读 `00-vision.md` 理解 "为什么做这个项目"；
-2. 再读 `roadmap.md` 看清整体节奏；
-3. 然后读 `01-architecture.md` 把握全局架构；
-4. 最后深入 `rfc/0001-phase1-proxy-monitor.md` 看当前阶段细节。
+---
 
-调研笔记（`research/`）按需查阅。
+## 阅读路径
+
+### 新贡献者第一次读
+
+1. `00-vision.md` — 这个项目想解决什么问题、为什么是 Proxy + 双模式
+2. `roadmap.md` — 整体节奏；当前在哪一阶段
+3. `01-architecture.md` — 全局架构与模块边界
+4. `rfc/0002-phase1.5-web-ui-transition.md` — 下一步具体在做什么
+5. （按需）`rfc/0001-phase1-proxy-monitor.md` — 已交付 Phase 1 的细节
+
+### 实施 agent 第一次读
+
+1. `AGENT_HANDOVER.md` — 角色定位、铁律、工作流（**必读，跳过会出事**）
+2. `00-vision.md` § 三、§ 六 — 项目级铁律与不变量
+3. `roadmap.md` — 当前阶段
+4. `rfc/0002-phase1.5-web-ui-transition.md` — 当前要实施的 RFC（含每个 milestone 的"完成定义"）
+5. `01-architecture.md` — 模块边界
+6. 按 `AGENT_HANDOVER.md` 的工作流 + RFC 0002 的 milestone 顺序推进
+
+### 想理解 HITL 差异化点
+
+1. `00-vision.md` § 二（双模式产品形态、多 level 块）
+2. `01-architecture.md` § 三（`context recipe` 抽象）
+3. `rfc/0003-phase2-context-recipe-foundation.md`（HITL hold-and-release）
+4. `rfc/0004-phase3-multilevel-hitl-ga.md`（多 level + cache 经济学）
+
+### 想理解项目的"边界 / 永不做"
+
+1. `00-vision.md` § 三（铁律 + 反铁律）
+2. `00-vision.md` § 六（项目级不变量）
+3. `roadmap.md` § 永远不做（Anti-Roadmap）
+
+### 想做技术对照
+
+1. `research/virtual-context-comparison.md`
+2. `01-architecture.md` § 七（与 virtual-context 的架构差异）
+3. `rfc/0004-phase3-multilevel-hitl-ga.md` § 1（产品发布对照）
+
+---
+
+## 当前状态速览
+
+- **Phase 1 v0.1.0** ✅ 已交付（~2.8K LOC，9 commits，Phase 1 RFC 全部成功标准达成）
+- **Phase 1.5 v0.1.5** 🛠️ 接下来实施——TUI 移除、Web UI 接入、SQLite 持久化
+- **Phase 2 v0.2.0** 📐 outline 已锁定——recipe 抽象 + HITL beta
+- **Phase 3 v0.3.0** 📐 outline 已锁定——产品发布版
