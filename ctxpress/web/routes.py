@@ -71,31 +71,36 @@ def register_api_routes(app, bus: EventBus, store) -> None:
         sess = store.get_session(session_id)
         if sess is None:
             return JSONResponse({"error": "session not found", "code": "not_found"}, 404)
-        turns = list(sess.turns)
+        all_turns = list(sess.turns)
+        base_index = sess.turn_count - len(all_turns)
+        indexed = [(base_index + i, t) for i, t in enumerate(all_turns)]
         if before is not None:
-            turns = [t for t in turns if t.request_id != ""]
-        turns = turns[-limit:]
-        result = []
-        for i, t in enumerate(turns):
-            result.append(
-                {
-                    "turn_id": t.request_id,
-                    "turn_index": sess.turn_count - len(turns) + i,
-                    "request_id": t.request_id,
-                    "timestamp": t.timestamp,
-                    "duration_ms": t.duration_ms,
-                    "model": t.model,
-                    "input_tokens": t.usage.input_tokens if t.usage else 0,
-                    "output_tokens": t.usage.output_tokens if t.usage else 0,
-                    "status_code": t.status_code,
-                    "cache_hit_ratio": t.usage.cache_hit_ratio if t.usage else 0.0,
-                }
-            )
-        return {
+            indexed = [(idx, t) for idx, t in indexed if idx < before]
+        page = indexed[-limit:] if limit < len(indexed) else indexed
+        result = [
+            {
+                "turn_id": t.request_id,
+                "turn_index": idx,
+                "request_id": t.request_id,
+                "timestamp": t.timestamp,
+                "duration_ms": t.duration_ms,
+                "model": t.model,
+                "input_tokens": t.usage.input_tokens if t.usage else 0,
+                "output_tokens": t.usage.output_tokens if t.usage else 0,
+                "status_code": t.status_code,
+                "cache_hit_ratio": t.usage.cache_hit_ratio if t.usage else 0.0,
+            }
+            for idx, t in page
+        ]
+        has_more = len(indexed) > len(page)
+        resp: dict = {
             "session_id": session_id,
             "turns": result,
-            "has_more": len(sess.turns) > len(turns),
+            "has_more": has_more,
         }
+        if has_more and page:
+            resp["next_before"] = page[0][0]
+        return resp
 
     @app.get("/_api/turns/{turn_id}")
     async def get_turn(turn_id: str) -> dict:

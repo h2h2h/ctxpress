@@ -89,6 +89,45 @@ def test_turns_session_not_found(client):
     assert r.status_code == 404
 
 
+def test_turns_pagination_limit(client):
+    c, bus, store = client
+    for i in range(10):
+        _emit_turn(store, f"r_{i}", "sess_pag", model="m")
+
+    r = c.get("/_api/sessions/sess_pag/turns?limit=3")
+    data = r.json()
+    assert len(data["turns"]) == 3
+    assert data["has_more"] is True
+    indices = [t["turn_index"] for t in data["turns"]]
+    assert indices == [7, 8, 9]
+
+
+def test_turns_pagination_before(client):
+    c, bus, store = client
+    for i in range(10):
+        _emit_turn(store, f"r_b_{i}", "sess_before", model="m")
+
+    r = c.get("/_api/sessions/sess_before/turns?before=7&limit=3")
+    data = r.json()
+    assert len(data["turns"]) == 3
+    indices = [t["turn_index"] for t in data["turns"]]
+    assert max(indices) < 7
+    assert data["has_more"] is True
+    assert data["next_before"] == min(indices)
+
+
+def test_turns_pagination_no_more(client):
+    c, bus, store = client
+    for i in range(3):
+        _emit_turn(store, f"r_nm_{i}", "sess_nomore", model="m")
+
+    r = c.get("/_api/sessions/sess_nomore/turns?limit=50")
+    data = r.json()
+    assert len(data["turns"]) == 3
+    assert data["has_more"] is False
+    assert "next_before" not in data
+
+
 def test_turn_detail(client):
     c, bus, store = client
     _emit_turn(store, "r1", "sess_abc")
