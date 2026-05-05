@@ -5,12 +5,14 @@ import BudgetBar from "./components/BudgetBar";
 import CompositionPanel from "./components/CompositionPanel";
 import CachePanel from "./components/CachePanel";
 import TurnTable from "./components/TurnTable";
+import Inspector from "./components/Inspector";
 import { useSessionsStore } from "./store/sessions";
 import { createWsClient } from "./api/ws";
 
 export default function App() {
   const init = useSessionsStore((s) => s.init);
   const refreshFromWs = useSessionsStore((s) => s.refreshFromWs);
+  const inspectorTurnId = useSessionsStore((s) => s.inspectorTurnId);
   const wsRef = useRef<ReturnType<typeof createWsClient> | null>(null);
 
   useEffect(() => {
@@ -45,6 +47,7 @@ export default function App() {
           <TurnTable />
         </main>
       </div>
+      {inspectorTurnId && <Inspector />}
     </div>
   );
 }

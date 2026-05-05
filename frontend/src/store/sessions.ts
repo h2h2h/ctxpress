@@ -1,6 +1,12 @@
 import { create } from "zustand";
 import { fetchJson } from "../api/client";
-import type { Session, Turn, TurnDetail, HealthResponse } from "../api/types";
+import type {
+  Session,
+  Turn,
+  TurnDetail,
+  TurnMessagesResponse,
+  HealthResponse,
+} from "../api/types";
 
 interface SessionsState {
   sessions: Session[];
@@ -9,13 +15,21 @@ interface SessionsState {
   turnDetail: TurnDetail | null;
   health: HealthResponse | null;
 
+  inspectorTurnId: string | null;
+  inspectorMessages: TurnMessagesResponse | null;
+  inspectorLoading: boolean;
+  inspectorError: string | null;
+
   totalTurns: () => number;
   selectSession: (id: string | null) => void;
   init: () => Promise<void>;
   refreshFromWs: () => void;
+  openInspector: (turnId: string) => void;
+  closeInspector: () => void;
 }
 
 let _debounceTimer: ReturnType<typeof setTimeout> | null = null;
+let _inspectorSeq = 0;
 
 function scheduleDebounce(fn: () => void, ms: number): void {
   if (_debounceTimer) clearTimeout(_debounceTimer);
@@ -43,6 +57,18 @@ async function fetchTurnDetail(turnId: string): Promise<TurnDetail | null> {
   }
 }
 
+async function fetchTurnMessages(
+  turnId: string,
+): Promise<TurnMessagesResponse | null> {
+  try {
+    return await fetchJson<TurnMessagesResponse>(
+      `/_api/turns/${encodeURIComponent(turnId)}/messages`,
+    );
+  } catch {
+    return null;
+  }
+}
+
 async function fetchHealth(): Promise<HealthResponse | null> {
   try {
     return await fetchJson<HealthResponse>("/_api/health");
@@ -57,6 +83,11 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
   turns: [],
   turnDetail: null,
   health: null,
+
+  inspectorTurnId: null,
+  inspectorMessages: null,
+  inspectorLoading: false,
+  inspectorError: null,
 
   totalTurns: () => get().sessions.reduce((sum, s) => sum + s.turn_count, 0),
 
@@ -123,5 +154,33 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
         }
       }
     }, 200);
+  },
+
+  openInspector: (turnId) => {
+    const seq = ++_inspectorSeq;
+    set({
+      inspectorTurnId: turnId,
+      inspectorMessages: null,
+      inspectorLoading: true,
+      inspectorError: null,
+    });
+    fetchTurnMessages(turnId).then((data) => {
+      if (seq !== _inspectorSeq) return;
+      if (data) {
+        set({ inspectorMessages: data, inspectorLoading: false });
+      } else {
+        set({ inspectorLoading: false, inspectorError: "Failed to load messages" });
+      }
+    });
+  },
+
+  closeInspector: () => {
+    _inspectorSeq++;
+    set({
+      inspectorTurnId: null,
+      inspectorMessages: null,
+      inspectorLoading: false,
+      inspectorError: null,
+    });
   },
 }));

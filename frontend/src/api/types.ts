@@ -80,3 +80,24 @@ export interface WsMessage {
   type: string;
   data?: Record<string, unknown>;
 }
+
+export interface InspectorMessage {
+  index: number;
+  role: string;
+  tokens: number;
+  preview: string;
+  content: string;
+  cache_control: boolean | null;
+}
+
+export interface TurnMessagesResponse {
+  turn_id: string;
+  system: {
+    tokens: number;
+    preview: string;
+    cache_control: boolean | null;
+  };
+  tools: unknown[];
+  messages: InspectorMessage[];
+  current_message_index: number;
+}

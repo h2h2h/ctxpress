@@ -164,6 +164,68 @@ def test_turn_messages_not_found(client):
     assert r.status_code == 404
 
 
+def test_turn_messages_content_and_preview():
+    """M5: messages endpoint returns full content and truncated preview."""
+    import tempfile
+    from pathlib import Path
+
+    from ctxpress.store.sqlite import SqliteStore, WriteAheadStore
+
+    bus = EventBus()
+    mem = MemoryStore()
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = Path(tmp) / "test.db"
+        sqlite = SqliteStore(db_path)
+        was = WriteAheadStore(mem=mem, sqlite=sqlite, warmup_events=100)
+        bus.add_callback(was.handle)
+
+        cfg = Config(
+            listen=ListenConfig(host="127.0.0.1", port=5757),
+            upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+        )
+        app = create_app(cfg, bus, was)
+        c = TestClient(app, raise_server_exceptions=False)
+
+        long_text = "x" * 500
+        c.post(
+            "/v1/messages",
+            json={
+                "model": "claude-sonnet-4",
+                "messages": [
+                    {"role": "user", "content": long_text},
+                    {
+                        "role": "assistant",
+                        "content": [
+                            {"type": "text", "text": "short reply"},
+                            {"type": "tool_use", "id": "t1", "name": "bash", "input": "{}"},
+                        ],
+                    },
+                ],
+                "max_tokens": 16,
+            },
+        )
+
+        tid = _latest_turn_id(mem)
+        r = c.get(f"/_api/turns/{tid}/messages")
+        assert r.status_code == 200
+        msgs = r.json()["messages"]
+        assert len(msgs) == 2
+        assert msgs[0]["content"] == long_text
+        assert msgs[0]["preview"] == long_text[:200]
+        assert msgs[1]["content"] == "short reply"
+        assert msgs[1]["preview"] == "short reply"
+
+        was.close()
+        sqlite.close()
+
+
+def _latest_turn_id(store):
+    for sess in store.list_sessions():
+        if sess.turns:
+            return sess.turns[-1].request_id
+    return "unknown"
+
+
 def test_ui_placeholder_returns_503(client):
     c, bus, store = client
     r = c.get("/_ui")

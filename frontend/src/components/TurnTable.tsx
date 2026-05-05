@@ -14,7 +14,7 @@ function formatTime(ts: number): string {
 }
 
 export default function TurnTable() {
-  const { turns } = useSessionsStore();
+  const { turns, openInspector } = useSessionsStore();
 
   return (
     <section>
@@ -46,7 +46,8 @@ export default function TurnTable() {
               turns.map((t) => (
                 <tr
                   key={t.turn_id}
-                  className="border-b border-gray-900 hover:bg-gray-900"
+                  onClick={() => openInspector(t.turn_id)}
+                  className="cursor-pointer border-b border-gray-900 hover:bg-gray-900"
                 >
                   <td className="px-2 py-1.5 text-gray-400">{t.turn_index}</td>
                   <td className="px-2 py-1.5 text-gray-400">

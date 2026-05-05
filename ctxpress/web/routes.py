@@ -217,23 +217,24 @@ def _extract_messages(raw: dict) -> list[dict]:
     msgs = raw.get("messages", [])
     result = []
     for i, m in enumerate(msgs):
-        preview = ""
+        full = ""
         content = m.get("content", "")
         if isinstance(content, str):
-            preview = content[:200]
+            full = content
         elif isinstance(content, list):
             texts = [
                 b.get("text", "")
                 for b in content
                 if isinstance(b, dict) and b.get("type") == "text"
             ]
-            preview = " ".join(texts)[:200]
+            full = " ".join(texts)
         result.append(
             {
                 "index": i,
                 "role": m.get("role", ""),
                 "tokens": 0,
-                "preview": preview,
+                "preview": full[:200],
+                "content": full,
                 "cache_control": m.get("cache_control"),
             }
         )
