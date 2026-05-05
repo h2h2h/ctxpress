@@ -6,13 +6,14 @@
 
 ## 文档导航
 
-### 🤖 实施 agent 必读
+### 🤖 AI agent 必读
 
-> 如果你是接手代码实施的 AI agent（Sonnet 4.6 或后续模型），**先读这一份**：
+> 不同角色的 agent 有不同的工作章程，**先读对应那份**：
 >
-> | 文档 | 用途 |
-> |---|---|
-> | [`AGENT_HANDOVER.md`](AGENT_HANDOVER.md) | 实施 agent 的工作指南：必读顺序、铁律、工作流、何时升级、反模式 |
+> | 文档 | 适用角色 | 用途 |
+> |---|---|---|
+> | [`AGENT_HANDOVER.md`](AGENT_HANDOVER.md) | 实施 agent（Sonnet 4.6 等） | 必读顺序、铁律、工作流、何时升级、反模式 |
+> | [`REVIEWER_HANDOVER.md`](REVIEWER_HANDOVER.md) | 设计审阅 agent（Opus / 后继 reviewer） | 项目理解、当前进度、与 Sonnet 协作模式、review 流程、累积教训 |
 
 ### 顶层文档
 
