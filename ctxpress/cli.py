@@ -108,7 +108,7 @@ def _apply_overrides(cfg: Config, args: argparse.Namespace) -> Config:
 
 async def _run_proxy_only(cfg: Config, bus: EventBus, store) -> None:
     """Run uvicorn until interrupted. Bridge events into the store."""
-    app = create_app(cfg, bus)
+    app = create_app(cfg, bus, store)
     sub_q = bus.subscribe(maxsize=512)
 
     async def bridge() -> None:
@@ -163,7 +163,7 @@ async def _run_proxy_and_tui(cfg: Config, bus: EventBus, store) -> None:
         await _run_proxy_only(cfg, bus, store)
         return
 
-    app = create_app(cfg, bus)
+    app = create_app(cfg, bus, store)
     server_config = uvicorn.Config(
         app,
         host=cfg.listen.host,
