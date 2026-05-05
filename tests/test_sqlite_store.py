@@ -1,0 +1,312 @@
+"""SqliteStore: schema versioning, WAL mode, secret scrubbing, dual-write,
+cross-restart recovery.
+
+Required by RFC 0002 § 6 / M1 completion definition.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from ctxpress.observe.events import (
+    CacheHint,
+    PayloadAnalysis,
+    RequestEnd,
+    RequestStart,
+    TokenUsage,
+)
+from ctxpress.store.memory import MemoryStore
+from ctxpress.store.sqlite import SqliteStore, WriteAheadStore, _scrub_secrets
+
+
+def _analysis(**overrides) -> PayloadAnalysis:
+    defaults = dict(
+        total_tokens=10,
+        system_tokens=4,
+        tool_definitions_tokens=2,
+        history_messages_tokens=3,
+        current_message_tokens=1,
+        history_message_count=2,
+        cache_hint=CacheHint(),
+    )
+    defaults.update(overrides)
+    return PayloadAnalysis(**defaults)
+
+
+def _start(rid: str = "r1", sid: str = "s1", **overrides) -> RequestStart:
+    defaults = dict(
+        request_id=rid,
+        timestamp=1.0,
+        session_id=sid,
+        upstream_url="https://api.test/v1/messages",
+        format="anthropic",
+        model="claude-x",
+        is_streaming=True,
+        payload_analysis=_analysis(),
+    )
+    defaults.update(overrides)
+    return RequestStart(**defaults)
+
+
+def _end(rid: str = "r1", **overrides) -> RequestEnd:
+    defaults = dict(
+        request_id=rid,
+        timestamp=2.0,
+        duration_ms=42.0,
+        status_code=200,
+        usage=TokenUsage(input_tokens=10, output_tokens=5),
+        response_text_chars=100,
+    )
+    defaults.update(overrides)
+    return RequestEnd(**defaults)
+
+
+@pytest.fixture
+def db_path(tmp_path: Path) -> Path:
+    return tmp_path / "test.db"
+
+
+@pytest.fixture
+def store(db_path: Path) -> SqliteStore:
+    s = SqliteStore(db_path)
+    yield s
+    s.close()
+
+
+def test_fresh_db_creates_v1_schema(store: SqliteStore, db_path: Path) -> None:
+    assert store.user_version() == 1
+    assert store.journal_mode().lower() == "wal"
+    count = store._conn.execute(
+        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN "
+        "('events','sessions','canonical_turns','_schema_version')"
+    ).fetchone()[0]
+    assert count == 4
+    vrow = store._conn.execute("SELECT version FROM _schema_version WHERE version = 1").fetchone()
+    assert vrow is not None
+
+
+def test_existing_v1_db_no_migration(db_path: Path) -> None:
+    s1 = SqliteStore(db_path)
+    s1.write_event(_start("r1"))
+    s1.write_event(_end("r1"))
+    assert s1.event_count() == 2
+    s1.close()
+
+    s2 = SqliteStore(db_path)
+    assert s2.user_version() == 1
+    assert s2.event_count() == 2
+    s2.close()
+
+
+def test_concurrent_writes_serialized(store: SqliteStore) -> None:
+    n = 50
+    errors: list[Exception] = []
+
+    def writer(prefix: str) -> None:
+        try:
+            for i in range(n):
+                rid = f"{prefix}_{i}"
+                store.write_event(_start(rid, sid="s_concurrent"))
+                store.write_event(_end(rid))
+        except Exception as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=writer, args=(f"t{t}",)) for t in range(4)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join(timeout=10)
+
+    assert not errors
+    assert store.event_count() == n * 2 * 4
+
+    turn_count = store._conn.execute(
+        "SELECT turn_count FROM sessions WHERE session_id = 's_concurrent'"
+    ).fetchone()[0]
+    assert turn_count == n * 4
+
+
+def test_wal_mode_enabled(store: SqliteStore) -> None:
+    assert store.journal_mode().lower() == "wal"
+
+
+def test_secrets_scrubbed(store: SqliteStore) -> None:
+    """Scrubbing covers: Authorization, X-Api-Key, anthropic-api-key, api-key
+    header keys (case-insensitive) and sk-ant-*/sk-proj-*/sk-* body prefixes
+    with word boundaries."""
+    body = {
+        "model": "claude-x",
+        "messages": [{"role": "user", "content": "hi"}],
+        "headers": {
+            "Authorization": "Bearer sk-ant-api03-abc123def456",
+            "X-Api-Key": "sk-proj-xyz789ghi012",
+            "anthropic-api-key": "sk-ant-special-key-here",
+            "api-key": "sk-regular-key-value",
+            "Content-Type": "application/json",
+        },
+        "nested": {
+            "token": "sk-ant-nested-key-123456",
+            "safe": "hello world",
+        },
+    }
+    store.write_event(_start("r_secret"), body=body)
+    row = store._conn.execute(
+        "SELECT raw_request_json FROM canonical_turns WHERE turn_id = 'r_secret'"
+    ).fetchone()
+    assert row is not None
+    stored = json.loads(row[0])
+    h = stored["headers"]
+    assert h["Authorization"] == "[REDACTED]"
+    assert h["X-Api-Key"] == "[REDACTED]"
+    assert h["anthropic-api-key"] == "[REDACTED]"
+    assert h["api-key"] == "[REDACTED]"
+    assert h["Content-Type"] == "application/json"
+    assert stored["nested"]["safe"] == "hello world"
+    assert stored["nested"]["token"] == "[REDACTED]"
+
+
+def test_cross_restart_recovery(db_path: Path) -> None:
+    s1 = SqliteStore(db_path)
+    s1.write_event(_start("r1", sid="s1"))
+    s1.write_event(_end("r1"))
+    s1.write_event(_start("r2", sid="s1"))
+    s1.write_event(_end("r2"))
+    s1.close()
+
+    s2 = SqliteStore(db_path)
+    events = s2.iter_recent_events(limit=100)
+    s2.close()
+
+    assert len(events) == 4
+    assert isinstance(events[0], RequestStart)
+    assert isinstance(events[1], RequestEnd)
+    assert events[0].request_id == "r1"
+    assert events[1].request_id == "r1"
+    assert events[2].request_id == "r2"
+
+
+def test_scrub_secrets_unit() -> None:
+    raw = {
+        "Authorization": "Bearer sk-ant-api03-abc",
+        "x-api-key": "sk-proj-xyz",
+        "Anthropic-Api-Key": "sk-ant-foo",
+        "Api-Key": "sk-bar",
+        "safe_key": "sk-ant-embedded-in-value",
+    }
+    scrubbed = _scrub_secrets(raw)
+    assert scrubbed["Authorization"] == "[REDACTED]"
+    assert scrubbed["x-api-key"] == "[REDACTED]"
+    assert scrubbed["Anthropic-Api-Key"] == "[REDACTED]"
+    assert scrubbed["Api-Key"] == "[REDACTED]"
+    assert scrubbed["safe_key"] == "[REDACTED]"
+
+
+def test_scrub_preserves_safe_values() -> None:
+    raw = {
+        "Content-Type": "application/json",
+        "model": "claude-sonnet-4-20250514",
+        "message": "Hello, world! sk- is short.",
+    }
+    scrubbed = _scrub_secrets(raw)
+    assert scrubbed["Content-Type"] == "application/json"
+    assert scrubbed["model"] == "claude-sonnet-4-20250514"
+    assert scrubbed["message"] == "Hello, world! sk- is short."
+
+
+def test_future_schema_version_rejected(db_path: Path) -> None:
+    s = SqliteStore(db_path)
+    s._conn.execute("PRAGMA user_version = 999")
+    s._conn.commit()
+    s.close()
+
+    with pytest.raises(RuntimeError, match="newer than supported"):
+        SqliteStore(db_path)
+
+
+def test_write_ahead_store_dual_write(db_path: Path) -> None:
+    mem = MemoryStore()
+    sqlite = SqliteStore(db_path)
+    was = WriteAheadStore(mem=mem, sqlite=sqlite, warmup_events=100)
+
+    was.handle(_start("r1", sid="s1"))
+    was.handle(_end("r1"))
+
+    time.sleep(0.3)
+
+    assert len(mem.list_sessions()) == 1
+    assert mem.total_turns() == 1
+    assert sqlite.event_count() == 2
+
+    was.close()
+
+
+def test_write_ahead_store_cold_start(db_path: Path) -> None:
+    sqlite = SqliteStore(db_path)
+    sqlite.write_event(_start("r1", sid="s1"))
+    sqlite.write_event(_end("r1"))
+    sqlite.write_event(_start("r2", sid="s1"))
+    sqlite.write_event(_end("r2"))
+    sqlite.close()
+
+    mem = MemoryStore()
+    sqlite2 = SqliteStore(db_path)
+    was = WriteAheadStore(mem=mem, sqlite=sqlite2, warmup_events=100)
+
+    sessions = mem.list_sessions()
+    assert len(sessions) == 1
+    assert sessions[0].turn_count == 2
+
+    was.close()
+
+
+def test_sessions_and_turns_populated(store: SqliteStore) -> None:
+    store.write_event(_start("r1", sid="s1", format="anthropic", model="claude-x"))
+    store.write_event(_end("r1"))
+
+    sess = store._conn.execute("SELECT session_id, turn_count, fmt, model FROM sessions").fetchone()
+    assert sess == ("s1", 1, "anthropic", "claude-x")
+
+    turns = store._conn.execute(
+        "SELECT turn_id, session_id, turn_index FROM canonical_turns"
+    ).fetchall()
+    assert len(turns) == 1
+    assert turns[0] == ("r1", "s1", 0)
+
+    store.write_event(_start("r2", sid="s1"))
+    store.write_event(_end("r2"))
+
+    turns = store._conn.execute(
+        "SELECT turn_id, turn_index FROM canonical_turns ORDER BY turn_index"
+    ).fetchall()
+    assert len(turns) == 2
+    assert turns[0][1] == 0
+    assert turns[1][1] == 1
+
+
+def test_end_updates_canonical_turn(store: SqliteStore) -> None:
+    store.write_event(_start("r1", sid="s1"))
+    store.write_event(_end("r1", usage=TokenUsage(input_tokens=100, output_tokens=50)))
+
+    row = store._conn.execute(
+        "SELECT usage_json FROM canonical_turns WHERE turn_id = 'r1'"
+    ).fetchone()
+    usage = json.loads(row[0])
+    assert usage["input_tokens"] == 100
+    assert usage["output_tokens"] == 50
+
+
+def test_event_serialization_roundtrip(store: SqliteStore) -> None:
+    start = _start("r_round", sid="s_round", payload_analysis=_analysis())
+    store.write_event(start)
+    events = store.iter_recent_events(limit=10)
+    assert len(events) == 1
+    recovered = events[0]
+    assert isinstance(recovered, RequestStart)
+    assert recovered.request_id == "r_round"
+    assert recovered.session_id == "s_round"
+    assert recovered.payload_analysis.total_tokens == 10

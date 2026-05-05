@@ -1,0 +1,382 @@
+"""SQLite persistence layer for events, sessions, and canonical turns.
+
+Uses the stdlib ``sqlite3`` module with WAL mode. All writes are serialized
+by an internal ``threading.Lock`` so the single connection is safe to share
+across threads. Reads are lock-free (WAL allows concurrent readers).
+
+Phase 1.5 — M1 deliverable.  Refs: RFC 0002 § 4.2, § 6 / M1.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import logging
+import re
+import sqlite3
+import threading
+from pathlib import Path
+from queue import Full, Queue
+from typing import Any
+
+from ctxpress.observe.events import (
+    CacheHint,
+    Event,
+    MessageBreakdown,
+    PayloadAnalysis,
+    RequestEnd,
+    RequestStart,
+    SystemBlockBreakdown,
+    TokenUsage,
+    ToolBreakdown,
+)
+from ctxpress.store.memory import MemoryStore
+
+_log = logging.getLogger(__name__)
+
+_CURRENT_VERSION = 1
+
+_SCHEMA_V1 = """\
+CREATE TABLE IF NOT EXISTS _schema_version (
+    version INTEGER PRIMARY KEY,
+    applied_at REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS events (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    request_id  TEXT NOT NULL,
+    session_id  TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    timestamp   REAL NOT NULL,
+    payload     TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_events_session
+    ON events(session_id, timestamp);
+CREATE INDEX IF NOT EXISTS idx_events_request
+    ON events(request_id);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    session_id   TEXT PRIMARY KEY,
+    first_seen   REAL NOT NULL,
+    last_seen    REAL NOT NULL,
+    turn_count   INTEGER NOT NULL DEFAULT 0,
+    fmt          TEXT NOT NULL,
+    model        TEXT
+);
+
+CREATE TABLE IF NOT EXISTS canonical_turns (
+    turn_id          TEXT PRIMARY KEY,
+    session_id       TEXT NOT NULL,
+    turn_index       INTEGER NOT NULL,
+    timestamp        REAL NOT NULL,
+    raw_request_json TEXT,
+    response_text    TEXT,
+    usage_json       TEXT,
+    FOREIGN KEY (session_id) REFERENCES sessions(session_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_turns_session
+    ON canonical_turns(session_id, turn_index);
+"""
+
+_SECRET_HEADERS = frozenset({"authorization", "x-api-key", "anthropic-api-key", "api-key"})
+
+_KEY_PATTERNS = (
+    re.compile(r"\bsk-ant-[A-Za-z0-9_\-]{10,}"),
+    re.compile(r"\bsk-proj-[A-Za-z0-9_\-]{10,}"),
+    re.compile(r"\bsk-[A-Za-z0-9_\-]{10,}"),
+)
+
+
+class SqliteStore:
+    def __init__(
+        self,
+        path: str | Path,
+        scrub_secrets: bool = True,
+    ) -> None:
+        self._path = Path(path).expanduser()
+        self._scrub = scrub_secrets
+        self._lock = threading.Lock()
+        self._conn = self._open()
+
+    @property
+    def path(self) -> Path:
+        return self._path
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    def write_event(self, event: Event, body: dict | None = None) -> None:
+        with self._lock:
+            if isinstance(event, RequestStart):
+                self._write_start(event, body)
+            elif isinstance(event, RequestEnd):
+                self._write_end(event)
+
+    def iter_recent_events(self, limit: int = 1000) -> list[Event]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT kind, payload FROM ("
+                "  SELECT id, kind, payload FROM events ORDER BY id DESC LIMIT ?"
+                ") sub ORDER BY id ASC",
+                (limit,),
+            ).fetchall()
+        events: list[Event] = []
+        for kind, payload_json in rows:
+            try:
+                events.append(_deserialize_event(kind, payload_json))
+            except Exception:
+                _log.warning("failed to deserialize event, skipping", exc_info=True)
+        return events
+
+    def event_count(self) -> int:
+        with self._lock:
+            return self._conn.execute("SELECT count(*) FROM events").fetchone()[0]
+
+    def journal_mode(self) -> str:
+        with self._lock:
+            return self._conn.execute("PRAGMA journal_mode").fetchone()[0]
+
+    def user_version(self) -> int:
+        with self._lock:
+            return self._conn.execute("PRAGMA user_version").fetchone()[0]
+
+    def _open(self) -> sqlite3.Connection:
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(self._path), check_same_thread=False)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA foreign_keys=ON")
+        self._init_schema(conn)
+        return conn
+
+    def _init_schema(self, conn: sqlite3.Connection) -> None:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if version == 0:
+            conn.executescript(_SCHEMA_V1)
+            conn.execute(
+                "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
+                (_CURRENT_VERSION, _now()),
+            )
+            conn.execute(f"PRAGMA user_version = {_CURRENT_VERSION}")
+            conn.commit()
+        elif version > _CURRENT_VERSION:
+            raise RuntimeError(f"DB schema v{version} is newer than supported v{_CURRENT_VERSION}")
+
+    def _write_start(self, ev: RequestStart, body: dict | None) -> None:
+        payload = _serialize_event(ev)
+        self._conn.execute(
+            "INSERT INTO events (request_id, session_id, kind, timestamp, payload) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (ev.request_id, ev.session_id, "request_start", ev.timestamp, payload),
+        )
+        self._conn.execute(
+            "INSERT INTO sessions (session_id, first_seen, last_seen, turn_count, fmt, model) "
+            "VALUES (?, ?, ?, 0, ?, ?) "
+            "ON CONFLICT(session_id) DO UPDATE SET "
+            "  last_seen = excluded.last_seen, "
+            "  model = COALESCE(excluded.model, sessions.model)",
+            (ev.session_id, ev.timestamp, ev.timestamp, ev.format, ev.model),
+        )
+        turn_index = self._next_turn_index(ev.session_id)
+        raw_json = self._prepare_raw_request(body) if body else None
+        self._conn.execute(
+            "INSERT INTO canonical_turns "
+            "(turn_id, session_id, turn_index, timestamp, raw_request_json) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (ev.request_id, ev.session_id, turn_index, ev.timestamp, raw_json),
+        )
+        self._conn.commit()
+
+    def _write_end(self, ev: RequestEnd) -> None:
+        payload = _serialize_event(ev)
+        self._conn.execute(
+            "INSERT INTO events (request_id, session_id, kind, timestamp, payload) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (ev.request_id, "", "request_end", ev.timestamp, payload),
+        )
+        self._conn.execute(
+            "UPDATE canonical_turns SET response_text = ?, usage_json = ? " "WHERE turn_id = ?",
+            (None, _usage_json(ev.usage), ev.request_id),
+        )
+        self._conn.execute(
+            "UPDATE sessions SET last_seen = ?, turn_count = turn_count + 1 "
+            "WHERE session_id = ("
+            "  SELECT session_id FROM canonical_turns WHERE turn_id = ?"
+            ")",
+            (ev.timestamp, ev.request_id),
+        )
+        self._conn.commit()
+
+    def _next_turn_index(self, session_id: str) -> int:
+        row = self._conn.execute(
+            "SELECT COALESCE(MAX(turn_index), -1) + 1 FROM canonical_turns " "WHERE session_id = ?",
+            (session_id,),
+        ).fetchone()
+        return row[0]
+
+    def _prepare_raw_request(self, body: dict) -> str:
+        if self._scrub:
+            body = _scrub_secrets(body)
+        return json.dumps(body, ensure_ascii=False, sort_keys=False)
+
+
+class WriteAheadStore:
+    """Dual-write store: writes to MemoryStore (hot-path) + SqliteStore (disk).
+
+    Reads always go to MemoryStore.  A background daemon thread drains a
+    ``queue.Queue`` into SqliteStore so the caller (the bridge task) never
+    blocks on disk I/O.
+
+    Cold start: on ``__init__``, the most recent *warmup_events* are loaded
+    from SqliteStore into MemoryStore so the Web UI is not blank after a
+    restart.
+    """
+
+    def __init__(
+        self,
+        mem: MemoryStore,
+        sqlite: SqliteStore,
+        warmup_events: int = 1000,
+    ) -> None:
+        self._mem = mem
+        self._sqlite = sqlite
+        self._queue: Queue[Event] = Queue(maxsize=4096)
+        self._writer = threading.Thread(
+            target=self._writer_loop, name="ctxpress-sqlite-writer", daemon=True
+        )
+        self._writer.start()
+        self._warmup(warmup_events)
+
+    def close(self) -> None:
+        self._queue.put(None)
+        self._writer.join(timeout=5.0)
+        self._sqlite.close()
+
+    def handle(self, event: Event) -> None:
+        self._mem.handle(event)
+        try:
+            self._queue.put_nowait(event)
+        except Full:
+            _log.warning("sqlite write queue full, dropping event")
+
+    def list_sessions(self):
+        return self._mem.list_sessions()
+
+    def get_session(self, session_id: str):
+        return self._mem.get_session(session_id)
+
+    def total_turns(self) -> int:
+        return self._mem.total_turns()
+
+    @property
+    def total_requests(self) -> int:
+        return self._mem.total_requests
+
+    @property
+    def untracked_requests(self) -> int:
+        return self._mem.untracked_requests
+
+    def all_turns(self):
+        return self._mem.all_turns()
+
+    def clear(self) -> None:
+        self._mem.clear()
+
+    def _writer_loop(self) -> None:
+        while True:
+            event = self._queue.get()
+            if event is None:
+                return
+            try:
+                self._sqlite.write_event(event)
+            except Exception:
+                _log.exception("sqlite write failed for %s", type(event).__name__)
+
+    def _warmup(self, limit: int) -> None:
+        try:
+            events = self._sqlite.iter_recent_events(limit)
+        except Exception:
+            _log.warning("sqlite warmup failed", exc_info=True)
+            return
+        for ev in events:
+            try:
+                self._mem.handle(ev)
+            except Exception:
+                _log.debug("warmup: skipping event", exc_info=True)
+
+
+def _now() -> float:
+    import time
+
+    return time.time()
+
+
+def _serialize_event(event: Event) -> str:
+    return json.dumps(dataclasses.asdict(event), ensure_ascii=False, default=str)
+
+
+def _usage_json(usage: TokenUsage | None) -> str | None:
+    if usage is None:
+        return None
+    return json.dumps(dataclasses.asdict(usage))
+
+
+def _deserialize_event(kind: str, payload_json: str) -> Event:
+    data: dict[str, Any] = json.loads(payload_json)
+    if kind == "request_start":
+        pa = data.pop("payload_analysis", {})
+        pa = _reconstruct_analysis(pa)
+        return RequestStart(payload_analysis=pa, **data)
+    if kind == "request_end":
+        raw_usage = data.pop("usage", None)
+        usage = TokenUsage(**raw_usage) if raw_usage else None
+        return RequestEnd(usage=usage, **data)
+    raise ValueError(f"unknown event kind: {kind}")
+
+
+def _reconstruct_analysis(data: dict[str, Any]) -> PayloadAnalysis:
+    per_msg = tuple(MessageBreakdown(**_str_keys(m)) for m in data.pop("per_message", []))
+    sys_blocks = tuple(SystemBlockBreakdown(**_str_keys(b)) for b in data.pop("system_blocks", []))
+    tools = tuple(ToolBreakdown(**_str_keys(t)) for t in data.pop("tools", []))
+    ch = data.pop("cache_hint", {})
+    cache_hint = CacheHint(**_str_keys(ch))
+    return PayloadAnalysis(
+        per_message=per_msg,
+        system_blocks=sys_blocks,
+        tools=tools,
+        cache_hint=cache_hint,
+        **_str_keys(data),
+    )
+
+
+def _str_keys(d: dict) -> dict:
+    return {str(k): v for k, v in d.items()}
+
+
+def _scrub_secrets(obj: Any) -> Any:
+    """Recursively scrub secrets from a JSON-serializable structure.
+
+    Scrubbing strategy (conservative, M1):
+      * Dict keys matching known secret header names (case-insensitive) are
+        replaced with ``[REDACTED]``.
+      * String values matching known API-key prefixes (``sk-ant-``, ``sk-proj-``,
+        ``sk-`` with word boundary) are replaced with ``[REDACTED]``.
+    """
+    if isinstance(obj, dict):
+        out = {}
+        for k, v in obj.items():
+            if isinstance(k, str) and k.lower() in _SECRET_HEADERS:
+                out[k] = "[REDACTED]"
+            else:
+                out[k] = _scrub_secrets(v)
+        return out
+    if isinstance(obj, list):
+        return [_scrub_secrets(item) for item in obj]
+    if isinstance(obj, str):
+        for pat in _KEY_PATTERNS:
+            obj = pat.sub("[REDACTED]", obj)
+        return obj
+    return obj
