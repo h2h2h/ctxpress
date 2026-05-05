@@ -43,7 +43,9 @@ class TokenCounterConfig(BaseModel):
 
 class PersistConfig(BaseModel):
     enabled: bool = False
-    path: str = ".ctxpress/events.db"
+    path: str = "~/.ctxpress/store.db"
+    scrub_secrets: bool = True
+    warmup_events: int = 1000
 
 
 class ObserveConfig(BaseModel):

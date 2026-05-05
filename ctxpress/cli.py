@@ -29,7 +29,7 @@ from ctxpress import _logging as ctx_logging
 from ctxpress.config import Config, load_config
 from ctxpress.observe.bus import EventBus
 from ctxpress.proxy.server import create_app
-from ctxpress.store.memory import MemoryStore
+from ctxpress.store import create_store
 from ctxpress.version import __version__
 
 # ---------------------------------------------------------------------------
@@ -38,9 +38,7 @@ from ctxpress.version import __version__
 
 
 def _add_common_flags(p: argparse.ArgumentParser) -> None:
-    p.add_argument(
-        "-c", "--config", help="Path to ctxpress.yaml (optional).", default=None
-    )
+    p.add_argument("-c", "--config", help="Path to ctxpress.yaml (optional).", default=None)
     p.add_argument("--listen", help="HOST:PORT (overrides config).", default=None)
     p.add_argument("--upstream", help="Upstream URL (overrides config).", default=None)
     p.add_argument(
@@ -108,7 +106,7 @@ def _apply_overrides(cfg: Config, args: argparse.Namespace) -> Config:
 # ---------------------------------------------------------------------------
 
 
-async def _run_proxy_only(cfg: Config, bus: EventBus, store: MemoryStore) -> None:
+async def _run_proxy_only(cfg: Config, bus: EventBus, store) -> None:
     """Run uvicorn until interrupted. Bridge events into the store."""
     app = create_app(cfg, bus)
     sub_q = bus.subscribe(maxsize=512)
@@ -119,9 +117,7 @@ async def _run_proxy_only(cfg: Config, bus: EventBus, store: MemoryStore) -> Non
             try:
                 store.handle(ev)
             except Exception:
-                logging.getLogger("ctxpress.bridge").exception(
-                    "store.handle failed"
-                )
+                logging.getLogger("ctxpress.bridge").exception("store.handle failed")
 
     bridge_task = asyncio.create_task(bridge(), name="ctxpress-bridge")
 
@@ -153,9 +149,11 @@ async def _run_proxy_only(cfg: Config, bus: EventBus, store: MemoryStore) -> Non
             await bridge_task
         except (asyncio.CancelledError, Exception):
             pass
+        if hasattr(store, "close"):
+            store.close()
 
 
-async def _run_proxy_and_tui(cfg: Config, bus: EventBus, store: MemoryStore) -> None:
+async def _run_proxy_and_tui(cfg: Config, bus: EventBus, store) -> None:
     """Run proxy + TUI in the same event loop."""
     # Lazy import — TUI deps shouldn't load for `ctxpress proxy` mode.
     try:
@@ -185,9 +183,7 @@ async def _run_proxy_and_tui(cfg: Config, bus: EventBus, store: MemoryStore) -> 
             try:
                 store.handle(ev)
             except Exception:
-                logging.getLogger("ctxpress.bridge").exception(
-                    "store.handle failed"
-                )
+                logging.getLogger("ctxpress.bridge").exception("store.handle failed")
 
     bridge_task = asyncio.create_task(bridge(), name="ctxpress-bridge")
     server_task = asyncio.create_task(server.serve(), name="ctxpress-uvicorn")
@@ -207,6 +203,8 @@ async def _run_proxy_and_tui(cfg: Config, bus: EventBus, store: MemoryStore) -> 
             await bridge_task
         except (asyncio.CancelledError, Exception):
             pass
+        if hasattr(store, "close"):
+            store.close()
 
 
 # ---------------------------------------------------------------------------
@@ -232,7 +230,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     ctx_logging.configure(level=cfg.log_level)
 
     bus = EventBus()
-    store = MemoryStore(max_turns_per_session=cfg.observe.max_requests_in_memory)
+    store = create_store(cfg)
 
     proxy_only = args.command == "proxy" or args.no_tui or not cfg.tui.enabled
 
