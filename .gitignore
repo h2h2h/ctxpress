@@ -48,6 +48,9 @@ logs/
 ctxpress.yaml
 !ctxpress.yaml.example
 
+# Frontend build output (produced by hatch build hook)
+ctxpress/web/static/dist/
+
 # OS
 .DS_Store
 Thumbs.db

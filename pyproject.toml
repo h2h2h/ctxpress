@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "ctxpress"
-version = "0.0.1"
+version = "0.1.5"
 description = "Lightweight, proxy-mode context compression and management for LLM agents"
 readme = "README.md"
 license = "MIT"
@@ -50,6 +50,7 @@ dev = [
     "pytest-timeout>=2.3",
     "ruff>=0.6",
     "mypy>=1.10",
+    "hatch>=1.12",
 ]
 
 [project.scripts]
@@ -61,6 +62,10 @@ Issues = "https://github.com/your-org/ctxpress/issues"
 
 [tool.hatch.build.targets.wheel]
 packages = ["ctxpress"]
+force-include = { "ctxpress/web/static/dist" = "ctxpress/web/static/dist" }
+
+[tool.hatch.build.hooks.custom]
+path = "build_hooks/frontend.py"
 
 [tool.ruff]
 line-length = 100
