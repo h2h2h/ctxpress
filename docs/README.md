@@ -28,7 +28,7 @@
 | RFC | 状态 | 主题 |
 |---|---|---|
 | [`rfc/0001-phase1-proxy-monitor.md`](rfc/0001-phase1-proxy-monitor.md) | ✅ 已交付 | Phase 1：proxy 拦截 + TUI 监控 |
-| [`rfc/0002-phase1.5-web-ui-transition.md`](rfc/0002-phase1.5-web-ui-transition.md) | 📝 Draft，**下一步实施** | Phase 1.5：TUI → Web UI + SQLite 持久化 |
+| [`rfc/0002-phase1.5-web-ui-transition.md`](rfc/0002-phase1.5-web-ui-transition.md) | ✅ 已交付 | Phase 1.5：TUI → Web UI + SQLite 持久化 |
 | [`rfc/0003-phase2-context-recipe-foundation.md`](rfc/0003-phase2-context-recipe-foundation.md) | 📝 Draft outline | Phase 2：recipe 抽象 + 块分组 + HITL beta |
 | [`rfc/0004-phase3-multilevel-hitl-ga.md`](rfc/0004-phase3-multilevel-hitl-ga.md) | 📝 Draft outline | Phase 3：多 level + LLM 摘要 + cache 可视化（**产品发布版**）|
 
@@ -86,6 +86,6 @@
 ## 当前状态速览
 
 - **Phase 1 v0.1.0** ✅ 已交付（~2.8K LOC，9 commits，Phase 1 RFC 全部成功标准达成）
-- **Phase 1.5 v0.1.5** 🛠️ 接下来实施——TUI 移除、Web UI 接入、SQLite 持久化
-- **Phase 2 v0.2.0** 📐 outline 已锁定——recipe 抽象 + HITL beta
-- **Phase 3 v0.3.0** 📐 outline 已锁定——产品发布版
+- **Phase 1.5 v0.1.5** ✅ 已交付——TUI 移除、Web UI 接入、SQLite 持久化（opt-in）
+- **Phase 2 v0.2.0** 📐 outline 已锁定——recipe 抽象 + HITL beta（尚未开始）
+- **Phase 3 v0.3.0** 📐 outline 已锁定——产品发布版（尚未开始）
