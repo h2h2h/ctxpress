@@ -18,9 +18,13 @@ Strategy: combine two highly stable signals:
      A change in tools (`/init`, MCP server toggle, …) legitimately marks a
      new conversation.
 
-  2. **First user message hash** — the very first user turn uniquely
-     identifies the conversation but is invariant across the rest of it
-     (CC always replays the full history, so message[0] is fixed).
+  2. **User message hash** — which user message and whether to add an
+     auxiliary marker depends on the request shape:
+       - tools present → first user (history replay, always stable)
+       - no tools + multi-user + no assistant → last user + "aux" marker
+         (auxiliary requests like OpenCode/DeepSeek observations)
+       - no tools + assistant present → first user (ordinary multi-turn chat)
+       - no tools + single user → first user (simple fallback)
 
 Fall back to a system-prefix hash, then anonymous UUID, when neither
 signal is available.
@@ -47,9 +51,27 @@ def identify_session(body: dict, fmt: PayloadFormat) -> str:
     if tool_names:
         parts.append("t=" + "|".join(tool_names))
 
-    # Signal 2: hash of the first user message.
+    # Signal 2: user message hash.
+    #
+    # Three cases depending on tools and message structure:
+    #
+    #   a) tools present — main agent request.  History is fully replayed,
+    #      so the first user message is stable across the whole session.
+    #      Use it directly.
+    #
+    #   b) no tools + multi-user + no assistant — auxiliary/meta request
+    #      (observed with OpenCode/DeepSeek: [system, user(template),
+    #      user(actual_content)]).  The first user is a fixed template
+    #      shared across unrelated conversations; the last user carries
+    #      the real distinguishing content.  Hash the last non-empty user
+    #      and add an "aux" marker so these never collide with (a) or (c).
+    #
+    #   c) no tools + assistant present — ordinary multi-turn chat.  The
+    #      client replays history, so the first user message is stable.
+    #      Use it (same as (a) logic, no marker).
     sys_role = fmt.system_message_role()
-    first_user_text = ""
+    user_texts: list[str] = []
+    has_assistant = False
     for msg in fmt.extract_messages(body):
         if not isinstance(msg, dict):
             continue
@@ -59,13 +81,19 @@ def identify_session(body: dict, fmt: PayloadFormat) -> str:
         if role == "user":
             text, _ = message_to_text(msg)
             if text:
-                first_user_text = text
-                break
-    if first_user_text:
+                user_texts.append(text)
+        elif role == "assistant":
+            has_assistant = True
+
+    is_aux = not tool_names and len(user_texts) > 1 and not has_assistant
+    chosen_text = user_texts[-1] if is_aux else (user_texts[0] if user_texts else "")
+    if chosen_text:
         parts.append(
             "u="
-            + hashlib.sha256(first_user_text.encode("utf-8", "ignore")).hexdigest()[:_USER_HASH_LEN]
+            + hashlib.sha256(chosen_text.encode("utf-8", "ignore")).hexdigest()[:_USER_HASH_LEN]
         )
+        if is_aux:
+            parts.append("mode=aux")
 
     # Fallback signal 3: system prompt prefix (when there are no tools and
     # no user messages — e.g. probe requests, model listings).

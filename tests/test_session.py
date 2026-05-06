@@ -111,3 +111,91 @@ def test_session_anonymous_when_body_empty():
     fmt = AnthropicFormat()
     sid = identify_session({}, fmt)
     assert sid.startswith("anon:")
+
+
+def test_aux_multi_user_different_last_message_distinct_sessions():
+    """Two no-tools multi-user bodies with same first-user template but
+    different last-user content must NOT collapse into one session."""
+    fmt = OpenAIChatFormat()
+    template = "Analyze the following code and provide feedback."
+    body_a = {
+        "model": "deepseek-chat",
+        "messages": [
+            {"role": "system", "content": "You are a code reviewer."},
+            {"role": "user", "content": template},
+            {"role": "user", "content": "def foo(): pass"},
+        ],
+    }
+    body_b = {
+        "model": "deepseek-chat",
+        "messages": [
+            {"role": "system", "content": "You are a code reviewer."},
+            {"role": "user", "content": template},
+            {"role": "user", "content": "def bar(): return 42"},
+        ],
+    }
+    a = identify_session(body_a, fmt)
+    b = identify_session(body_b, fmt)
+    assert a != b, "aux requests with different real content must not collide"
+
+
+def test_aux_multi_user_stable_on_reidentification():
+    """Same no-tools multi-user body must produce the same session id every time."""
+    fmt = OpenAIChatFormat()
+    body = {
+        "model": "deepseek-chat",
+        "messages": [
+            {"role": "system", "content": "You are a code reviewer."},
+            {"role": "user", "content": "Analyze the following code and provide feedback."},
+            {"role": "user", "content": "def foo(): pass"},
+        ],
+    }
+    results = [identify_session(body, fmt) for _ in range(5)]
+    assert len(set(results)) == 1, f"session id must be stable, got {set(results)}"
+
+
+def test_aux_multi_user_does_not_collide_with_single_user():
+    """A no-tools single-user body must not share session id with a no-tools
+    multi-user body that happens to end with the same user text."""
+    fmt = OpenAIChatFormat()
+    single = {
+        "model": "deepseek-chat",
+        "messages": [
+            {"role": "user", "content": "hello world"},
+        ],
+    }
+    multi = {
+        "model": "deepseek-chat",
+        "messages": [
+            {"role": "user", "content": "template preamble"},
+            {"role": "user", "content": "hello world"},
+        ],
+    }
+    assert identify_session(single, fmt) != identify_session(multi, fmt)
+
+
+def test_no_tools_normal_multiturn_chat_stable():
+    """Ordinary no-tools multi-turn chat: the first user message must be used
+    (not the last), so appending new turns does NOT change the session id."""
+    fmt = OpenAIChatFormat()
+    body_a = {
+        "model": "gpt-4o-mini",
+        "messages": [
+            {"role": "system", "content": "You are a helpful assistant."},
+            {"role": "user", "content": "Let's talk about Python"},
+            {"role": "assistant", "content": "Sure, what about Python?"},
+            {"role": "user", "content": "List comprehensions"},
+        ],
+    }
+    body_b = {
+        "model": "gpt-4o-mini",
+        "messages": [
+            {"role": "system", "content": "You are a helpful assistant."},
+            {"role": "user", "content": "Let's talk about Python"},
+            {"role": "assistant", "content": "Sure, what about Python?"},
+            {"role": "user", "content": "List comprehensions"},
+            {"role": "assistant", "content": "They are great for..."},
+            {"role": "user", "content": "What about generators?"},
+        ],
+    }
+    assert identify_session(body_a, fmt) == identify_session(body_b, fmt)
