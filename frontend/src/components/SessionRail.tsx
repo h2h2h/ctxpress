@@ -6,6 +6,26 @@ function formatCacheHit(ratio: number): string {
   return `${Math.round(ratio * 100)}%`;
 }
 
+function formatStartTime(epochSec: number): string {
+  const d = new Date(epochSec * 1000);
+  const now = new Date();
+  const isToday =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+
+  if (isToday) {
+    return d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+  }
+  return d.toLocaleDateString(undefined, { month: "short", day: "numeric" }) +
+    " " +
+    d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hour12: false });
+}
+
+function fullLocalTime(epochSec: number): string {
+  return new Date(epochSec * 1000).toLocaleString();
+}
+
 function SessionItem({ s, isSelected, onSelect }: {
   s: ReturnType<typeof useSessionsStore.getState>["sessions"][0];
   isSelected: boolean;
@@ -34,6 +54,12 @@ function SessionItem({ s, isSelected, onSelect }: {
             {formatCacheHit(cacheHit)} cache
           </span>
         )}
+        <span
+          className="font-mono-display text-[10px] tabular-nums"
+          title={fullLocalTime(s.first_seen)}
+        >
+          {formatStartTime(s.first_seen)}
+        </span>
       </div>
       {s.last_turn && (
         <div className="mt-0.5 font-mono-display text-[10px] tabular-nums text-text-quaternary">
@@ -56,7 +82,6 @@ export default function SessionRail() {
 
   return (
     <>
-      {/* Mobile: horizontal strip with dropdown */}
       <div className="border-b border-border md:hidden">
         <button
           type="button"
@@ -94,7 +119,6 @@ export default function SessionRail() {
         )}
       </div>
 
-      {/* Desktop: sidebar */}
       <aside className="hidden w-60 shrink-0 flex-col border-r border-border bg-bg md:flex">
         <div className="border-b border-border px-3 py-2">
           <span className="font-mono-display text-[11px] uppercase tracking-widest text-text-tertiary">

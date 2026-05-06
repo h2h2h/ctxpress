@@ -1,7 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { useSessionsStore } from "../store/sessions";
 import type { InspectorFocus } from "../App";
-import type { InspectorMessage, InspectorContentBlock } from "../api/types";
+import type {
+  InspectorMessage,
+  InspectorContentBlock,
+  InspectorSystemBlock,
+  InspectorTool,
+} from "../api/types";
+
+const PREVIEW_LEN = 150;
 
 function ContentBlockRow({ block }: { block: InspectorContentBlock }) {
   const [expanded, setExpanded] = useState(false);
@@ -121,13 +128,130 @@ function MessageRow({ msg, isCurrent }: { msg: InspectorMessage; isCurrent: bool
   );
 }
 
+function SystemBlockRow({ block }: { block: InspectorSystemBlock }) {
+  const [expanded, setExpanded] = useState(false);
+  const text = block.text;
+  const isLong = text.length > PREVIEW_LEN;
+
+  return (
+    <div className="border-b border-border py-1">
+      <button
+        type="button"
+        onClick={() => setExpanded((e) => !e)}
+        className="flex min-w-0 w-full items-start gap-2 text-left text-xs"
+      >
+        <span className="w-5 shrink-0 font-mono-display text-[10px] tabular-nums text-text-quaternary">
+          {String(block.index + 1).padStart(2, "0")}
+        </span>
+        <span className="min-w-0 flex-1 whitespace-pre-wrap break-words text-text-secondary">
+          {isLong ? text.slice(0, PREVIEW_LEN) + "..." : text}
+        </span>
+        <span className="flex shrink-0 items-center gap-1 text-[10px]">
+          <span className="font-mono-display tabular-nums text-text-quaternary">
+            {block.tokens.toLocaleString()}t
+          </span>
+          {block.cache_control && (
+            <span className="font-mono-display uppercase text-cache-hit">cached</span>
+          )}
+        </span>
+      </button>
+      {isLong && expanded && (
+        <div className="mt-1 pl-6">
+          <p className="min-w-0 whitespace-pre-wrap break-words text-text-secondary">{text}</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function getToolDescription(raw: Record<string, unknown> | undefined): string | null {
+  if (!raw) return null;
+  if (typeof raw.description === "string") return raw.description;
+  const fn = raw.function;
+  if (typeof fn === "object" && fn !== null && typeof (fn as Record<string, unknown>).description === "string") {
+    return (fn as Record<string, unknown>).description as string;
+  }
+  return null;
+}
+
+function getToolSchema(raw: Record<string, unknown> | undefined): unknown {
+  if (!raw) return null;
+  if (raw.input_schema != null) return raw.input_schema;
+  const fn = raw.function;
+  if (typeof fn === "object" && fn !== null) return (fn as Record<string, unknown>).parameters ?? null;
+  return null;
+}
+
+function ToolRow({ tool }: { tool: InspectorTool }) {
+  const [expanded, setExpanded] = useState(false);
+  const desc = getToolDescription(tool.raw);
+
+  return (
+    <div className="border-b border-border py-1">
+      <button
+        type="button"
+        onClick={() => setExpanded((e) => !e)}
+        className="flex min-w-0 w-full items-start gap-2 text-left text-xs"
+      >
+        <span className="text-text-secondary">{tool.name}</span>
+        {desc && !expanded && (
+          <span className="min-w-0 flex-1 truncate text-text-quaternary">
+            {desc.length > 80 ? desc.slice(0, 80) + "..." : desc}
+          </span>
+        )}
+        {!desc && <span className="flex-1" />}
+        <span className="flex shrink-0 items-center gap-1 text-[10px]">
+          <span className="font-mono-display tabular-nums text-text-quaternary">
+            {tool.tokens.toLocaleString()}t
+          </span>
+          {tool.is_mcp && (
+            <span className="font-mono-display uppercase text-text-quaternary">MCP</span>
+          )}
+          {tool.cache_control && (
+            <span className="font-mono-display uppercase text-cache-hit">cached</span>
+          )}
+        </span>
+      </button>
+      {expanded && (
+        <div className="mt-1 space-y-1 pl-4 text-xs">
+          {desc && (
+            <div>
+              <span className="font-mono-display text-[10px] uppercase tracking-wider text-text-quaternary">
+                Description
+              </span>
+              <p className="mt-0.5 whitespace-pre-wrap break-words text-text-secondary">{desc}</p>
+            </div>
+          )}
+          {getToolSchema(tool.raw) != null && (
+            <div>
+              <span className="font-mono-display text-[10px] uppercase tracking-wider text-text-quaternary">
+                Schema
+              </span>
+              <pre className="mt-0.5 max-h-40 overflow-auto text-text-tertiary">
+                {JSON.stringify(getToolSchema(tool.raw), null, 2)}
+              </pre>
+            </div>
+          )}
+          <details>
+            <summary className="cursor-pointer font-mono-display text-[10px] uppercase tracking-wider text-text-quaternary hover:text-text-tertiary">
+              raw JSON
+            </summary>
+            <pre className="mt-1 max-h-60 overflow-auto text-text-tertiary">
+              {JSON.stringify(tool.raw, null, 2)}
+            </pre>
+          </details>
+        </div>
+      )}
+    </div>
+  );
+}
+
 type Tab = "structured" | "raw";
 
 const FOCUS_SECTION_MAP: Record<string, string> = {
   system: "inspector-system",
   tools: "inspector-tools",
   messages: "inspector-messages",
-  cache: "inspector-cache",
 };
 
 export default function InspectorDrawer({
@@ -139,7 +263,6 @@ export default function InspectorDrawer({
 }) {
   const {
     inspectorTurnId,
-    inspectorTurnDetail,
     inspectorMessages,
     inspectorLoading,
     inspectorError,
@@ -166,7 +289,35 @@ export default function InspectorDrawer({
     });
   }, [focus, inspectorMessages, onFocusDone]);
 
+  useEffect(() => {
+    if (!inspectorTurnId) return;
+    const handler = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeInspector();
+      }
+    };
+    document.addEventListener("keydown", handler);
+    return () => document.removeEventListener("keydown", handler);
+  }, [inspectorTurnId, closeInspector]);
+
   if (!inspectorTurnId) return null;
+
+  const metadata = inspectorMessages?.metadata;
+  const rawReq = inspectorMessages?.raw_request;
+
+  const requestFields: { label: string; value: string }[] = [];
+  if (metadata) {
+    requestFields.push({ label: "model", value: metadata.model || "—" });
+    requestFields.push({ label: "format", value: metadata.format || "—" });
+    requestFields.push({ label: "stream", value: String(metadata.stream) });
+  }
+  if (rawReq) {
+    if (rawReq.max_tokens != null) requestFields.push({ label: "max_tokens", value: String(rawReq.max_tokens) });
+    if (rawReq.temperature != null) requestFields.push({ label: "temperature", value: String(rawReq.temperature) });
+    if (rawReq.tool_choice != null) requestFields.push({ label: "tool_choice", value: typeof rawReq.tool_choice === "object" ? JSON.stringify(rawReq.tool_choice) : String(rawReq.tool_choice) });
+    if (rawReq.stream_options != null) requestFields.push({ label: "stream_options", value: JSON.stringify(rawReq.stream_options) });
+  }
 
   return (
     <>
@@ -174,7 +325,9 @@ export default function InspectorDrawer({
         className="fixed inset-0 z-40 bg-black/40 lg:hidden"
         onClick={closeInspector}
       />
-      <aside className="fixed bottom-0 right-0 top-0 z-50 flex w-full flex-col border-l border-border bg-bg md:w-[50vw] lg:static lg:z-auto lg:w-[400px] lg:shrink-0">
+      <aside
+        className="fixed bottom-0 right-0 top-0 z-50 flex w-full flex-col border-l border-border bg-bg md:w-[50vw] lg:static lg:z-auto lg:w-[400px] lg:shrink-0"
+      >
         <div className="flex items-center justify-between border-b border-border px-3 py-2">
           <span className="font-mono-display text-[11px] uppercase tracking-widest text-text-tertiary">
             Inspector &middot; {inspectorTurnId.slice(0, 12)}
@@ -221,24 +374,31 @@ export default function InspectorDrawer({
             <>
               {tab === "structured" && (
                 <>
+                  <section id="inspector-request" className="mb-4">
+                    <div className="font-mono-display text-[10px] uppercase tracking-widest text-text-quaternary">
+                      Request
+                    </div>
+                    <div className="mt-1 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-xs">
+                      {requestFields.map((f) => (
+                        <span key={f.label} className="contents">
+                          <span className="font-mono-display text-[10px] uppercase text-text-quaternary">
+                            {f.label}
+                          </span>
+                          <span className="text-text-secondary">{f.value}</span>
+                        </span>
+                      ))}
+                    </div>
+                  </section>
+
                   {inspectorMessages.system.tokens > 0 &&
                     inspectorMessages.system.blocks.length > 0 && (
                       <section id="inspector-system" className="mb-4">
                         <div className="font-mono-display text-[10px] uppercase tracking-widest text-text-quaternary">
                           System ({inspectorMessages.system.tokens.toLocaleString()} tok)
                         </div>
-                        <div className="mt-1 space-y-1">
+                        <div className="mt-1">
                           {inspectorMessages.system.blocks.map((b) => (
-                            <div key={b.index}>
-                              <p className="whitespace-pre-wrap break-words text-xs text-text-secondary">
-                                {b.text}
-                              </p>
-                              {b.cache_control && (
-                                <span className="font-mono-display text-[10px] uppercase text-cache-hit">
-                                  [cache]
-                                </span>
-                              )}
-                            </div>
+                            <SystemBlockRow key={`${inspectorTurnId}-sys-${b.index}`} block={b} />
                           ))}
                         </div>
                       </section>
@@ -249,63 +409,13 @@ export default function InspectorDrawer({
                       <div className="font-mono-display text-[10px] uppercase tracking-widest text-text-quaternary">
                         Tools ({inspectorMessages.tools.length})
                       </div>
-                      <ul className="mt-1 space-y-0.5">
+                      <div className="mt-1">
                         {inspectorMessages.tools.map((t) => (
-                          <li key={t.name} className="flex items-center gap-2 text-xs">
-                            <span className="text-text-secondary">{t.name}</span>
-                            <span className="font-mono-display text-[10px] tabular-nums text-text-quaternary">
-                              {t.tokens.toLocaleString()} tok
-                            </span>
-                            {t.is_mcp && (
-                              <span className="font-mono-display text-[10px] uppercase text-text-quaternary">
-                                MCP
-                              </span>
-                            )}
-                            {t.cache_control && (
-                              <span className="font-mono-display text-[10px] uppercase text-cache-hit">
-                                [cache]
-                              </span>
-                            )}
-                          </li>
+                          <ToolRow key={`${inspectorTurnId}-tool-${t.name}`} tool={t} />
                         ))}
-                      </ul>
+                      </div>
                     </section>
                   )}
-
-                  <section id="inspector-cache" className="mb-4">
-                    <div className="font-mono-display text-[10px] uppercase tracking-widest text-text-quaternary">
-                      Cache
-                    </div>
-                    <div className="mt-1 space-y-1 text-xs">
-                      <div className="flex items-center gap-2">
-                        <span className="inline-block h-1.5 w-1.5 bg-cache-hit" />
-                        <span className="text-text-tertiary">Hit</span>
-                        <span className="font-mono-display tabular-nums text-text-primary">
-                          {inspectorTurnDetail
-                            ? inspectorTurnDetail.usage.cache_read_input_tokens.toLocaleString()
-                            : "—"}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <span className="inline-block h-1.5 w-1.5 bg-cache-create" />
-                        <span className="text-text-tertiary">Create</span>
-                        <span className="font-mono-display tabular-nums text-text-primary">
-                          {inspectorTurnDetail
-                            ? inspectorTurnDetail.usage.cache_creation_input_tokens.toLocaleString()
-                            : "—"}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <span className="inline-block h-1.5 w-1.5 bg-cache-fresh" />
-                        <span className="text-text-tertiary">Fresh</span>
-                        <span className="font-mono-display tabular-nums text-text-primary">
-                          {inspectorTurnDetail
-                            ? inspectorTurnDetail.usage.input_tokens.toLocaleString()
-                            : "—"}
-                        </span>
-                      </div>
-                    </div>
-                  </section>
 
                   <section id="inspector-messages">
                     <div className="font-mono-display text-[10px] uppercase tracking-widest text-text-quaternary">
@@ -319,7 +429,7 @@ export default function InspectorDrawer({
                       <div className="mt-1">
                         {inspectorMessages.messages.map((m) => (
                           <MessageRow
-                            key={m.index}
+                            key={`${inspectorTurnId}-msg-${m.index}`}
                             msg={m}
                             isCurrent={m.index === inspectorMessages.current_message_index}
                           />

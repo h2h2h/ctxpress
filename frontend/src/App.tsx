@@ -9,7 +9,7 @@ import InspectorDrawer from "./components/InspectorDrawer";
 import { useSessionsStore } from "./store/sessions";
 import { createWsClient } from "./api/ws";
 
-export type InspectorFocus = "system" | "tools" | "messages" | "cache" | null;
+export type InspectorFocus = "system" | "tools" | "messages" | null;
 
 export default function App() {
   const init = useSessionsStore((s) => s.init);
@@ -58,16 +58,12 @@ export default function App() {
         tools: "tools",
         history: "messages",
         current: "messages",
-        composition: null,
       };
-      openInspectorWithFocus(focusMap[key] ?? null);
+      const f = focusMap[key];
+      if (f) openInspectorWithFocus(f);
     },
     [openInspectorWithFocus],
   );
-
-  const handleCacheClick = useCallback(() => {
-    openInspectorWithFocus("cache");
-  }, [openInspectorWithFocus]);
 
   return (
     <div className="flex h-screen flex-col bg-bg text-text-primary">
@@ -80,7 +76,7 @@ export default function App() {
               <div className="space-y-4 p-4">
                 <TokenGauge />
                 <CompositionStrip onSegmentClick={handleCompositionClick} />
-                <CacheBar onClick={handleCacheClick} />
+                <CacheBar />
                 <TurnTimeline />
               </div>
             ) : (
