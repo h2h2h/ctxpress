@@ -1,4 +1,4 @@
-# Phase 1.5 Polish Plan: M9-M12
+# Phase 1.5 Polish Plan: M9-M13
 
 > 创建日期：2026-05-06
 > 目的：在进入 Phase 2 之前，把 Phase 1.5 的观测基座补到“准确、完整、好看、可信”。
@@ -12,7 +12,9 @@ Phase 1.5 M1-M8 已经完成 Web UI 切换、实时数据、Inspector 初版、T
 3. OpenCode/DeepSeek 的辅助请求会触发 session 识别碰撞，导致 turn 被归入
    错误 session；
 4. M10 后 UI 信息架构已经成型，但 Inspector 展示边界、长文本折叠、工具
-   definition 展开、tooltip 与 session 起始时间还需要最后一轮 polish。
+   definition 展开、tooltip 与 session 起始时间还需要最后一轮 polish；
+5. M11 修复了辅助请求彼此碰撞，但同一次 OpenCode conversation 仍可能拆成
+   main-answer session 与 title/meta session，裸 session 列表对用户仍显得杂乱。
 
 这些问题会直接影响 Phase 2 的 recipe / HITL 设计。如果用户当前都不能确信
 “ctxpress 看到的 session、turn、上下文和 token 是完整且准确的”，就不应该
@@ -31,7 +33,9 @@ Phase 1.5 M1-M8 已经完成 Web UI 切换、实时数据、Inspector 初版、T
 ## 总目标
 
 - 尽可能清晰、直观、美观地让用户感受到当前完整上下文信息；
-- 每个 turn 必须归属到正确 session，不能因为客户端辅助请求模板相同而串台；
+- 每个 turn 必须归属到正确底层 session，不能因为客户端辅助请求模板相同而串台；
+- UI 层必须能把同一次用户对话里的 main / title / meta 请求归成同一个
+  conversation，避免裸 session 列表刷屏；
 - 不遗漏任何 system prompt、tool definition、message、tool call、tool
   result 或 raw request 字段；
 - 所有 token / cache / context-window 计算有清晰、统一、可测试的语义；
@@ -376,6 +380,88 @@ Cache：
 - 桌面、平板、移动端无明显文本重叠；
 - `npm run typecheck` 和 `npm run build` 通过。
 
+### M12 Follow-up: Session Selection Inspector Sync
+
+真实体验中还有一个轻量交互缺口：当 Inspector 已打开时，用户点击切换左侧
+session，右侧 Inspector 应切换到该 session 的最新 turn；如果 Inspector 关闭，
+则不应因为点击 session 而强行打开 drawer。
+
+这是 M13 前可以独立完成的小修：
+
+- 仅改前端状态流；
+- `selectSession(id)` 拉取 turns 后取得 latest turn；
+- 保持 `turnDetail` 更新；
+- 如果当前 `inspectorTurnId` 非空且 latest 存在，则 `openInspector(latest.turn_id)`；
+- 如果 Inspector 当前关闭，则只切换 overview，不自动打开；
+- M13 改成 conversation rail 后，这个行为继续保留，只是触发对象从 session
+  变成 conversation。
+
+## M13: Conversation Grouping + Session Rail Cleanup
+
+### 核心判断
+
+M11 解决的是“辅助请求互相串台”的底层 session fingerprint 问题，但真实
+OpenCode/DeepSeek 会为同一次用户对话发多条不同形态的请求：
+
+- main answer request：有 tools，通常 `roles=[system,user]`；
+- title / meta request：无 tools，`temperature=0.5`，通常
+  `roles=[system,user(template),user(actual)]`；
+- 后续还可能有摘要、标题更新、索引等辅助请求。
+
+这些请求不应强行合并成同一个 `session_id`。底层 session 仍应表示“同形态请求
+流”，这样 token、composition、cache 与 Inspector 语义保持清晰。但 UI 上应新增
+更高一层的 `conversation`，把同一次用户对话下的 main / auxiliary sessions
+归在一起，左侧默认展示 conversation，而不是裸 sessions。
+
+### 目标
+
+- 引入可派生的 `conversation_id` 与 `request_kind`；
+- 左侧列表从 `SessionRail` 产品语义升级为 conversation-first；
+- main-answer session 作为 conversation 主体；
+- title/meta/auxiliary sessions 默认折叠或以辅助标签展示，不再作为主列表项刷屏；
+- 点击 conversation 默认选中 main/latest turn；
+- Inspector / TurnTimeline 仍可查看 auxiliary turn，但辅助请求不污染主 metrics；
+- 优先按 raw request 派生，不做 SQLite migration。
+
+### Request Kind 契约
+
+| kind | 识别线索 | UI 语义 |
+|---|---|---|
+| `main` | tools present | 用户真正关心的 agent answer request |
+| `auxiliary` | no tools + multi-user + no assistant | title/meta/summary 等辅助请求候选 |
+| `normal` | no tools + assistant present，或 no tools + single user | 普通 no-tools chat 或简单请求 |
+
+### Conversation 归组契约
+
+最小可行规则：
+
+- `main`：conversation key 使用首个有效 user message hash；
+- `auxiliary`：conversation key 使用最后一个有效 user message hash；
+- `normal`：conversation key 使用 session key / first user，避免误并入 main；
+- 同一 key、相近时间窗口、同 model / format 的请求可归为同一 conversation；
+- 不同真实 user 内容必须归到不同 conversation；
+- 已有旧数据库可以按 raw_request 派生 conversation，不要求 migration。
+
+说明：
+
+- `session_id` 仍然保留，是请求层 / 存储层 ID；
+- `conversation_id` 是 UI / 产品层分组 ID；
+- M13 可以新增 `/_api/conversations`，也可以先在 `/_api/sessions` 增加派生字段。
+  实施前必须比较两种 API 方案；
+- 最终左侧 UI 可以继续叫 “Sessions” 作为用户文案，但数据形态应是
+  conversation-first，避免用户看到 title/meta session 刷屏。
+
+### 完成定义
+
+- Synthetic main request + title/meta request 能归到同一 conversation；
+- 两个不同真实 user 内容不会归到同一 conversation；
+- 普通 no-tools multi-turn chat 不被误判为 auxiliary；
+- 左侧列表默认不再把 title/meta 请求显示成独立主项；
+- 选中 conversation 时，overview 与 Inspector 默认指向 main/latest turn；
+- auxiliary/meta turns 仍可在详情中查看，不丢数据；
+- Python tests 覆盖 request_kind / conversation_id 派生；
+- 前端 typecheck/build 通过。
+
 ## 推荐执行顺序
 
 1. M9 backend token semantics + tests；
@@ -386,8 +472,10 @@ Cache：
 6. M11 session classification tests + heuristic fix；
 7. M11 真实 OpenCode/DeepSeek smoke 验证；
 8. M12 Inspector / tooltip / session start time UI polish；
-9. 更新 README / release checklist；
-10. 再决定是否进入 Phase 2。
+9. M12 follow-up：切换 session/conversation 时 Inspector 同步到 latest turn；
+10. M13 conversation grouping + session rail cleanup；
+11. 更新 README / release checklist；
+12. 再决定是否进入 Phase 2。
 
 ## 给实施 agent 的总提醒
 
@@ -398,5 +486,7 @@ Cache：
 - 不要把 provider usage 与 tokenizer estimate 混为一谈；
 - 不要在 M11 前把 session 串台问题解释为前端展示问题；
 - 不要把 Cache 放进 Inspector；Cache 是观测指标，不是上下文内容。
+- 不要把 title/meta 请求硬合并进主 `session_id`；M13 应通过 conversation
+  层归组，而不是破坏底层 session 语义；
 - 不要把 DeepSeek/OpenAI 的 `prompt_tokens` 直接等同于 fresh input；
 - 不要把完整上下文展示依赖在 SQLite persistence 开关上。

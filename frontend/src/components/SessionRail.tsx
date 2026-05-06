@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useSessionsStore } from "../store/sessions";
+import type { Conversation, ConversationSession } from "../api/types";
 
 function formatCacheHit(ratio: number): string {
   if (ratio <= 0) return "—";
@@ -26,57 +27,133 @@ function fullLocalTime(epochSec: number): string {
   return new Date(epochSec * 1000).toLocaleString();
 }
 
-function SessionItem({ s, isSelected, onSelect }: {
-  s: ReturnType<typeof useSessionsStore.getState>["sessions"][0];
-  isSelected: boolean;
+function kindLabel(kind: string): string {
+  switch (kind) {
+    case "main": return "main";
+    case "auxiliary": return "aux";
+    case "normal": return "chat";
+    default: return "unknown";
+  }
+}
+
+function AuxSessionRow({ cs, isActive, onSelect }: {
+  cs: ConversationSession;
+  isActive: boolean;
   onSelect: () => void;
 }) {
-  const cacheHit = s.last_turn?.cache_hit_ratio ?? 0;
   return (
     <button
       type="button"
       onClick={onSelect}
-      className={`w-full border-b border-border px-3 py-2 text-left transition-colors ${
-        isSelected
-          ? "bg-surface-hover border-l-2 border-l-text-quaternary"
-          : "hover:bg-surface"
+      className={`flex w-full items-center gap-2 border-b border-border px-3 py-1 text-left transition-colors ${
+        isActive ? "bg-surface-hover" : "hover:bg-surface"
       }`}
     >
-      <div className="truncate font-mono-display text-xs text-text-secondary">
-        {s.model || s.session_id}
-      </div>
-      <div className="mt-0.5 flex items-center gap-2 text-text-quaternary">
-        <span className="font-mono-display text-[10px] tabular-nums">
-          {s.turn_count} turn{s.turn_count !== 1 ? "s" : ""}
-        </span>
-        {cacheHit > 0 && (
-          <span className="font-mono-display text-[10px] tabular-nums text-cache-hit">
-            {formatCacheHit(cacheHit)} cache
-          </span>
-        )}
-        <span
-          className="font-mono-display text-[10px] tabular-nums"
-          title={fullLocalTime(s.first_seen)}
-        >
-          {formatStartTime(s.first_seen)}
-        </span>
-      </div>
-      {s.last_turn && (
-        <div className="mt-0.5 font-mono-display text-[10px] tabular-nums text-text-quaternary">
-          {s.last_turn.input_tokens.toLocaleString()} in · {s.last_turn.output_tokens.toLocaleString()} out
-        </div>
-      )}
+      <span className="font-mono-display text-[10px] uppercase tracking-wider text-text-quaternary">
+        {kindLabel(cs.request_kind)}
+      </span>
+      <span className="font-mono-display text-[10px] tabular-nums text-text-quaternary">
+        {cs.turn_count}t
+      </span>
+      <span
+        className="font-mono-display text-[10px] tabular-nums text-text-quaternary"
+        title={fullLocalTime(cs.first_seen)}
+      >
+        {formatStartTime(cs.first_seen)}
+      </span>
     </button>
   );
 }
 
+function ConversationItem({ conv, isSelected, onSelect, activeSessionId, onSelectSession }: {
+  conv: Conversation;
+  isSelected: boolean;
+  onSelect: () => void;
+  activeSessionId: string | null;
+  onSelectSession: (sessionId: string) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const cacheHit = conv.last_turn?.cache_hit_ratio ?? 0;
+  const auxSessions = conv.sessions.filter(
+    (s) => s.request_kind === "auxiliary" || s.request_kind === "normal" || s.request_kind === "unknown",
+  );
+  const hasAux = auxSessions.length > 0;
+
+  return (
+    <div className="border-b border-border">
+      <div
+        className={`flex items-start px-3 py-2 transition-colors ${
+          isSelected
+            ? "bg-surface-hover border-l-2 border-l-text-quaternary"
+            : "hover:bg-surface"
+        }`}
+      >
+        <button
+          type="button"
+          onClick={onSelect}
+          className="min-w-0 flex-1 text-left"
+        >
+          <div className="flex items-center justify-between">
+            <span className="truncate font-mono-display text-xs text-text-secondary">
+              {conv.model || conv.conversation_id}
+            </span>
+          </div>
+          <div className="mt-0.5 flex items-center gap-2 text-text-quaternary">
+            <span className="font-mono-display text-[10px] tabular-nums">
+              {conv.total_turns} turn{conv.total_turns !== 1 ? "s" : ""}
+            </span>
+            {cacheHit > 0 && (
+              <span className="font-mono-display text-[10px] tabular-nums text-cache-hit">
+                {formatCacheHit(cacheHit)} cache
+              </span>
+            )}
+            <span
+              className="font-mono-display text-[10px] tabular-nums"
+              title={fullLocalTime(conv.first_seen)}
+            >
+              {formatStartTime(conv.first_seen)}
+            </span>
+          </div>
+          {conv.last_turn && (
+            <div className="mt-0.5 font-mono-display text-[10px] tabular-nums text-text-quaternary">
+              {conv.last_turn.input_tokens.toLocaleString()} in · {conv.last_turn.output_tokens.toLocaleString()} out
+            </div>
+          )}
+        </button>
+        {hasAux && (
+          <button
+            type="button"
+            onClick={() => setExpanded((v) => !v)}
+            className="ml-2 shrink-0 font-mono-display text-[10px] uppercase text-text-quaternary hover:text-text-tertiary"
+            title={`${auxSessions.length} auxiliary session${auxSessions.length > 1 ? "s" : ""}`}
+          >
+            {expanded ? "▲" : `${auxSessions.length} aux`}
+          </button>
+        )}
+      </div>
+      {hasAux && expanded && (
+        <div className="border-t border-border">
+          {auxSessions.map((cs) => (
+            <AuxSessionRow
+              key={cs.session_id}
+              cs={cs}
+              isActive={activeSessionId === cs.session_id}
+              onSelect={() => onSelectSession(cs.session_id)}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function SessionRail() {
-  const { sessions, selectedSessionId, selectSession } = useSessionsStore();
+  const { conversations, selectedConversationId, selectedSessionId, selectConversation, selectConversationSession } = useSessionsStore();
   const [mobileOpen, setMobileOpen] = useState(false);
 
-  const selectedSession = sessions.find((s) => s.session_id === selectedSessionId);
+  const selectedConv = conversations.find((c) => c.conversation_id === selectedConversationId);
 
-  if (sessions.length === 0) {
+  if (conversations.length === 0) {
     return null;
   }
 
@@ -92,9 +169,9 @@ export default function SessionRail() {
             <span className="font-mono-display text-[10px] uppercase tracking-widest text-text-quaternary">
               Session
             </span>
-            {selectedSession && (
+            {selectedConv && (
               <span className="font-mono-display text-xs text-text-secondary">
-                {selectedSession.model || selectedSession.session_id}
+                {selectedConv.model || selectedConv.conversation_id}
               </span>
             )}
           </div>
@@ -104,13 +181,18 @@ export default function SessionRail() {
         </button>
         {mobileOpen && (
           <div className="border-t border-border">
-            {sessions.map((s) => (
-              <SessionItem
-                key={s.session_id}
-                s={s}
-                isSelected={selectedSessionId === s.session_id}
+            {conversations.map((conv) => (
+              <ConversationItem
+                key={conv.conversation_id}
+                conv={conv}
+                isSelected={selectedConversationId === conv.conversation_id}
                 onSelect={() => {
-                  selectSession(s.session_id);
+                  selectConversation(conv.conversation_id);
+                  setMobileOpen(false);
+                }}
+                activeSessionId={selectedSessionId}
+                onSelectSession={(sid) => {
+                  selectConversationSession(conv.conversation_id, sid);
                   setMobileOpen(false);
                 }}
               />
@@ -126,17 +208,16 @@ export default function SessionRail() {
           </span>
         </div>
         <div className="flex-1 overflow-y-auto">
-          <ul>
-            {sessions.map((s) => (
-              <li key={s.session_id}>
-                <SessionItem
-                  s={s}
-                  isSelected={selectedSessionId === s.session_id}
-                  onSelect={() => selectSession(s.session_id)}
-                />
-              </li>
-            ))}
-          </ul>
+          {conversations.map((conv) => (
+            <ConversationItem
+              key={conv.conversation_id}
+              conv={conv}
+              isSelected={selectedConversationId === conv.conversation_id}
+              onSelect={() => selectConversation(conv.conversation_id)}
+              activeSessionId={selectedSessionId}
+              onSelectSession={(sid) => selectConversationSession(conv.conversation_id, sid)}
+            />
+          ))}
         </div>
       </aside>
     </>

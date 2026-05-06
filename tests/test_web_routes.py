@@ -533,3 +533,248 @@ def _emit_turn(
             response_preview="Hello!",
         )
     )
+
+
+def _emit_turn_with_raw(
+    store,
+    request_id: str,
+    session_id: str,
+    raw_body: dict,
+    model: str = "deepseek-chat",
+    fmt: str = "openai-chat",
+) -> None:
+    ts = time.time()
+    store.handle(
+        RequestStart(
+            request_id=request_id,
+            timestamp=ts,
+            session_id=session_id,
+            upstream_url="https://api.deepseek.com",
+            format=fmt,
+            model=model,
+            is_streaming=True,
+            payload_analysis=PayloadAnalysis(
+                total_tokens=500,
+                system_tokens=50,
+                tool_definitions_tokens=0,
+                history_messages_tokens=200,
+                current_message_tokens=150,
+                history_message_count=1,
+                cache_hint=CacheHint(),
+            ),
+        )
+    )
+    store.handle(
+        RequestEnd(
+            request_id=request_id,
+            timestamp=ts + 1,
+            duration_ms=500.0,
+            status_code=200,
+            usage=TokenUsage(input_tokens=300, output_tokens=50),
+            response_text_chars=200,
+            response_preview="ok",
+        )
+    )
+    store._raw_bodies[request_id] = raw_body
+
+
+def test_conversations_empty(client):
+    c, bus, store = client
+    r = c.get("/_api/conversations")
+    assert r.status_code == 200
+    data = r.json()
+    assert data["conversations"] == []
+    assert data["total_count"] == 0
+
+
+def test_conversations_main_and_auxiliary_grouped():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    user_content = "Fix the bug in foo.py"
+    main_raw = {
+        "model": "deepseek-chat",
+        "tools": [{"type": "function", "function": {"name": "Bash", "parameters": {}}}],
+        "messages": [
+            {"role": "user", "content": user_content},
+        ],
+    }
+    aux_raw = {
+        "model": "deepseek-chat",
+        "temperature": 0.5,
+        "messages": [
+            {"role": "system", "content": "Generate a title."},
+            {"role": "user", "content": "Analyze the following and generate a title."},
+            {"role": "user", "content": user_content},
+        ],
+    }
+
+    _emit_turn_with_raw(store, "main_r1", "sess_main", main_raw)
+    _emit_turn_with_raw(store, "aux_r1", "sess_aux", aux_raw)
+
+    r = c.get("/_api/conversations")
+    data = r.json()
+    assert data["total_count"] == 1
+    conv = data["conversations"][0]
+    assert conv["main_session_id"] == "sess_main"
+    assert conv["primary_session_id"] == "sess_main"
+    assert "sess_main" in conv["session_ids"]
+    assert "sess_aux" in conv["session_ids"]
+    assert conv["total_turns"] == 2
+    assert conv["is_auxiliary_only"] is False
+    assert len(conv["sessions"]) == 2
+    kinds = {s["session_id"]: s["request_kind"] for s in conv["sessions"]}
+    assert kinds["sess_main"] == "main"
+    assert kinds["sess_aux"] == "auxiliary"
+
+
+def test_conversations_different_user_content_separate():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    main_a_raw = {
+        "model": "deepseek-chat",
+        "tools": [{"type": "function", "function": {"name": "Bash", "parameters": {}}}],
+        "messages": [{"role": "user", "content": "Fix the bug in foo.py"}],
+    }
+    main_b_raw = {
+        "model": "deepseek-chat",
+        "tools": [{"type": "function", "function": {"name": "Bash", "parameters": {}}}],
+        "messages": [{"role": "user", "content": "Explain the architecture"}],
+    }
+
+    _emit_turn_with_raw(store, "main_a", "sess_a", main_a_raw)
+    _emit_turn_with_raw(store, "main_b", "sess_b", main_b_raw)
+
+    r = c.get("/_api/conversations")
+    data = r.json()
+    assert data["total_count"] == 2
+
+
+def test_conversations_normal_not_merged_with_main():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    main_raw = {
+        "model": "deepseek-chat",
+        "tools": [{"type": "function", "function": {"name": "Bash", "parameters": {}}}],
+        "messages": [{"role": "user", "content": "Hello world"}],
+    }
+    normal_raw = {
+        "model": "deepseek-chat",
+        "messages": [
+            {"role": "user", "content": "Hello world"},
+            {"role": "assistant", "content": "Hi!"},
+            {"role": "user", "content": "How are you?"},
+        ],
+    }
+
+    _emit_turn_with_raw(store, "main_1", "sess_main", main_raw)
+    _emit_turn_with_raw(store, "normal_1", "sess_normal", normal_raw)
+
+    r = c.get("/_api/conversations")
+    data = r.json()
+    assert data["total_count"] == 2
+    ids = {conv["conversation_id"] for conv in data["conversations"]}
+    assert len(ids) == 2
+
+
+def test_conversations_auxiliary_only_has_primary():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    aux_raw = {
+        "model": "deepseek-chat",
+        "messages": [
+            {"role": "system", "content": "Generate a title."},
+            {"role": "user", "content": "Template."},
+            {"role": "user", "content": "Some real content"},
+        ],
+    }
+
+    _emit_turn_with_raw(store, "aux_1", "sess_aux", aux_raw)
+
+    r = c.get("/_api/conversations")
+    data = r.json()
+    assert data["total_count"] == 1
+    conv = data["conversations"][0]
+    assert conv["is_auxiliary_only"] is True
+    assert conv["main_session_id"] is None
+    assert conv["primary_session_id"] == "sess_aux"
+    assert conv["sessions"][0]["request_kind"] == "auxiliary"
+
+
+def test_conversations_raw_missing_fallback_to_unknown():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    _emit_turn(store, "r1", "sess_no_raw")
+
+    r = c.get("/_api/conversations")
+    data = r.json()
+    assert data["total_count"] == 1
+    conv = data["conversations"][0]
+    assert conv["sessions"][0]["request_kind"] == "unknown"
+    assert conv["is_auxiliary_only"] is True
+    assert conv["primary_session_id"] == "sess_no_raw"
+
+
+def test_conversations_multiple_main_picks_latest():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    shared_user = "Fix the bug in foo.py"
+    main_raw = {
+        "model": "deepseek-chat",
+        "tools": [{"type": "function", "function": {"name": "Bash", "parameters": {}}}],
+        "messages": [{"role": "user", "content": shared_user}],
+    }
+
+    _emit_turn_with_raw(store, "main_1", "sess_main_early", main_raw)
+    import time as _t
+
+    _t.sleep(0.01)
+    _emit_turn_with_raw(store, "main_2", "sess_main_later", main_raw)
+
+    r = c.get("/_api/conversations")
+    data = r.json()
+    assert data["total_count"] == 1
+    conv = data["conversations"][0]
+    assert conv["main_session_id"] == "sess_main_later"
+    assert conv["primary_session_id"] == "sess_main_later"

@@ -29,6 +29,34 @@ export interface SessionsResponse {
   total_count: number;
 }
 
+export interface ConversationSession {
+  session_id: string;
+  request_kind: "main" | "auxiliary" | "normal" | "unknown";
+  turn_count: number;
+  first_seen: number;
+  last_seen: number;
+  last_turn: LastTurn | null;
+}
+
+export interface Conversation {
+  conversation_id: string;
+  primary_session_id: string;
+  main_session_id: string | null;
+  session_ids: string[];
+  sessions: ConversationSession[];
+  total_turns: number;
+  model: string;
+  first_seen: number;
+  last_seen: number;
+  is_auxiliary_only: boolean;
+  last_turn: LastTurn | null;
+}
+
+export interface ConversationsResponse {
+  conversations: Conversation[];
+  total_count: number;
+}
+
 export interface Turn {
   turn_id: string;
   turn_index: number;

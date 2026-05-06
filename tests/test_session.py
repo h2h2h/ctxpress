@@ -9,7 +9,7 @@ request).
 from __future__ import annotations
 
 from ctxpress.proxy.formats import AnthropicFormat, OpenAIChatFormat
-from ctxpress.proxy.session import identify_session
+from ctxpress.proxy.session import classify_request, identify_session
 
 
 def test_session_stable_across_dynamic_system_prompt(anthropic_body):
@@ -199,3 +199,110 @@ def test_no_tools_normal_multiturn_chat_stable():
         ],
     }
     assert identify_session(body_a, fmt) == identify_session(body_b, fmt)
+
+
+def test_classify_tools_present_is_main():
+    fmt = OpenAIChatFormat()
+    body = {
+        "model": "deepseek-chat",
+        "tools": [{"type": "function", "function": {"name": "Bash", "parameters": {}}}],
+        "messages": [
+            {"role": "system", "content": "You are helpful."},
+            {"role": "user", "content": "Hello"},
+        ],
+    }
+    kind, key = classify_request(body, fmt)
+    assert kind == "main"
+    assert key != ""
+
+
+def test_classify_no_tools_multi_user_no_assistant_is_auxiliary():
+    fmt = OpenAIChatFormat()
+    body = {
+        "model": "deepseek-chat",
+        "messages": [
+            {"role": "system", "content": "You are helpful."},
+            {"role": "user", "content": "Template preamble"},
+            {"role": "user", "content": "Actual content"},
+        ],
+    }
+    kind, key = classify_request(body, fmt)
+    assert kind == "auxiliary"
+    assert key != ""
+
+
+def test_classify_no_tools_with_assistant_is_normal():
+    fmt = OpenAIChatFormat()
+    body = {
+        "model": "gpt-4o-mini",
+        "messages": [
+            {"role": "user", "content": "Hello"},
+            {"role": "assistant", "content": "Hi"},
+            {"role": "user", "content": "How are you?"},
+        ],
+    }
+    kind, key = classify_request(body, fmt)
+    assert kind == "normal"
+    assert key != ""
+
+
+def test_classify_no_tools_single_user_is_normal():
+    fmt = OpenAIChatFormat()
+    body = {
+        "model": "gpt-4o-mini",
+        "messages": [{"role": "user", "content": "Hello"}],
+    }
+    kind, key = classify_request(body, fmt)
+    assert kind == "normal"
+
+
+def test_classify_main_and_auxiliary_share_content_key():
+    """Main and auxiliary requests from the same real conversation should
+    produce matching content keys so they can be grouped together."""
+    fmt = OpenAIChatFormat()
+    main_body = {
+        "model": "deepseek-chat",
+        "tools": [{"type": "function", "function": {"name": "Bash", "parameters": {}}}],
+        "messages": [
+            {"role": "user", "content": "Fix the bug in foo.py"},
+        ],
+    }
+    aux_body = {
+        "model": "deepseek-chat",
+        "messages": [
+            {"role": "system", "content": "Generate a title."},
+            {"role": "user", "content": "Analyze the following conversation and generate a title."},
+            {"role": "user", "content": "Fix the bug in foo.py"},
+        ],
+    }
+    main_kind, main_key = classify_request(main_body, fmt)
+    aux_kind, aux_key = classify_request(aux_body, fmt)
+    assert main_kind == "main"
+    assert aux_kind == "auxiliary"
+    assert main_key == aux_key, "main first-user == aux last-user for same real conversation"
+
+
+def test_classify_normal_does_not_share_key_with_main():
+    fmt = OpenAIChatFormat()
+    normal_body = {
+        "model": "deepseek-chat",
+        "messages": [
+            {"role": "user", "content": "Fix the bug in foo.py"},
+            {"role": "assistant", "content": "Sure!"},
+            {"role": "user", "content": "What about bar.py?"},
+        ],
+    }
+    main_body = {
+        "model": "deepseek-chat",
+        "tools": [{"type": "function", "function": {"name": "Bash", "parameters": {}}}],
+        "messages": [
+            {"role": "user", "content": "Fix the bug in foo.py"},
+        ],
+    }
+    normal_kind, normal_key = classify_request(normal_body, fmt)
+    main_kind, main_key = classify_request(main_body, fmt)
+    assert normal_kind == "normal"
+    assert main_kind == "main"
+    assert normal_key == main_key, (
+        "normal uses first-user like main — grouping logic must use session_id for normal"
+    )

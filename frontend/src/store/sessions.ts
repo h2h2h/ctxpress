@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { fetchJson } from "../api/client";
 import type {
   Session,
+  Conversation,
   Turn,
   TurnDetail,
   TurnMessagesResponse,
@@ -10,6 +11,8 @@ import type {
 
 interface SessionsState {
   sessions: Session[];
+  conversations: Conversation[];
+  selectedConversationId: string | null;
   selectedSessionId: string | null;
   turns: Turn[];
   turnDetail: TurnDetail | null;
@@ -22,6 +25,8 @@ interface SessionsState {
   inspectorError: string | null;
 
   totalTurns: () => number;
+  selectConversation: (id: string) => void;
+  selectConversationSession: (conversationId: string, sessionId: string) => void;
   selectSession: (id: string | null) => void;
   init: () => Promise<void>;
   refreshFromWs: () => void;
@@ -35,6 +40,11 @@ let _inspectorSeq = 0;
 function scheduleDebounce(fn: () => void, ms: number): void {
   if (_debounceTimer) clearTimeout(_debounceTimer);
   _debounceTimer = setTimeout(fn, ms);
+}
+
+async function fetchConversations(): Promise<Conversation[]> {
+  const res = await fetchJson<{ conversations: Conversation[] }>("/_api/conversations");
+  return res.conversations;
 }
 
 async function fetchSessions(): Promise<Session[]> {
@@ -80,6 +90,8 @@ async function fetchHealth(): Promise<HealthResponse | null> {
 
 export const useSessionsStore = create<SessionsState>((set, get) => ({
   sessions: [],
+  conversations: [],
+  selectedConversationId: null,
   selectedSessionId: null,
   turns: [],
   turnDetail: null,
@@ -92,6 +104,39 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
   inspectorError: null,
 
   totalTurns: () => get().sessions.reduce((sum, s) => sum + s.turn_count, 0),
+
+  selectConversation: (id) => {
+    const conv = get().conversations.find((c) => c.conversation_id === id);
+    if (!conv) return;
+    const sessionId = conv.primary_session_id;
+    set({ selectedConversationId: id, selectedSessionId: sessionId, turns: [], turnDetail: null });
+    fetchTurns(sessionId).then((turns) => {
+      set({ turns });
+      const latest = turns[turns.length - 1];
+      if (latest) {
+        fetchTurnDetail(latest.turn_id).then((d) => set({ turnDetail: d }));
+      }
+      const { inspectorTurnId } = get();
+      if (inspectorTurnId && latest) {
+        get().openInspector(latest.turn_id);
+      }
+    });
+  },
+
+  selectConversationSession: (convId, sessionId) => {
+    set({ selectedConversationId: convId, selectedSessionId: sessionId, turns: [], turnDetail: null });
+    fetchTurns(sessionId).then((turns) => {
+      set({ turns });
+      const latest = turns[turns.length - 1];
+      if (latest) {
+        fetchTurnDetail(latest.turn_id).then((d) => set({ turnDetail: d }));
+      }
+      const { inspectorTurnId } = get();
+      if (inspectorTurnId && latest) {
+        get().openInspector(latest.turn_id);
+      }
+    });
+  },
 
   selectSession: (id) => {
     set({ selectedSessionId: id, turns: [], turnDetail: null });
@@ -107,42 +152,56 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
   },
 
   init: async () => {
-    const [sessions, health] = await Promise.all([fetchSessions(), fetchHealth()]);
-    set({ sessions, health });
+    const [conversations, sessions, health] = await Promise.all([
+      fetchConversations(),
+      fetchSessions(),
+      fetchHealth(),
+    ]);
+    set({ conversations, sessions, health });
 
-    const { selectedSessionId } = get();
-    if (!selectedSessionId && sessions.length > 0 && sessions[0]) {
-      get().selectSession(sessions[0].session_id);
-    } else if (selectedSessionId) {
-      const turns = await fetchTurns(selectedSessionId);
-      set({ turns });
-      const latest = turns[turns.length - 1];
-      if (latest) {
-        const detail = await fetchTurnDetail(latest.turn_id);
-        set({ turnDetail: detail });
+    const { selectedConversationId } = get();
+    if (!selectedConversationId && conversations.length > 0 && conversations[0]) {
+      get().selectConversation(conversations[0].conversation_id);
+    } else if (selectedConversationId) {
+      const conv = conversations.find((c) => c.conversation_id === selectedConversationId);
+      if (conv) {
+        const sid = conv.primary_session_id;
+        set({ selectedSessionId: sid });
+        const turns = await fetchTurns(sid);
+        set({ turns });
+        const latest = turns[turns.length - 1];
+        if (latest) {
+          const detail = await fetchTurnDetail(latest.turn_id);
+          set({ turnDetail: detail });
+        }
       }
     }
   },
 
   refreshFromWs: () => {
     scheduleDebounce(async () => {
-      const { selectedSessionId } = get();
-      const [sessions, health] = await Promise.all([fetchSessions(), fetchHealth()]);
-      set({ sessions, health });
+      const [conversations, sessions, health] = await Promise.all([
+        fetchConversations(),
+        fetchSessions(),
+        fetchHealth(),
+      ]);
+      set({ conversations, sessions, health });
 
-      const sid =
-        selectedSessionId && sessions.some((s) => s.session_id === selectedSessionId)
-          ? selectedSessionId
-          : sessions[0]?.session_id ?? null;
-
-      if (!sid) {
-        set({ selectedSessionId: null, turns: [], turnDetail: null });
+      const { selectedConversationId, selectedSessionId } = get();
+      const conv = conversations.find((c) => c.conversation_id === selectedConversationId);
+      if (!conv) {
+        if (conversations.length > 0 && conversations[0]) {
+          get().selectConversation(conversations[0].conversation_id);
+        } else {
+          set({ selectedConversationId: null, selectedSessionId: null, turns: [], turnDetail: null });
+        }
         return;
       }
 
+      const stillValid = selectedSessionId && conv.session_ids.includes(selectedSessionId);
+      const sid = stillValid ? selectedSessionId : conv.primary_session_id;
       if (sid !== selectedSessionId) {
-        get().selectSession(sid);
-        return;
+        set({ selectedSessionId: sid, turns: [], turnDetail: null });
       }
 
       const turns = await fetchTurns(sid);

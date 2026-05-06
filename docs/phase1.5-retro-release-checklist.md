@@ -1,14 +1,14 @@
 # Phase 1.5 收官复盘 + Release Checklist
 
 > 复审日期：2026-05-06
-> 基线：M10 follow-up commit `893a309` 之后的 `main`
+> 基线：M12 commit `57dc884` 之后的 `main`
 > 版本：`ctxpress 0.1.5`
 
 Phase 1.5 的核心切换已经完成：项目已经从终端 TUI 监控切换到随 wheel 打包
 发布的浏览器 Web UI，同时保留 Phase 1 的核心不变量：默认只观察并透传请求，
-不修改 request / response payload。M9/M10 已完成 token 语义校准、完整
-Inspector API 与 UI 地基刷新。进入 Phase 2 前仍需完成 M11/M12 收尾：
-session 串台修复与 Inspector / metrics UI polish。
+不修改 request / response payload。M9-M12 已完成 token 语义校准、完整
+Inspector API、UI 地基刷新、session collision 修复与 Inspector / metrics
+polish。进入 Phase 2 前仍需完成 M13：conversation grouping。
 
 ## 一句话结论
 
@@ -37,10 +37,12 @@ Web UI 当前能展示：
 - 通过 `/_ws/events` 实时刷新，并在事件到达后用 REST 精准拉取最新数据；
 - 没有流量时也能看到完整布局骨架和 empty state。
 
-这些入口已经跑通，但真实 OpenCode/DeepSeek 使用暴露出 session 识别碰撞：
-no-tools + multi-user 的辅助请求可能因为固定第一条 user 模板而被归入同一个
-session。该问题由 M11 修复。Inspector 的长 SYSTEM、TOOLS 展开、Cache 信息边界、
-session 开始时间和 tooltip 由 M12 收尾。
+这些入口已经跑通。M11 已修复 no-tools + multi-user 辅助请求因为固定第一条
+user 模板而互相碰撞的问题；M12 已完成 Inspector 长文本折叠、TOOLS 展开、
+Cache 信息边界、session 开始时间和 tooltip。当前剩余的真实体验问题是：
+OpenCode/DeepSeek 同一次用户对话会产生 main-answer session 与 title/meta
+auxiliary session，左侧裸 session 列表仍显得杂乱。该问题由 M13 的
+conversation grouping 收尾。
 
 Proxy 当前能提供：
 
@@ -207,11 +209,12 @@ wheel 中包含：
 
 ## 公开发布前剩余事项
 
-- 完成 [`phase1.5-polish-plan.md`](phase1.5-polish-plan.md) 中的 M11/M12：
-  - M11：修复 OpenCode/DeepSeek 辅助请求的 session collision，保证 turn
-    归属正确；
-  - M12：Inspector SYSTEM/TOOLS 折叠展开、移除 Inspector Cache、补充
-    REQUEST metadata、session 开始时间与 Composition/Cache tooltip。
+- 完成 [`phase1.5-polish-plan.md`](phase1.5-polish-plan.md) 中的 M13：
+  - 保留底层 session 语义；
+  - 新增 conversation grouping，把同一次 OpenCode/DeepSeek 用户对话的
+    main-answer session 与 title/meta auxiliary sessions 归成一个 UI 项；
+  - 左侧列表默认不再平铺 title/meta session；
+  - 切换 session/conversation 时，已打开的 Inspector 同步到 latest turn。
 - 将 `pyproject.toml` 中的 placeholder repository / issue tracker URL
   改成真实地址。
 - 决定 PyPI description 是否继续使用 "compression and management"；
@@ -234,6 +237,8 @@ wheel 中包含：
 - M11 已证明 OpenCode/DeepSeek 的 no-tools multi-user 辅助请求不会跨 session
   碰撞；
 - M12 已完成 Inspector / tooltip / session start time 的最后一轮 polish；
+- M13 已完成 conversation grouping，左侧列表不再因 title/meta auxiliary
+  requests 刷出多个主项；
 - Phase 2 prompt 明确重复 recipe 不变量：recipe key 是 `atom_id`，绝不是
   `segment_id`；
 - 所有 payload rewrite 仍然 opt-in，默认 proxy 保持 byte-identical；

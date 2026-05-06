@@ -52,8 +52,9 @@
 
 **详见** [`rfc/0002-phase1.5-web-ui-transition.md`](rfc/0002-phase1.5-web-ui-transition.md)。
 
-**交付状态**：v0.1.5 核心已完成；M9/M10 已完成观测准确性与 UI 地基刷新；
-当前仍需完成 M11/M12 才进入 Phase 2。发布级收尾详见
+**交付状态**：v0.1.5 核心已完成；M9-M12 已完成观测准确性、UI 地基刷新、
+session collision 修复与 Inspector polish；当前仍需完成 M13 conversation
+grouping 才进入 Phase 2。发布级收尾详见
 [`phase1.5-retro-release-checklist.md`](phase1.5-retro-release-checklist.md)。
 
 **进入 Phase 2 前新增收尾工作**：
@@ -71,9 +72,13 @@
 - **M12: Inspector + Context Metrics UI Polish** — SYSTEM/TOOLS 默认折叠与展开、
   移除 Inspector Cache、补充 REQUEST metadata、session 开始时间与
   Composition/Cache tooltip。
+- **M13: Conversation Grouping + Session Rail Cleanup** — 保留底层 sessions，
+  但在 UI 层把同一次 OpenCode/DeepSeek 对话的 main-answer session 与
+  title/meta auxiliary sessions 归成一个 conversation，左侧列表默认不再平铺
+  title/meta session。
 
 详见 [`phase1.5-polish-plan.md`](phase1.5-polish-plan.md)。Phase 2 不应在
-M11/M12 完成前开工。
+M13 完成前开工。
 
 ---
 

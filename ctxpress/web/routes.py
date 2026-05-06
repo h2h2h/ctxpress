@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import time
 from pathlib import Path
@@ -165,6 +166,115 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
             return JSONResponse({"error": "turn not found", "code": "not_found"}, 404)
         raw = _get_raw_request(store, turn_id)
         return _build_inspector_response(turn, raw)
+
+    @app.get("/_api/conversations")
+    async def list_conversations() -> dict:
+        from ctxpress.proxy.formats.detector import get_format
+        from ctxpress.proxy.session import classify_request
+
+        sessions = store.list_sessions()
+
+        sess_meta: list[dict] = []
+        for s in sessions:
+            request_kind = "unknown"
+            content_key = ""
+            raw = None
+            if s.turns:
+                latest_turn = s.turns[-1]
+                raw = _get_raw_request(store, latest_turn.request_id)
+            if raw:
+                fmt = get_format(s.format)
+                if fmt:
+                    request_kind, content_key = classify_request(raw, fmt)
+            if request_kind == "unknown":
+                content_key = f"__sid__{s.session_id}"
+
+            last_turn_obj = None
+            if s.turns:
+                t = s.turns[-1]
+                last_turn_obj = {
+                    "request_id": t.request_id,
+                    "input_tokens": t.usage.input_tokens if t.usage else 0,
+                    "output_tokens": t.usage.output_tokens if t.usage else 0,
+                    "cache_hit_ratio": t.usage.cache_hit_ratio if t.usage else 0.0,
+                }
+            sess_meta.append(
+                {
+                    "session_id": s.session_id,
+                    "request_kind": request_kind,
+                    "content_key": content_key,
+                    "turn_count": s.turn_count,
+                    "first_seen": s.first_seen,
+                    "last_seen": s.last_seen,
+                    "model": s.model,
+                    "fmt": s.format,
+                    "last_turn": last_turn_obj,
+                }
+            )
+
+        groups: dict[str, list[dict]] = {}
+        for sm in sess_meta:
+            if sm["request_kind"] in ("main", "auxiliary"):
+                group_key = f"{sm['content_key']}:{sm['model']}:{sm['fmt']}"
+            else:
+                group_key = f"__sid__{sm['session_id']}"
+            groups.setdefault(group_key, []).append(sm)
+
+        conversations = []
+        for _key, members in groups.items():
+            members.sort(key=lambda m: m["first_seen"])
+            total_turns = sum(m["turn_count"] for m in members)
+            first_seen = members[0]["first_seen"]
+            last_seen = max(m["last_seen"] for m in members)
+            model = members[0]["model"]
+
+            main_members = [m for m in members if m["request_kind"] == "main"]
+            if main_members:
+                primary = max(main_members, key=lambda m: m["last_seen"])
+                main_session_id = primary["session_id"]
+            else:
+                main_session_id = None
+            if main_session_id:
+                primary_session_id = main_session_id
+            else:
+                latest = max(members, key=lambda m: m["last_seen"])
+                primary_session_id = latest["session_id"]
+
+            last_turn = None
+            best = max(members, key=lambda m: m["last_seen"])
+            last_turn = best["last_turn"]
+
+            conv_id_src = _key.encode("utf-8")
+            conv_digest = hashlib.sha256(conv_id_src).hexdigest()[:16]
+
+            conversations.append(
+                {
+                    "conversation_id": f"conv:{conv_digest}",
+                    "primary_session_id": primary_session_id,
+                    "main_session_id": main_session_id,
+                    "session_ids": [m["session_id"] for m in members],
+                    "sessions": [
+                        {
+                            "session_id": m["session_id"],
+                            "request_kind": m["request_kind"],
+                            "turn_count": m["turn_count"],
+                            "first_seen": m["first_seen"],
+                            "last_seen": m["last_seen"],
+                            "last_turn": m["last_turn"],
+                        }
+                        for m in members
+                    ],
+                    "total_turns": total_turns,
+                    "model": model,
+                    "first_seen": first_seen,
+                    "last_seen": last_seen,
+                    "is_auxiliary_only": main_session_id is None,
+                    "last_turn": last_turn,
+                }
+            )
+
+        conversations.sort(key=lambda c: c["last_seen"], reverse=True)
+        return {"conversations": conversations, "total_count": len(conversations)}
 
 
 def _build_inspector_response(turn, raw: dict | None) -> dict:
