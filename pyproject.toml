@@ -34,8 +34,7 @@ dependencies = [
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",
     "httpx[http2]>=0.27",
-    # TUI
-    "textual>=0.80",
+    # Logging
     "rich>=13.7",
     # Config and validation
     "pyyaml>=6.0",
@@ -69,9 +68,9 @@ target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM"]
-# E501 — handled by line-length already; SIM105 — `try/except/pass` is a
-# deliberate pattern in TUI render paths and proxy bypass hot loops where we
-# never want a malformed event to bubble up.
+# E501 — handled by line-length already; SIM105 — try/except/pass is a
+# deliberate pattern in proxy bypass hot loops where we never want a
+# malformed event to bubble up.
 ignore = ["E501", "SIM105"]
 
 [tool.pytest.ini_options]

@@ -55,14 +55,10 @@ def used_tokens(turn: TurnRecord | None, analysis: PayloadAnalysis | None) -> in
     """
     usage: TokenUsage | None = turn.usage if turn else None
     if usage is not None and (
-        usage.input_tokens
-        or usage.cache_creation_input_tokens
-        or usage.cache_read_input_tokens
+        usage.input_tokens or usage.cache_creation_input_tokens or usage.cache_read_input_tokens
     ):
         return (
-            usage.input_tokens
-            + usage.cache_creation_input_tokens
-            + usage.cache_read_input_tokens
+            usage.input_tokens + usage.cache_creation_input_tokens + usage.cache_read_input_tokens
         )
     if analysis is not None:
         return analysis.total_tokens
@@ -84,9 +80,7 @@ def context_window(
     # 1. User-configured per-model prefix override.
     if cfg is not None and cfg.per_model_prefix:
         # Sort longest-first so more specific prefixes win.
-        for prefix, value in sorted(
-            cfg.per_model_prefix.items(), key=lambda kv: -len(kv[0])
-        ):
+        for prefix, value in sorted(cfg.per_model_prefix.items(), key=lambda kv: -len(kv[0])):
             if model_l.startswith(prefix.lower()):
                 return int(value)
 

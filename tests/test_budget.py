@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ctxpress import budget as budget_calc
 from ctxpress.config import ContextWindowConfig
 from ctxpress.observe.events import (
     CacheHint,
@@ -9,7 +10,6 @@ from ctxpress.observe.events import (
     TokenUsage,
 )
 from ctxpress.store.memory import TurnRecord
-from ctxpress.tui import budget as budget_calc
 
 
 def _analysis(total: int = 12000) -> PayloadAnalysis:
@@ -85,36 +85,26 @@ def test_used_tokens_zero_when_no_data():
 
 def test_context_window_built_in_claude_default():
     turn = _turn(model="claude-sonnet-4-20250514")
-    assert (
-        budget_calc.context_window(turn, ContextWindowConfig()) == 200_000
-    )
+    assert budget_calc.context_window(turn, ContextWindowConfig()) == 200_000
 
 
 def test_context_window_built_in_gpt5_default():
     turn = _turn(model="gpt-5")
-    assert (
-        budget_calc.context_window(turn, ContextWindowConfig()) == 400_000
-    )
+    assert budget_calc.context_window(turn, ContextWindowConfig()) == 400_000
 
 
 def test_context_window_built_in_gpt41_default():
     turn = _turn(model="gpt-4.1-mini")
-    assert (
-        budget_calc.context_window(turn, ContextWindowConfig()) == 1_000_000
-    )
+    assert budget_calc.context_window(turn, ContextWindowConfig()) == 1_000_000
 
 
 def test_context_window_built_in_gemini_default():
     turn = _turn(model="gemini-2.5-pro")
-    assert (
-        budget_calc.context_window(turn, ContextWindowConfig()) == 2_000_000
-    )
+    assert budget_calc.context_window(turn, ContextWindowConfig()) == 2_000_000
 
 
 def test_context_window_user_override_wins():
-    cfg = ContextWindowConfig(
-        per_model_prefix={"claude-sonnet-4": 1_000_000}
-    )
+    cfg = ContextWindowConfig(per_model_prefix={"claude-sonnet-4": 1_000_000})
     turn = _turn(model="claude-sonnet-4-5-20251101")
     assert budget_calc.context_window(turn, cfg) == 1_000_000
 

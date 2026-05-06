@@ -53,11 +53,6 @@ class ObserveConfig(BaseModel):
     persist: PersistConfig = Field(default_factory=PersistConfig)
 
 
-class TUIConfig(BaseModel):
-    enabled: bool = True
-    refresh_hz: int = 10
-
-
 class ContextWindowConfig(BaseModel):
     """How many tokens to treat as the model's context window for the budget bar.
 
@@ -70,11 +65,12 @@ class ContextWindowConfig(BaseModel):
 
 
 class Config(BaseModel):
+    model_config = {"extra": "ignore"}
+
     listen: ListenConfig = Field(default_factory=ListenConfig)
     upstream: UpstreamConfig = Field(default_factory=UpstreamConfig)
     token_counter: TokenCounterConfig = Field(default_factory=TokenCounterConfig)
     observe: ObserveConfig = Field(default_factory=ObserveConfig)
-    tui: TUIConfig = Field(default_factory=TUIConfig)
     context_window: ContextWindowConfig = Field(default_factory=ContextWindowConfig)
     log_level: str = "INFO"
 

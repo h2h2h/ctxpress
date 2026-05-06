@@ -1,15 +1,9 @@
 """Command-line entry point.
 
-  ctxpress              # default: proxy + TUI in one terminal
-  ctxpress proxy        # proxy only (no UI — daemon-friendly)
-  ctxpress version      # print version and exit
-
-Common flags:
-  -c, --config FILE
-  --listen HOST:PORT
-  --upstream URL
-  --log-level {debug,info,warning,error}
-  --no-tui              # disable TUI even when default subcommand is used
+ctxpress              # proxy + web + auto-open browser
+ctxpress proxy        # proxy + web backend, no browser
+ctxpress proxy --status  # same, with ANSI status line
+ctxpress version      # print version and exit
 """
 
 from __future__ import annotations
@@ -20,6 +14,7 @@ import contextlib
 import logging
 import os
 import sys
+import webbrowser
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -32,10 +27,6 @@ from ctxpress.proxy.server import create_app
 from ctxpress.store import create_store
 from ctxpress.version import __version__
 
-# ---------------------------------------------------------------------------
-# Argument parsing
-# ---------------------------------------------------------------------------
-
 
 def _add_common_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("-c", "--config", help="Path to ctxpress.yaml (optional).", default=None)
@@ -45,11 +36,6 @@ def _add_common_flags(p: argparse.ArgumentParser) -> None:
         "--log-level",
         choices=["debug", "info", "warning", "error"],
         default=None,
-    )
-    p.add_argument(
-        "--no-tui",
-        action="store_true",
-        help="Run only the proxy, no TUI (overrides default subcommand).",
     )
     p.add_argument(
         "--pid-file",
@@ -68,11 +54,21 @@ def build_parser() -> argparse.ArgumentParser:
         description="Lightweight, proxy-mode context observability for LLM agents.",
     )
     _add_common_flags(parser)
+    parser.add_argument(
+        "--no-open",
+        action="store_true",
+        help="Do not auto-open the browser (default command only).",
+    )
 
     sub = parser.add_subparsers(dest="command")
 
-    proxy_p = sub.add_parser("proxy", help="Run only the proxy (no TUI).")
+    proxy_p = sub.add_parser("proxy", help="Run proxy + web backend (no browser).")
     _add_common_flags(proxy_p)
+    proxy_p.add_argument(
+        "--status",
+        action="store_true",
+        help="Show an ANSI status line in the terminal.",
+    )
 
     sub.add_parser("version", help="Print version and exit.")
 
@@ -101,13 +97,14 @@ def _apply_overrides(cfg: Config, args: argparse.Namespace) -> Config:
     return Config(**data)
 
 
-# ---------------------------------------------------------------------------
-# Runners
-# ---------------------------------------------------------------------------
-
-
-async def _run_proxy_only(cfg: Config, bus: EventBus, store) -> None:
-    """Run uvicorn until interrupted. Bridge events into the store."""
+async def _run_server(
+    cfg: Config,
+    bus: EventBus,
+    store,
+    *,
+    open_browser: bool = False,
+    show_status: bool = False,
+) -> None:
     app = create_app(cfg, bus, store)
     sub_q = bus.subscribe(maxsize=512)
 
@@ -131,8 +128,6 @@ async def _run_proxy_only(cfg: Config, bus: EventBus, store) -> None:
     )
     server = uvicorn.Server(server_config)
 
-    # Print a friendly ready banner now that we know the bind succeeded
-    # (uvicorn will log its own line, but ours summarizes ctxpress state).
     log = ctx_logging.get_logger("ctxpress")
     log.info(
         "proxy listening on http://%s:%d → %s",
@@ -141,63 +136,43 @@ async def _run_proxy_only(cfg: Config, bus: EventBus, store) -> None:
         cfg.upstream.url,
     )
 
+    status_task: asyncio.Task | None = None
+    if show_status:
+        from ctxpress.status_line import run_status_line
+
+        mem = store._mem if hasattr(store, "_mem") else store
+        status_task = asyncio.create_task(run_status_line(cfg, mem), name="ctxpress-status")
+
+    opened = False
+
+    async def _maybe_open() -> None:
+        nonlocal opened
+        if opened:
+            return
+        await asyncio.sleep(0.5)
+        if server.started and not opened:
+            opened = True
+            webbrowser.open(f"http://{cfg.listen.host}:{cfg.listen.port}/_ui/")
+
+    open_task: asyncio.Task | None = None
+    if open_browser:
+        open_task = asyncio.create_task(_maybe_open(), name="ctxpress-browser")
+
     try:
         await server.serve()
     finally:
-        bridge_task.cancel()
-        try:
-            await bridge_task
-        except (asyncio.CancelledError, Exception):
-            pass
-        if hasattr(store, "close"):
-            store.close()
-
-
-async def _run_proxy_and_tui(cfg: Config, bus: EventBus, store) -> None:
-    """Run proxy + TUI in the same event loop."""
-    # Lazy import — TUI deps shouldn't load for `ctxpress proxy` mode.
-    try:
-        from ctxpress.tui.app import MonitorApp
-    except Exception as exc:  # pragma: no cover
-        ctx_logging.emergency_print(f"TUI unavailable ({exc}); falling back to --no-tui")
-        await _run_proxy_only(cfg, bus, store)
-        return
-
-    app = create_app(cfg, bus, store)
-    server_config = uvicorn.Config(
-        app,
-        host=cfg.listen.host,
-        port=cfg.listen.port,
-        log_level=cfg.log_level.lower(),
-        access_log=False,
-        loop="asyncio",
-    )
-    server = uvicorn.Server(server_config)
-    server.install_signal_handlers = lambda: None  # TUI owns Ctrl-C
-
-    sub_q = bus.subscribe(maxsize=512)
-
-    async def bridge() -> None:
-        while True:
-            ev = await sub_q.get()
+        if status_task:
+            status_task.cancel()
             try:
-                store.handle(ev)
-            except Exception:
-                logging.getLogger("ctxpress.bridge").exception("store.handle failed")
-
-    bridge_task = asyncio.create_task(bridge(), name="ctxpress-bridge")
-    server_task = asyncio.create_task(server.serve(), name="ctxpress-uvicorn")
-
-    tui = MonitorApp(config=cfg, bus=bus, store=store)
-    try:
-        await tui.run_async()
-    finally:
-        # TUI exited — shut down server + bridge cleanly.
-        server.should_exit = True
-        try:
-            await asyncio.wait_for(server_task, timeout=5.0)
-        except (TimeoutError, asyncio.CancelledError):
-            server_task.cancel()
+                await status_task
+            except asyncio.CancelledError:
+                pass
+        if open_task:
+            open_task.cancel()
+            try:
+                await open_task
+            except asyncio.CancelledError:
+                pass
         bridge_task.cancel()
         try:
             await bridge_task
@@ -205,11 +180,6 @@ async def _run_proxy_and_tui(cfg: Config, bus: EventBus, store) -> None:
             pass
         if hasattr(store, "close"):
             store.close()
-
-
-# ---------------------------------------------------------------------------
-# Entry point
-# ---------------------------------------------------------------------------
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -232,15 +202,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     bus = EventBus()
     store = create_store(cfg)
 
-    proxy_only = args.command == "proxy" or args.no_tui or not cfg.tui.enabled
+    open_browser = args.command != "proxy" and not args.no_open
+    show_status = getattr(args, "status", False)
 
     pid_file = Path(args.pid_file).expanduser().resolve() if args.pid_file else None
     with _pid_file_guard(pid_file):
         try:
-            if proxy_only:
-                asyncio.run(_run_proxy_only(cfg, bus, store))
-            else:
-                asyncio.run(_run_proxy_and_tui(cfg, bus, store))
+            asyncio.run(
+                _run_server(cfg, bus, store, open_browser=open_browser, show_status=show_status)
+            )
         except KeyboardInterrupt:
             return 130
         except Exception as e:
