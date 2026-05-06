@@ -33,7 +33,7 @@
 
 ---
 
-## Phase 1.5 · v0.1.5 — TUI → Web UI 切换 + SQLite 持久化
+## Phase 1.5 · v0.1.5 ✅ Core Delivered / Polish Pending — TUI → Web UI 切换 + SQLite 持久化
 
 **主题**：把可视化基座从 TUI 换成 Web UI，**不引入新功能**。
 
@@ -42,18 +42,32 @@
   会话数、上一轮 token 数）；
 - 在 FastAPI 上加 `/_ui/*` 静态文件路由 + `/_api/*` REST + `/_ws/events`
   WebSocket；前端预构建静态文件随 wheel 发布（用户**不需要 Node**）；
-- 前端栈：**React + TypeScript + Vite + Tailwind + dnd-kit + Zustand**
-  （技术决策记录见 [`rfc/0002-phase1.5-web-ui-transition.md`](rfc/0002-phase1.5-web-ui-transition.md)）；
+- 前端栈：**React + TypeScript + Vite + Tailwind + Zustand**
+  （dnd-kit 留给 Phase 2+ 拖拽编辑器；技术决策记录见
+  [`rfc/0002-phase1.5-web-ui-transition.md`](rfc/0002-phase1.5-web-ui-transition.md)）；
 - 前端 read-only 重现 Phase 1 TUI 的全部信息：budget bar、composition
   4 段、turn list、inspector 模态；
 - **SQLite 持久化**全部事件 + Layer 0 原始内容（messages + tool outputs），
-  跨重启不丢。
+  opt-in 启用后跨重启可恢复。
 
 **详见** [`rfc/0002-phase1.5-web-ui-transition.md`](rfc/0002-phase1.5-web-ui-transition.md)。
 
-**预计代码量**：净增 ~600 LOC Python（FastAPI 路由 + WebSocket + SQLite
-schema），净减 1.2K LOC（TUI）；前端 ~2K LOC TypeScript（不计入 5K Python
-预算）。
+**交付状态**：v0.1.5 核心已完成；当前 `ctxpress/` Python 源码约 3.3K LOC，
+`frontend/src/` 约 0.9K LOC；97 个 Python 测试通过。发布级收尾详见
+[`phase1.5-retro-release-checklist.md`](phase1.5-retro-release-checklist.md)。
+
+**进入 Phase 2 前新增收尾工作**：
+
+- **M9: Observability Accuracy + Full Context Inspector** — 彻底校准
+  context-window、usage/cache token 语义，修正 OpenAI-compatible / DeepSeek
+  cache hit/miss 计算，Inspector 必须无遗漏展示完整 system、tools、
+  messages、raw JSON。
+- **M10: UI Foundation Refresh** — 基于 [`DESIGN-x.ai.md`](../DESIGN-x.ai.md)
+  的暗色工程美学重构 Web UI 信息架构和视觉地基，让当前完整上下文信息清晰、
+  直观、美观地呈现，并为 Phase 2 recipe workspace 留出位置。
+
+详见 [`phase1.5-polish-plan.md`](phase1.5-polish-plan.md)。Phase 2 不应在
+M9/M10 完成前开工。
 
 ---
 
@@ -198,8 +212,9 @@ schema），净减 1.2K LOC（TUI）；前端 ~2K LOC TypeScript（不计入 5K 
 ```
 
 **关键依赖**：
-- Phase 1.5 的 SQLite + Layer 0 持久化是 Phase 2 HITL 的**硬前置**——
-  没有持久化，进程重启用户就丢了所有可恢复内容；
+- Phase 1.5 的 SQLite + Layer 0 持久化能力是 Phase 2 HITL 的**硬前置**。
+  v0.1.5 中它是 opt-in；Phase 2 开工前需要明确 HITL 是否要求用户启用
+  持久化，或者提供更强的启动提示；
 - Phase 3 的 L2 摘要是 HITL 在大上下文下的**硬前置**——v0.2.0 ↔ v0.3.0
   之间有"已发布但不可用"的间隙，是已知风险，需要在 README 中明确标注
   v0.2.0 的适用范围。

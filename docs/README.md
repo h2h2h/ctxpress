@@ -22,6 +22,8 @@
 | [`00-vision.md`](00-vision.md) | 项目愿景、定位、设计哲学、双模式产品形态、不变量 |
 | [`01-architecture.md`](01-architecture.md) | 整体架构、模块划分、`context recipe` pipeline、关键技术决策 |
 | [`roadmap.md`](roadmap.md) | 路线图（Phase 1 ✅ → Phase 1.5 → 2 → 3 → 4 → 5）+ 永不做清单 |
+| [`phase1.5-retro-release-checklist.md`](phase1.5-retro-release-checklist.md) | Phase 1.5 收官复盘、当前能力、启动体验路径、release checklist |
+| [`phase1.5-polish-plan.md`](phase1.5-polish-plan.md) | Phase 1.5 收尾 M9/M10：token 准确性、完整 Inspector、UI 地基刷新 |
 
 ### RFC 文档
 
@@ -50,17 +52,21 @@
 1. `00-vision.md` — 这个项目想解决什么问题、为什么是 Proxy + 双模式
 2. `roadmap.md` — 整体节奏；当前在哪一阶段
 3. `01-architecture.md` — 全局架构与模块边界
-4. `rfc/0002-phase1.5-web-ui-transition.md` — 下一步具体在做什么
-5. （按需）`rfc/0001-phase1-proxy-monitor.md` — 已交付 Phase 1 的细节
+4. `phase1.5-retro-release-checklist.md` — 当前 v0.1.5 能做到什么、如何启动体验
+5. `phase1.5-polish-plan.md` — 进入 Phase 2 前还要补齐的观测与 UI 基座
+6. `rfc/0002-phase1.5-web-ui-transition.md` — Web UI 切换设计细节与 M9/M10 收尾里程碑
+7. （按需）`rfc/0001-phase1-proxy-monitor.md` — 已交付 Phase 1 的细节
 
 ### 实施 agent 第一次读
 
 1. `AGENT_HANDOVER.md` — 角色定位、铁律、工作流（**必读，跳过会出事**）
 2. `00-vision.md` § 三、§ 六 — 项目级铁律与不变量
 3. `roadmap.md` — 当前阶段
-4. `rfc/0002-phase1.5-web-ui-transition.md` — 当前要实施的 RFC（含每个 milestone 的"完成定义"）
-5. `01-architecture.md` — 模块边界
-6. 按 `AGENT_HANDOVER.md` 的工作流 + RFC 0002 的 milestone 顺序推进
+4. `phase1.5-retro-release-checklist.md` — 当前 release 状态与 Phase 2 开工前置条件
+5. `phase1.5-polish-plan.md` — M9/M10 的工作范围、数据语义、UI 方向
+6. `rfc/0002-phase1.5-web-ui-transition.md` — Phase 1.5 RFC（含 M9/M10 收尾 milestone 的"完成定义"）
+7. `01-architecture.md` — 模块边界
+8. 按 `AGENT_HANDOVER.md` 的工作流推进，不要自动跨入 Phase 2
 
 ### 想理解 HITL 差异化点
 
@@ -86,6 +92,6 @@
 ## 当前状态速览
 
 - **Phase 1 v0.1.0** ✅ 已交付（~2.8K LOC，9 commits，Phase 1 RFC 全部成功标准达成）
-- **Phase 1.5 v0.1.5** ✅ 已交付——TUI 移除、Web UI 接入、SQLite 持久化（opt-in）
+- **Phase 1.5 v0.1.5** ✅ 核心已交付，收尾 M9/M10 待实施——TUI 移除、Web UI 接入、SQLite 持久化（opt-in）、token/Inspector/UI polish
 - **Phase 2 v0.2.0** 📐 outline 已锁定——recipe 抽象 + HITL beta（尚未开始）
 - **Phase 3 v0.3.0** 📐 outline 已锁定——产品发布版（尚未开始）

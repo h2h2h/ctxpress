@@ -415,13 +415,10 @@ token_counter:
 observe:
   max_requests_in_memory: 1000
   persist:
-    enabled: true            # Phase 1.5 起默认开
-    path: .ctxpress/store.db
+    enabled: false           # v0.1.5 opt-in
+    path: ~/.ctxpress/store.db
 
-# Phase 1.5+
-web:
-  enabled: true              # 默认 true，--no-web 关
-  open_browser: true         # ctxpress 默认子命令是否自动开浏览器
+# v0.1.5 中 Web UI 随 proxy 一起服务；尚无 web: 配置和 --no-web flag。
 
 # Phase 2+
 mode:
@@ -459,7 +456,7 @@ blocks:
 |---|---|---|---|
 | Proxy 框架 | FastAPI + uvicorn | aiohttp / starlette 裸 | 流式生态成熟、与 web 后端共用 |
 | HTTP 客户端 | httpx[http2] | aiohttp | HTTP/2 解决 chunked hang |
-| **UI 框架** | **React + TS + Vite + Tailwind + dnd-kit + Zustand** | ~~Textual TUI~~ / Svelte / vanilla | 拖拽生态最稳；预构建静态文件随 wheel 发布 |
+| **UI 框架** | **React + TS + Vite + Tailwind + Zustand**（dnd-kit 留给 Phase 2+） | ~~Textual TUI~~ / Svelte / vanilla | Web 交互能力足够承载后续拖拽；预构建静态文件随 wheel 发布 |
 | 配置 | pyyaml + pydantic | toml | 用户更熟悉 YAML |
 | Token 估算 | tiktoken（默认）| anthropic-tokenizer | tiktoken 速度快、覆盖广 |
 | Event 总线 | asyncio.Queue（in-process） | Redis / NATS | 单进程，零外部依赖 |
