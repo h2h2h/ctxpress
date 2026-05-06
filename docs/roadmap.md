@@ -52,9 +52,9 @@
 
 **详见** [`rfc/0002-phase1.5-web-ui-transition.md`](rfc/0002-phase1.5-web-ui-transition.md)。
 
-**交付状态**：v0.1.5 核心已完成；M9-M12 已完成观测准确性、UI 地基刷新、
-session collision 修复与 Inspector polish；当前仍需完成 M13 conversation
-grouping 才进入 Phase 2。发布级收尾详见
+**交付状态**：v0.1.5 核心已完成；M9-M13 已完成观测准确性、UI 地基刷新、
+session collision 修复、Inspector polish 与 conversation grouping；当前仍需完成
+M14 conversation lineage + delete conversation 才进入 Phase 2。发布级收尾详见
 [`phase1.5-retro-release-checklist.md`](phase1.5-retro-release-checklist.md)。
 
 **进入 Phase 2 前新增收尾工作**：
@@ -76,9 +76,12 @@ grouping 才进入 Phase 2。发布级收尾详见
   但在 UI 层把同一次 OpenCode/DeepSeek 对话的 main-answer session 与
   title/meta auxiliary sessions 归成一个 conversation，左侧列表默认不再平铺
   title/meta session。
+- **M14: Conversation Lineage + Delete Conversation** — 识别 OpenCode/DeepSeek
+  `task` / subagent 派生关系，把 child sessions 归入 parent conversation；
+  同时提供删除本地 conversation 观测记录的能力，避免测试数据长期堆积。
 
 详见 [`phase1.5-polish-plan.md`](phase1.5-polish-plan.md)。Phase 2 不应在
-M13 完成前开工。
+M14 完成前开工。
 
 ---
 

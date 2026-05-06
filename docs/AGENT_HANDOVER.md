@@ -20,7 +20,8 @@
 
 **当前状态**（请去 `git log` 和 `docs/roadmap.md` 验证）：
 - Phase 1 v0.1.0 ✅ 已交付（~2.8K LOC）
-- Phase 1.5 v0.1.5 🛠️ **你将从这里开始**
+- Phase 1.5 v0.1.5 ✅ 核心已交付；M9-M13 已完成；M14
+  conversation lineage + delete conversation 是进入 Phase 2 前的当前收尾任务
 - 后续 Phase 2 / 3 / 4 / 5 已有 RFC outline，但**等 Phase 1.5 完成 + 用户
   retro 后再启动**——不要自己跨阶段。
 
@@ -34,9 +35,10 @@
 2. **`docs/00-vision.md` § 三、§ 六**—— **铁律 + 项目级不变量**（违反任意一条都是事故）
 3. **`docs/roadmap.md`** —— 当前阶段位置
 4. **`docs/01-architecture.md`** —— 全局架构、模块边界、`context recipe` 抽象
-5. **`docs/rfc/0002-phase1.5-web-ui-transition.md`** —— **当前要实施的 RFC，最详细**
-6. **`docs/rfc/0001-phase1-proxy-monitor.md`** —— Phase 1 已交付参考（不用再实施）
-7. **`ctxpress/proxy/`、`ctxpress/observe/`、`ctxpress/store/memory.py`** —— Phase 1 已有代码风格
+5. **`docs/phase1.5-polish-plan.md`** —— 当前 M14 收尾规格
+6. **`docs/rfc/0002-phase1.5-web-ui-transition.md`** —— Phase 1.5 RFC 与 M14 完成定义
+7. **`docs/rfc/0001-phase1-proxy-monitor.md`** —— Phase 1 已交付参考（不用再实施）
+8. **`ctxpress/proxy/`、`ctxpress/observe/`、`ctxpress/store/memory.py`** —— Phase 1 已有代码风格
 
 后续阶段的 RFC（`0003`、`0004`）**先不读**——它们是 outline，等用户启动
 Phase 2 时再说。
@@ -247,7 +249,7 @@ Refs: docs/rfc/0002-phase1.5-web-ui-transition.md § 6 / M{N}
 
 ## 7. Definition of Done · Phase 1.5
 
-整个 Phase 1.5 完成（M1–M8 全部 merge 后），整个项目必须达到：
+整个 Phase 1.5 完成（M1–M14 全部 merge 后），整个项目必须达到：
 
 - ✅ `pip install dist/ctxpress-0.1.5-*.whl` 在干净环境跑通；
 - ✅ `ctxpress` 启动后 < 1s 自动打开浏览器到 Web UI；
@@ -258,7 +260,13 @@ Refs: docs/rfc/0002-phase1.5-web-ui-transition.md § 6 / M{N}
 - ✅ Python 总 LOC < 3.5K（Phase 1 ~2.8K + 净增 ~600）；
 - ✅ wheel 体积 < 5MB；
 - ✅ README 反映 v0.1.5 体验；
-- ✅ 用户能在 60s 内从 0 上手。
+- ✅ 用户能在 60s 内从 0 上手；
+- ✅ 真实 OpenCode/DeepSeek main + title/meta auxiliary sessions 被归为同一
+  conversation；
+- ✅ 真实 OpenCode/DeepSeek `task` / subagent child sessions 被归入 parent
+  conversation；
+- ✅ 用户可以删除 ctxpress 本地 conversation 观测记录，且不影响上游数据或
+  用户项目文件。
 
 完成后，**把球踢回给用户和 Opus**：
 1. PR 描述里列每个完成标准的状态；

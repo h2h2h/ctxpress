@@ -1,4 +1,4 @@
-# Phase 1.5 Polish Plan: M9-M13
+# Phase 1.5 Polish Plan: M9-M14
 
 > 创建日期：2026-05-06
 > 目的：在进入 Phase 2 之前，把 Phase 1.5 的观测基座补到“准确、完整、好看、可信”。
@@ -14,11 +14,15 @@ Phase 1.5 M1-M8 已经完成 Web UI 切换、实时数据、Inspector 初版、T
 4. M10 后 UI 信息架构已经成型，但 Inspector 展示边界、长文本折叠、工具
    definition 展开、tooltip 与 session 起始时间还需要最后一轮 polish；
 5. M11 修复了辅助请求彼此碰撞，但同一次 OpenCode conversation 仍可能拆成
-   main-answer session 与 title/meta session，裸 session 列表对用户仍显得杂乱。
+   main-answer session 与 title/meta session，裸 session 列表对用户仍显得杂乱；
+6. M13 已经把 main / title / meta sessions 归成 conversation，但真实
+   OpenCode subagent / `task` 调用会派生出新的 child session；这些 child
+   sessions 仍可能因为首条 user 不同而形成独立 conversation。用户还需要
+   删除本地 conversation 记录的能力，避免测试数据长期堆积。
 
 这些问题会直接影响 Phase 2 的 recipe / HITL 设计。如果用户当前都不能确信
-“ctxpress 看到的 session、turn、上下文和 token 是完整且准确的”，就不应该
-继续做上下文编辑。
+“ctxpress 看到的 session、conversation、turn、上下文和 token 是完整且准确的”，
+就不应该继续做上下文编辑。
 
 ## 输入资料
 
@@ -36,6 +40,8 @@ Phase 1.5 M1-M8 已经完成 Web UI 切换、实时数据、Inspector 初版、T
 - 每个 turn 必须归属到正确底层 session，不能因为客户端辅助请求模板相同而串台；
 - UI 层必须能把同一次用户对话里的 main / title / meta 请求归成同一个
   conversation，避免裸 session 列表刷屏；
+- UI 层还必须识别 `task` / subagent 派生关系，把 parent conversation 与
+  child sessions 归组，同时保留底层 session 独立性；
 - 不遗漏任何 system prompt、tool definition、message、tool call、tool
   result 或 raw request 字段；
 - 所有 token / cache / context-window 计算有清晰、统一、可测试的语义；
@@ -462,6 +468,107 @@ OpenCode/DeepSeek 会为同一次用户对话发多条不同形态的请求：
 - Python tests 覆盖 request_kind / conversation_id 派生；
 - 前端 typecheck/build 通过。
 
+## M14: Conversation Lineage + Delete Conversation
+
+### 核心判断
+
+M13 解决了 main-answer session 与 title / meta auxiliary sessions 的归组问题，
+但真实 OpenCode/DeepSeek 在用户显式派生 subagent 调研时，会通过主请求中的
+`task` tool call 再发起一个新的 child agent 请求。这个 child 请求通常有自己的
+tools、自己的首条 user，因此按 M13 的 content key 会成为独立 conversation。
+
+这不应改变底层 `session_id`：parent agent 与 child agent 仍是不同请求流。
+但 UI / 产品层应能识别 lineage，把“同一次用户对话派生出的 child sessions”
+收在同一个 conversation 下。
+
+同时，真实测试会快速产生大量 conversation。Phase 1.5 在进入 Phase 2 前需要
+提供删除本地 conversation 观测记录的能力，避免用户只能手动清数据库。
+
+### 目标
+
+- 在 `/_api/conversations` 派生层识别 parent → child task lineage；
+- 支持 OpenAI-compatible `assistant.message.tool_calls[].function.name == "task"`；
+- 尽量支持 Anthropic content block 中 `type="tool_use"`、`name="task"`、
+  `input.prompt` 的等价结构；
+- 用 task prompt 的内容 hash 关联 child session / child conversation；
+- 支持嵌套 subagent：parent → child → grandchild 通过 union/DSU 归成一个
+  conversation；
+- raw request 缺失时安全 fallback，不误合并；
+- 新增删除 conversation 的本地 API 与前端确认交互；
+- 删除只影响 ctxpress 本地观测数据，不影响上游客户端、模型供应商或真实
+  项目文件。
+
+### Task Lineage 契约
+
+| 协议形态 | lineage 信号 | 说明 |
+|---|---|---|
+| OpenAI-compatible | assistant message 的 `tool_calls[].function.name == "task"`，`function.arguments` JSON 中的 `prompt` | OpenCode subagent 常见形态 |
+| Anthropic-compatible | message content block 的 `type == "tool_use"`，`name == "task"`，`input.prompt` | 若结构存在，应与 OpenAI 形态保持同等支持 |
+
+lineage key 必须使用与 `classify_request()` content key 兼容的文本哈希规则。
+也就是说：父请求里的 `task.prompt` hash 应能匹配 child 请求的首个真实 user
+content key。
+
+### Conversation Union 契约
+
+- M14 不改变 `identify_session()`，不把 child session 合并进 parent
+  `session_id`；
+- 在 conversation 派生时，先按 M13 规则得到底层 groups；
+- 扫描 group 内 raw requests，抽取 task lineage edges：
+  `parent_group_key -> child_content_key`；
+- 若某个 child group 的 content key 与 task prompt key 匹配，则用 union/DSU
+  把 parent group 与 child group 合并为一个 conversation；
+- 嵌套 task 调用应通过传递闭包自然归并；
+- `primary_session_id` 仍优先选择最新 main session；若存在多个 main，可继续
+  按 `last_seen` 选择；
+- raw request 缺失、arguments 非 JSON、prompt 为空或过短时，不创建 edge；
+- 不使用宽松文本相似度，不按时间邻近硬猜，避免误合并不同用户任务。
+
+### Delete Conversation 契约
+
+新增本地删除 API：
+
+```http
+DELETE /_api/conversations/{conversation_id}
+```
+
+语义：
+
+- 删除该 conversation 下所有 `session_ids` 的本地 ctxpress 观测记录；
+- MemoryStore 模式：删除 sessions、turns、raw bodies；
+- SQLite / WriteAheadStore 模式：删除 `sessions`、`canonical_turns`、相关
+  `events`，并同步清理 MemoryStore cache；
+- 删除后再次 `GET /_api/conversations` 不应返回该 conversation；
+- 若 conversation 不存在，返回 404；
+- 若有正在进行中的 request，M14 不负责取消上游请求；后续事件可能重新创建
+  新记录，这是可接受行为；
+- 该操作不删除模型供应商数据、不修改上游 payload、不清理用户项目文件。
+
+### Frontend 删除 UX
+
+- Conversation row 上提供独立删除按钮，不能嵌套在主选择 button 中；
+- 点击删除先弹出确认，文案明确“只删除 ctxpress 本地观测记录”；
+- 删除成功后刷新 conversations；
+- 如果删除的是当前 selected conversation：
+  - 清空 `selectedConversationId` / `selectedSessionId`；
+  - 清空 turns 与 `turnDetail`；
+  - 关闭 Inspector；
+  - 若还有其他 conversation，可选择自动选中最新一个，但必须保持行为清晰；
+- 删除失败时显示简短错误，不静默吞掉。
+
+### 完成定义
+
+- 真实 OpenCode/DeepSeek subagent 调研场景中，child session 被归入 parent
+  conversation；
+- title/meta auxiliary 与 task child sessions 都不会作为独立主项刷屏；
+- 两个不同真实用户任务不会因为 task lineage 被误合并；
+- nested task fixture 能归成同一 conversation；
+- 删除 conversation 后，API 与 UI 都不再显示该 conversation；
+- 删除当前 conversation 时，overview / timeline / Inspector 状态被清理；
+- Python tests 覆盖 OpenAI task lineage、Anthropic task lineage、nested union、
+  raw 缺失 fallback、delete API；
+- 前端 typecheck/build 通过。
+
 ## 推荐执行顺序
 
 1. M9 backend token semantics + tests；
@@ -474,8 +581,9 @@ OpenCode/DeepSeek 会为同一次用户对话发多条不同形态的请求：
 8. M12 Inspector / tooltip / session start time UI polish；
 9. M12 follow-up：切换 session/conversation 时 Inspector 同步到 latest turn；
 10. M13 conversation grouping + session rail cleanup；
-11. 更新 README / release checklist；
-12. 再决定是否进入 Phase 2。
+11. M14 conversation lineage + delete conversation；
+12. 更新 README / release checklist；
+13. 再决定是否进入 Phase 2。
 
 ## 给实施 agent 的总提醒
 
@@ -488,5 +596,9 @@ OpenCode/DeepSeek 会为同一次用户对话发多条不同形态的请求：
 - 不要把 Cache 放进 Inspector；Cache 是观测指标，不是上下文内容。
 - 不要把 title/meta 请求硬合并进主 `session_id`；M13 应通过 conversation
   层归组，而不是破坏底层 session 语义；
+- 不要把 subagent / task child 请求硬合并进 parent `session_id`；M14 只能在
+  conversation 层做 lineage union；
+- 删除 conversation 只删除 ctxpress 本地观测记录，不删除上游模型数据或用户
+  项目文件；
 - 不要把 DeepSeek/OpenAI 的 `prompt_tokens` 直接等同于 fresh input；
 - 不要把完整上下文展示依赖在 SQLite persistence 开关上。

@@ -1,14 +1,15 @@
 # Phase 1.5 收官复盘 + Release Checklist
 
 > 复审日期：2026-05-06
-> 基线：M12 commit `57dc884` 之后的 `main`
+> 基线：M13 commit `ffe5184` 之后的 `main`
 > 版本：`ctxpress 0.1.5`
 
 Phase 1.5 的核心切换已经完成：项目已经从终端 TUI 监控切换到随 wheel 打包
 发布的浏览器 Web UI，同时保留 Phase 1 的核心不变量：默认只观察并透传请求，
-不修改 request / response payload。M9-M12 已完成 token 语义校准、完整
-Inspector API、UI 地基刷新、session collision 修复与 Inspector / metrics
-polish。进入 Phase 2 前仍需完成 M13：conversation grouping。
+不修改 request / response payload。M9-M13 已完成 token 语义校准、完整
+Inspector API、UI 地基刷新、session collision 修复、Inspector / metrics
+polish 与 conversation grouping。进入 Phase 2 前仍需完成 M14：conversation
+lineage + delete conversation。
 
 ## 一句话结论
 
@@ -28,7 +29,7 @@ polish。进入 Phase 2 前仍需完成 M13：conversation grouping。
 
 Web UI 当前能展示：
 
-- session 列表与 session 元数据；
+- conversation-first 列表与底层 session 元数据；
 - turn timeline，包括模型、token、cache、耗时等信息；
 - context window gauge，使用后端返回的 context-window；
 - composition strip，拆分 system / tools / history / current message；
@@ -39,10 +40,10 @@ Web UI 当前能展示：
 
 这些入口已经跑通。M11 已修复 no-tools + multi-user 辅助请求因为固定第一条
 user 模板而互相碰撞的问题；M12 已完成 Inspector 长文本折叠、TOOLS 展开、
-Cache 信息边界、session 开始时间和 tooltip。当前剩余的真实体验问题是：
-OpenCode/DeepSeek 同一次用户对话会产生 main-answer session 与 title/meta
-auxiliary session，左侧裸 session 列表仍显得杂乱。该问题由 M13 的
-conversation grouping 收尾。
+Cache 信息边界、session 开始时间和 tooltip；M13 已将 main-answer session 与
+title/meta auxiliary sessions 归成 conversation。当前剩余的真实体验问题是：
+OpenCode/DeepSeek 的 `task` / subagent 派生请求仍可能形成独立 conversation，
+并且 UI 还缺少删除本地 conversation 记录的能力。该问题由 M14 收尾。
 
 Proxy 当前能提供：
 
@@ -209,12 +210,13 @@ wheel 中包含：
 
 ## 公开发布前剩余事项
 
-- 完成 [`phase1.5-polish-plan.md`](phase1.5-polish-plan.md) 中的 M13：
+- 完成 [`phase1.5-polish-plan.md`](phase1.5-polish-plan.md) 中的 M14：
   - 保留底层 session 语义；
-  - 新增 conversation grouping，把同一次 OpenCode/DeepSeek 用户对话的
-    main-answer session 与 title/meta auxiliary sessions 归成一个 UI 项；
-  - 左侧列表默认不再平铺 title/meta session；
-  - 切换 session/conversation 时，已打开的 Inspector 同步到 latest turn。
+  - 通过 `task` / subagent lineage，把 child sessions 归入 parent
+    conversation；
+  - 支持 nested subagent 的 conversation union；
+  - 新增删除 conversation 的本地 API 与前端确认交互；
+  - 删除当前 conversation 时，清空 overview / timeline 并关闭 Inspector。
 - 将 `pyproject.toml` 中的 placeholder repository / issue tracker URL
   改成真实地址。
 - 决定 PyPI description 是否继续使用 "compression and management"；
@@ -239,6 +241,9 @@ wheel 中包含：
 - M12 已完成 Inspector / tooltip / session start time 的最后一轮 polish；
 - M13 已完成 conversation grouping，左侧列表不再因 title/meta auxiliary
   requests 刷出多个主项；
+- M14 已完成 subagent / task lineage grouping，左侧列表不再因 child agent
+  requests 刷出多个主项；
+- M14 已完成删除 conversation 能力，用户可以清理本地测试观测数据；
 - Phase 2 prompt 明确重复 recipe 不变量：recipe key 是 `atom_id`，绝不是
   `segment_id`；
 - 所有 payload rewrite 仍然 opt-in，默认 proxy 保持 byte-identical；
