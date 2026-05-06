@@ -27,3 +27,8 @@ class FrontendBuildHook(BuildHookInterface):
         if target.exists():
             shutil.rmtree(target)
         shutil.copytree(frontend / "dist", target)
+
+    def finalize(self, version: str, build_data: dict, artifact: str) -> None:
+        target = Path(self.root) / _STATIC_DIST
+        if target.exists():
+            shutil.rmtree(target)
