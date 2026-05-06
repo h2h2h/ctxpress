@@ -1,13 +1,14 @@
 # Phase 1.5 收官复盘 + Release Checklist
 
 > 复审日期：2026-05-06
-> 基线：M8 follow-up commit `baf633e` 之后的 `main`
+> 基线：M10 follow-up commit `893a309` 之后的 `main`
 > 版本：`ctxpress 0.1.5`
 
 Phase 1.5 的核心切换已经完成：项目已经从终端 TUI 监控切换到随 wheel 打包
 发布的浏览器 Web UI，同时保留 Phase 1 的核心不变量：默认只观察并透传请求，
-不修改 request / response payload。进入 Phase 2 前仍需完成 M9/M10 收尾：
-token 语义校准、完整 Inspector 与 UI 地基刷新。
+不修改 request / response payload。M9/M10 已完成 token 语义校准、完整
+Inspector API 与 UI 地基刷新。进入 Phase 2 前仍需完成 M11/M12 收尾：
+session 串台修复与 Inspector / metrics UI polish。
 
 ## 一句话结论
 
@@ -28,16 +29,18 @@ token 语义校准、完整 Inspector 与 UI 地基刷新。
 Web UI 当前能展示：
 
 - session 列表与 session 元数据；
-- turn 表格，包括模型、token、cache、耗时等信息；
-- budget bar，基于分析出的 token 总量与 context-window heuristic；
-- composition breakdown，拆分 system / tools / history / current message；
-- cache panel，区分 cache read、cache creation、fresh input；
-- per-turn Inspector modal，可展开完整 message 内容；
+- turn timeline，包括模型、token、cache、耗时等信息；
+- context window gauge，使用后端返回的 context-window；
+- composition strip，拆分 system / tools / history / current message；
+- cache bar，区分 cache hit、cache create、fresh input；
+- per-turn Inspector drawer，可查看完整 system、tools、messages 与 raw request；
 - 通过 `/_ws/events` 实时刷新，并在事件到达后用 REST 精准拉取最新数据；
 - 没有流量时也能看到完整布局骨架和 empty state。
 
-这些入口已经跑通，但 token / cache / context-window 语义和 Inspector 完整性仍以
-M9 的校准结果为准；当前 UI 视觉也会在 M10 中重构。
+这些入口已经跑通，但真实 OpenCode/DeepSeek 使用暴露出 session 识别碰撞：
+no-tools + multi-user 的辅助请求可能因为固定第一条 user 模板而被归入同一个
+session。该问题由 M11 修复。Inspector 的长 SYSTEM、TOOLS 展开、Cache 信息边界、
+session 开始时间和 tooltip 由 M12 收尾。
 
 Proxy 当前能提供：
 
@@ -165,10 +168,10 @@ Layer 0 持久化可能包含原始对话内容。共享机器上不建议随手
 | `.venv/bin/python -m ctxpress.cli version` | `ctxpress 0.1.5` |
 | `.venv/bin/python -m ctxpress.cli --help` | 与文档中的 CLI 一致 |
 | `.venv/bin/python -m ctxpress.cli proxy --help` | 暴露 `--status` |
-| `.venv/bin/pytest -q` | 97 passed，2 个依赖 deprecation warnings |
+| `.venv/bin/pytest -q` | M10 后为 116 passed，2 个依赖 deprecation warnings |
 | `npm run typecheck` | 通过 |
-| `npm run build` | 通过，JS gzip 约 65 KB |
-| `.venv/bin/hatch build` | wheel 111 KB，sdist 148 KB |
+| `npm run build` | 通过，JS gzip 约 66 KB |
+| `.venv/bin/hatch build` | wheel 约 116 KB，sdist 约 176 KB |
 | wheel static smoke | 从解包 wheel 启动后，`/_ui/`、JS、CSS 都返回 200 |
 | Python 源码规模 | `ctxpress/` 约 3.3K LOC |
 | 前端源码规模 | `frontend/src/` 约 0.9K LOC |
@@ -204,11 +207,11 @@ wheel 中包含：
 
 ## 公开发布前剩余事项
 
-- 完成 [`phase1.5-polish-plan.md`](phase1.5-polish-plan.md) 中的 M9/M10：
-  - M9：校准 context-window、provider usage、cache hit/miss 与 Inspector
-    完整上下文展示；
-  - M10：基于 `DESIGN-x.ai.md` 做 UI foundation refresh，让首屏能清晰、
-    直观、美观地呈现完整上下文。
+- 完成 [`phase1.5-polish-plan.md`](phase1.5-polish-plan.md) 中的 M11/M12：
+  - M11：修复 OpenCode/DeepSeek 辅助请求的 session collision，保证 turn
+    归属正确；
+  - M12：Inspector SYSTEM/TOOLS 折叠展开、移除 Inspector Cache、补充
+    REQUEST metadata、session 开始时间与 Composition/Cache tooltip。
 - 将 `pyproject.toml` 中的 placeholder repository / issue tracker URL
   改成真实地址。
 - 决定 PyPI description 是否继续使用 "compression and management"；
@@ -228,6 +231,9 @@ wheel 中包含：
 - M9 已证明 token / cache / context-window 计算准确，且真实
   `opencode + deepseek-v4-flash` 请求可打开完整 Inspector；
 - M10 已完成 Web UI 地基刷新，当前完整上下文信息在首屏与详情层都足够清晰；
+- M11 已证明 OpenCode/DeepSeek 的 no-tools multi-user 辅助请求不会跨 session
+  碰撞；
+- M12 已完成 Inspector / tooltip / session start time 的最后一轮 polish；
 - Phase 2 prompt 明确重复 recipe 不变量：recipe key 是 `atom_id`，绝不是
   `segment_id`；
 - 所有 payload rewrite 仍然 opt-in，默认 proxy 保持 byte-identical；

@@ -33,7 +33,7 @@
 
 ---
 
-## Phase 1.5 · v0.1.5 ✅ Core Delivered / Polish Pending — TUI → Web UI 切换 + SQLite 持久化
+## Phase 1.5 · v0.1.5 ✅ Core Delivered / Final Polish Pending — TUI → Web UI 切换 + SQLite 持久化
 
 **主题**：把可视化基座从 TUI 换成 Web UI，**不引入新功能**。
 
@@ -52,8 +52,8 @@
 
 **详见** [`rfc/0002-phase1.5-web-ui-transition.md`](rfc/0002-phase1.5-web-ui-transition.md)。
 
-**交付状态**：v0.1.5 核心已完成；当前 `ctxpress/` Python 源码约 3.3K LOC，
-`frontend/src/` 约 0.9K LOC；97 个 Python 测试通过。发布级收尾详见
+**交付状态**：v0.1.5 核心已完成；M9/M10 已完成观测准确性与 UI 地基刷新；
+当前仍需完成 M11/M12 才进入 Phase 2。发布级收尾详见
 [`phase1.5-retro-release-checklist.md`](phase1.5-retro-release-checklist.md)。
 
 **进入 Phase 2 前新增收尾工作**：
@@ -65,9 +65,15 @@
 - **M10: UI Foundation Refresh** — 基于 [`DESIGN-x.ai.md`](../DESIGN-x.ai.md)
   的暗色工程美学重构 Web UI 信息架构和视觉地基，让当前完整上下文信息清晰、
   直观、美观地呈现，并为 Phase 2 recipe workspace 留出位置。
+- **M11: Session Classification + Auxiliary Request Collision Fix** — 修复
+  OpenCode/DeepSeek no-tools multi-user 辅助请求因固定第一条 user 模板导致的
+  session collision，确保 turn 归属正确。
+- **M12: Inspector + Context Metrics UI Polish** — SYSTEM/TOOLS 默认折叠与展开、
+  移除 Inspector Cache、补充 REQUEST metadata、session 开始时间与
+  Composition/Cache tooltip。
 
 详见 [`phase1.5-polish-plan.md`](phase1.5-polish-plan.md)。Phase 2 不应在
-M9/M10 完成前开工。
+M11/M12 完成前开工。
 
 ---
 

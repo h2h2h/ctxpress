@@ -1,4 +1,4 @@
-# Phase 1.5 Polish Plan: M9 + M10
+# Phase 1.5 Polish Plan: M9-M12
 
 > 创建日期：2026-05-06
 > 目的：在进入 Phase 2 之前，把 Phase 1.5 的观测基座补到“准确、完整、好看、可信”。
@@ -8,10 +8,15 @@ Phase 1.5 M1-M8 已经完成 Web UI 切换、实时数据、Inspector 初版、T
 在 Phase 2 前处理的问题：
 
 1. token / context-window / cache 的计算与 UI 语义还没有完全统一；
-2. Inspector 还不能无遗漏地展示一轮请求中的完整上下文。
+2. Inspector 还不能无遗漏地展示一轮请求中的完整上下文；
+3. OpenCode/DeepSeek 的辅助请求会触发 session 识别碰撞，导致 turn 被归入
+   错误 session；
+4. M10 后 UI 信息架构已经成型，但 Inspector 展示边界、长文本折叠、工具
+   definition 展开、tooltip 与 session 起始时间还需要最后一轮 polish。
 
-这两个问题会直接影响 Phase 2 的 recipe / HITL 设计。如果用户当前都不能确信
-“ctxpress 看到的上下文是完整且准确的”，就不应该继续做上下文编辑。
+这些问题会直接影响 Phase 2 的 recipe / HITL 设计。如果用户当前都不能确信
+“ctxpress 看到的 session、turn、上下文和 token 是完整且准确的”，就不应该
+继续做上下文编辑。
 
 ## 输入资料
 
@@ -26,6 +31,7 @@ Phase 1.5 M1-M8 已经完成 Web UI 切换、实时数据、Inspector 初版、T
 ## 总目标
 
 - 尽可能清晰、直观、美观地让用户感受到当前完整上下文信息；
+- 每个 turn 必须归属到正确 session，不能因为客户端辅助请求模板相同而串台；
 - 不遗漏任何 system prompt、tool definition、message、tool call、tool
   result 或 raw request 字段；
 - 所有 token / cache / context-window 计算有清晰、统一、可测试的语义；
@@ -241,6 +247,135 @@ M10 可以重构出这些基础组件：
 - 不引入 recipe/HITL/drag/drop 功能；
 - 不引入重型 UI 库。
 
+## M11: Session Classification + Auxiliary Request Collision Fix
+
+### 核心判断
+
+M11 是数据归属正确性任务，优先级高于所有 UI polish。真实使用中观察到的
+“某次 turn 进入其他 session”不是前端渲染问题，也不是 SQLite / MemoryStore
+写错，而是 session fingerprint heuristic 对 OpenCode/DeepSeek 辅助请求不够
+稳健。
+
+当前 `identify_session()` 使用“工具列表 + 第一条 user message”识别 session。
+这对主 agent turn 基本可用，但 OpenCode/DeepSeek 会发送无 tools 的辅助请求：
+
+- `tools = []`；
+- `messages` 中有多条 user；
+- 第一条 user 是固定模板；
+- 后面的 user 才是真正区分当前会话的内容。
+
+结果是多个不同会话的辅助请求被折叠进同一个 session。M11 必须先修复这个
+碰撞，再继续做 Phase 2。
+
+### 目标
+
+- 修复 no-tools + multi-user 请求的 session collision；
+- 保持有 tools 的主 agent 请求稳定性；
+- 不做数据库迁移；
+- 不改变 payload；
+- 不改 Web UI；
+- 用 synthetic fixtures 覆盖复现，不依赖用户本地数据库。
+
+### Session 识别契约
+
+`identify_session(body, fmt)` 的最小契约：
+
+| 请求形态 | session 识别信号 |
+|---|---|
+| 有 tools 的主请求 | tools signature + 首个有效 user message |
+| 无 tools，只有一条 user | 该 user message |
+| 无 tools，多条 user | 不使用固定模板式第一条 user；使用最后一条或明确 content-bearing user，并加入辅助请求 marker |
+| 无 user，有 system | system prefix fallback |
+| 无任何信号 | anonymous UUID |
+
+说明：
+
+- “有 tools”仍视为 agent 主请求，因为 OpenCode / Claude Code 的工具集合在同一
+  主会话内稳定，且首个 user 通常是会话 opener；
+- “无 tools + 多 user”应视为辅助 / meta 请求候选，不能让固定模板成为跨会话
+  合并信号；
+- M11 不要求把辅助请求隐藏或单独建 UI 分组，但必须避免不同真实上下文碰撞；
+- 已有持久化数据库不会自动重分组，修复只保证新捕获请求正确归属。
+
+### 完成定义
+
+- 两个 OpenAI-compatible synthetic body：
+  - `tools = []`；
+  - 第一条 user 完全相同；
+  - 第二条 user 不同；
+  - 识别出的 `session_id` 必须不同。
+- 同一个 no-tools multi-user body 重复识别必须稳定；
+- no-tools single-user fallback 不回归；
+- tools-present 主请求不回归；
+- dynamic system prompt / appended history / different tool set 现有测试继续通过；
+- Python tests 通过。
+
+## M12: Inspector + Context Metrics UI Polish
+
+### 核心判断
+
+M12 是 Phase 1.5 的最后一轮产品体验收尾。M10 已经把 UI 从 demo dashboard
+升级为三栏 context workspace；M12 不再重构整体布局，而是修正细节信息边界和
+可用性：Inspector 只展示“当前 turn 的完整上下文 / 请求内容”，Composition
+和 Cache 作为概览指标提供准确 tooltip 和细节解释。
+
+### 目标
+
+- SYSTEM 默认预览，用户可展开完整文本；
+- TOOLS 默认紧凑展示，用户可展开 description / schema / raw JSON；
+- Inspector 中移除 Cache section；
+- Inspector Structured tab 建议顺序为 REQUEST metadata → SYSTEM → TOOLS →
+  MESSAGES；
+- Raw tab 继续作为完整 scrubbed raw request 兜底；
+- Session rail 展示 session 开始时间；
+- Composition / Cache 的 label 或图标 hover/focus 时显示解释；
+- 不引入新 UI 库，不改 Python API，除非现有 API 缺字段导致无法满足需求。
+
+### Inspector 信息边界
+
+Inspector 应展示当前 turn 的“上下文内容”：
+
+- REQUEST metadata：model、format、stream、max_tokens、temperature、
+  tool_choice 等轻量请求参数；
+- SYSTEM：完整 system blocks / OpenAI system messages；
+- TOOLS：完整 tool definitions，包含 name、description、schema/raw JSON；
+- MESSAGES：完整 message timeline，包含 text、tool_use、tool_result 与 raw
+  message JSON；
+- RAW：完整 scrubbed raw request。
+
+Inspector 不展示 Cache。Cache 是 provider usage / 观测指标，应留在 context
+overview 的 Cache visualization 和 tooltip 里。
+
+### Tooltip 语义
+
+Composition：
+
+| 标签 | 解释 |
+|---|---|
+| System | system prompt blocks / system messages 的 token estimate |
+| Tools | tool definitions 的 token estimate |
+| History | 当前请求中历史消息的 token estimate |
+| Current | 当前 / 最新 user message 的 token estimate |
+
+Cache：
+
+| 标签 | 解释 |
+|---|---|
+| Hit | provider prompt cache read tokens |
+| Create | tokens written into provider prompt cache |
+| Fresh | uncached input tokens |
+
+### 完成定义
+
+- 点击 turn 打开 Inspector 后，SYSTEM / TOOLS / MESSAGES 都能完整查看；
+- 长 SYSTEM 默认折叠，不撑破 drawer；
+- tool description / schema 可展开查看；
+- Inspector 不再出现 Cache section；
+- Session rail 能看到 session start time；
+- Composition 和 Cache tooltip 解释准确，可 hover/focus 触发；
+- 桌面、平板、移动端无明显文本重叠；
+- `npm run typecheck` 和 `npm run build` 通过。
+
 ## 推荐执行顺序
 
 1. M9 backend token semantics + tests；
@@ -248,8 +383,11 @@ M10 可以重构出这些基础组件：
 3. M9 frontend data wiring；
 4. M10 visual system + component foundation；
 5. M10 browser verification；
-6. 更新 README / release checklist；
-7. 再决定是否进入 Phase 2。
+6. M11 session classification tests + heuristic fix；
+7. M11 真实 OpenCode/DeepSeek smoke 验证；
+8. M12 Inspector / tooltip / session start time UI polish；
+9. 更新 README / release checklist；
+10. 再决定是否进入 Phase 2。
 
 ## 给实施 agent 的总提醒
 
@@ -258,5 +396,7 @@ M10 可以重构出这些基础组件：
 - 不要把 `segment_id` 引入任何 recipe 相关概念；
 - 不要为了视觉效果牺牲 token 语义准确性；
 - 不要把 provider usage 与 tokenizer estimate 混为一谈；
+- 不要在 M11 前把 session 串台问题解释为前端展示问题；
+- 不要把 Cache 放进 Inspector；Cache 是观测指标，不是上下文内容。
 - 不要把 DeepSeek/OpenAI 的 `prompt_tokens` 直接等同于 fresh input；
 - 不要把完整上下文展示依赖在 SQLite persistence 开关上。
