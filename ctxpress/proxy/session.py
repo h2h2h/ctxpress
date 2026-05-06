@@ -43,9 +43,7 @@ def identify_session(body: dict, fmt: PayloadFormat) -> str:
     parts: list[str] = []
 
     # Signal 1: tools (very stable across a CC/OC session).
-    tool_names = sorted(
-        {n for n in (_tool_name(t) for t in fmt.extract_tools(body)) if n}
-    )
+    tool_names = sorted({n for n in (_tool_name(t) for t in fmt.extract_tools(body)) if n})
     if tool_names:
         parts.append("t=" + "|".join(tool_names))
 
@@ -66,9 +64,7 @@ def identify_session(body: dict, fmt: PayloadFormat) -> str:
     if first_user_text:
         parts.append(
             "u="
-            + hashlib.sha256(
-                first_user_text.encode("utf-8", "ignore")
-            ).hexdigest()[:_USER_HASH_LEN]
+            + hashlib.sha256(first_user_text.encode("utf-8", "ignore")).hexdigest()[:_USER_HASH_LEN]
         )
 
     # Fallback signal 3: system prompt prefix (when there are no tools and
@@ -80,9 +76,7 @@ def identify_session(body: dict, fmt: PayloadFormat) -> str:
             if prefix:
                 parts.append(
                     "s="
-                    + hashlib.sha256(
-                        prefix.encode("utf-8", "ignore")
-                    ).hexdigest()[:_USER_HASH_LEN]
+                    + hashlib.sha256(prefix.encode("utf-8", "ignore")).hexdigest()[:_USER_HASH_LEN]
                 )
 
     if parts:

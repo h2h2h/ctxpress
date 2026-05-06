@@ -85,7 +85,7 @@ def create_app(config: Config, bus: EventBus, store=None) -> FastAPI:
     if store is not None:
         from ctxpress.web.routes import register_api_routes
 
-        register_api_routes(app, bus, store)
+        register_api_routes(app, bus, store, config)
 
     from ctxpress.web.notify import WebSocketBroadcaster
     from ctxpress.web.routes import mount_ui, register_root_redirect

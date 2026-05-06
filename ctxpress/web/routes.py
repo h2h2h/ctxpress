@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import time
 from pathlib import Path
@@ -10,8 +9,10 @@ from pathlib import Path
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
+from ctxpress import budget as budget_mod
 from ctxpress.config import Config
 from ctxpress.observe.bus import EventBus
+from ctxpress.store.sqlite import _scrub_secrets
 
 _log = logging.getLogger(__name__)
 
@@ -38,7 +39,9 @@ def register_health_routes(app, config: Config, bus: EventBus, store) -> None:
         }
 
 
-def register_api_routes(app, bus: EventBus, store) -> None:
+def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
+    cw_cfg = config.context_window
+
     @app.get("/_api/sessions")
     async def list_sessions() -> dict:
         sessions = store.list_sessions()
@@ -107,6 +110,8 @@ def register_api_routes(app, bus: EventBus, store) -> None:
         for sess in store.list_sessions():
             for t in sess.turns:
                 if t.request_id == turn_id:
+                    used = budget_mod.used_tokens(t, t.analysis)
+                    cw = budget_mod.context_window(t, cw_cfg)
                     return {
                         "turn_id": t.request_id,
                         "session_id": sess.session_id,
@@ -114,12 +119,20 @@ def register_api_routes(app, bus: EventBus, store) -> None:
                         "format": t.format,
                         "model": t.model,
                         "stream": t.is_streaming,
+                        "budget": {
+                            "used_tokens": used,
+                            "context_window": cw,
+                            "used_source": budget_mod.used_source(t),
+                            "context_window_source": budget_mod.context_window_source(t, cw_cfg),
+                        },
                         "analysis": {
                             "total_tokens": t.analysis.total_tokens,
+                            "is_estimate": True,
                             "system_tokens": t.analysis.system_tokens,
                             "tool_definitions_tokens": t.analysis.tool_definitions_tokens,
                             "history_messages_tokens": t.analysis.history_messages_tokens,
                             "current_message_tokens": t.analysis.current_message_tokens,
+                            "history_message_count": t.analysis.history_message_count,
                             "cache_hint": {
                                 "creation_blocks": t.analysis.cache_hint.breakpoints,
                                 "read_blocks": 0,
@@ -151,20 +164,140 @@ def register_api_routes(app, bus: EventBus, store) -> None:
         if turn is None:
             return JSONResponse({"error": "turn not found", "code": "not_found"}, 404)
         raw = _get_raw_request(store, turn_id)
-        messages = []
-        if raw:
-            messages = _extract_messages(raw)
-        return {
-            "turn_id": turn_id,
-            "system": {
-                "tokens": turn.analysis.system_tokens,
-                "preview": "",
-                "cache_control": None,
-            },
-            "tools": [],
-            "messages": messages,
-            "current_message_index": max(0, len(messages) - 1),
+        return _build_inspector_response(turn, raw)
+
+
+def _build_inspector_response(turn, raw: dict | None) -> dict:
+    is_openai = turn.format == "openai-chat"
+
+    system_blocks = _build_system_blocks(turn, raw, is_openai)
+    tools = _build_tools(turn, raw)
+    messages, current_idx = _build_messages(turn, raw)
+
+    return {
+        "turn_id": turn.request_id,
+        "metadata": {
+            "format": turn.format,
+            "model": turn.model,
+            "stream": turn.is_streaming,
+            "request_id": turn.request_id,
+            "timestamp": turn.timestamp,
+        },
+        "system": {
+            "tokens": turn.analysis.system_tokens,
+            "blocks": system_blocks,
+        },
+        "tools": tools,
+        "messages": messages,
+        "current_message_index": current_idx,
+        "raw_request": raw,
+    }
+
+
+def _build_system_blocks(turn, raw: dict | None, is_openai: bool) -> list[dict]:
+    if is_openai and raw:
+        sys_msgs = [
+            m for m in raw.get("messages", []) if isinstance(m, dict) and m.get("role") == "system"
+        ]
+        if sys_msgs:
+            blocks = []
+            for idx, m in enumerate(sys_msgs):
+                text = m.get("content", "")
+                if isinstance(text, list):
+                    text = " ".join(
+                        b.get("text", "")
+                        for b in text
+                        if isinstance(b, dict) and b.get("type") == "text"
+                    )
+                blocks.append(
+                    {
+                        "index": idx,
+                        "text": text or "",
+                        "tokens": turn.analysis.system_blocks[idx].tokens
+                        if idx < len(turn.analysis.system_blocks)
+                        else 0,
+                        "cache_control": False,
+                        "raw": m,
+                    }
+                )
+            return blocks
+    blocks = []
+    for sb in turn.analysis.system_blocks:
+        block = {
+            "index": sb.index,
+            "text": sb.preview,
+            "tokens": sb.tokens,
+            "cache_control": sb.has_cache_control,
         }
+        if raw and isinstance(raw.get("system"), list):
+            sys_list = raw["system"]
+            if sb.index < len(sys_list) and isinstance(sys_list[sb.index], dict):
+                raw_blk = sys_list[sb.index]
+                block["raw"] = raw_blk
+                block["text"] = raw_blk.get("text", sb.preview)
+        elif raw and isinstance(raw.get("system"), str):
+            if sb.index == 0:
+                block["text"] = raw["system"]
+                block["raw"] = {"type": "text", "text": raw["system"]}
+        blocks.append(block)
+    return blocks
+
+
+def _build_tools(turn, raw: dict | None) -> list[dict]:
+    tools = []
+    for tb in turn.analysis.tools:
+        entry: dict = {
+            "name": tb.name,
+            "tokens": tb.tokens,
+            "cache_control": tb.has_cache_control,
+            "is_mcp": tb.is_mcp,
+        }
+        if raw:
+            for rt in raw.get("tools", []):
+                if isinstance(rt, dict):
+                    tname = rt.get("name") or (rt.get("function", {}) or {}).get("name")
+                    if tname == tb.name:
+                        entry["raw"] = rt
+                        break
+        tools.append(entry)
+    return tools
+
+
+def _build_messages(turn, raw: dict | None) -> tuple[list[dict], int]:
+    if not raw:
+        return [], 0
+    sys_role = "system" if turn.format == "openai-chat" else None
+    per_msg = turn.analysis.per_message
+    per_msg_idx = 0
+    raw_msgs = raw.get("messages", [])
+    messages = []
+    current_idx = 0
+    for i, m in enumerate(raw_msgs):
+        if not isinstance(m, dict):
+            continue
+        role = m.get("role", "")
+        if sys_role and role == sys_role:
+            continue
+        full, blocks = _extract_content(m)
+        if role == "user":
+            current_idx = i
+        tokens = 0
+        if per_msg_idx < len(per_msg):
+            tokens = per_msg[per_msg_idx].tokens
+        per_msg_idx += 1
+        messages.append(
+            {
+                "index": i,
+                "role": role,
+                "tokens": tokens,
+                "preview": full[:200],
+                "content": full,
+                "blocks": blocks,
+                "cache_control": m.get("cache_control"),
+                "raw": m,
+            }
+        )
+    return messages, current_idx
 
 
 def mount_ui(app) -> None:
@@ -199,46 +332,44 @@ def register_root_redirect(app) -> None:
 
 
 def _get_raw_request(store, turn_id: str) -> dict | None:
-    if not hasattr(store, "_sqlite"):
-        return None
-    try:
-        row = store._sqlite._conn.execute(
-            "SELECT raw_request_json FROM canonical_turns WHERE turn_id = ?",
-            (turn_id,),
-        ).fetchone()
-        if row and row[0]:
-            return json.loads(row[0])
-    except Exception:
-        pass
+    raw = None
+    if hasattr(store, "get_raw_request"):
+        raw = store.get_raw_request(turn_id)
+    elif hasattr(store, "get_raw_body"):
+        raw = store.get_raw_body(turn_id)
+    if raw is not None:
+        return _scrub_secrets(raw)
     return None
 
 
-def _extract_messages(raw: dict) -> list[dict]:
-    msgs = raw.get("messages", [])
-    result = []
-    for i, m in enumerate(msgs):
-        full = ""
-        content = m.get("content", "")
-        if isinstance(content, str):
-            full = content
-        elif isinstance(content, list):
-            texts = [
-                b.get("text", "")
-                for b in content
-                if isinstance(b, dict) and b.get("type") == "text"
-            ]
-            full = " ".join(texts)
-        result.append(
-            {
-                "index": i,
-                "role": m.get("role", ""),
-                "tokens": 0,
-                "preview": full[:200],
-                "content": full,
-                "cache_control": m.get("cache_control"),
-            }
-        )
-    return result
+def _extract_content(msg: dict) -> tuple[str, list[dict]]:
+    content = msg.get("content", "")
+    if isinstance(content, str):
+        return content, [{"type": "text", "text": content}]
+    if isinstance(content, list):
+        texts = []
+        blocks = []
+        for b in content:
+            if not isinstance(b, dict):
+                continue
+            blocks.append(b)
+            t = b.get("type")
+            if t == "text":
+                texts.append(b.get("text", ""))
+            elif t == "tool_use":
+                texts.append(f"<tool_use:{b.get('name', '')}>")
+            elif t == "tool_result":
+                inner = b.get("content", "")
+                if isinstance(inner, str):
+                    texts.append(inner)
+                elif isinstance(inner, list):
+                    for sub in inner:
+                        if isinstance(sub, dict):
+                            texts.append(sub.get("text", ""))
+                        elif isinstance(sub, str):
+                            texts.append(sub)
+        return " ".join(texts), blocks
+    return "", []
 
 
 _START_TIME = time.time()

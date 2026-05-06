@@ -56,8 +56,15 @@ export interface TurnDetail {
   format: string;
   model: string;
   stream: boolean;
+  budget: {
+    used_tokens: number;
+    context_window: number;
+    used_source: string;
+    context_window_source: string;
+  };
   analysis: {
     total_tokens: number;
+    is_estimate: boolean;
     system_tokens: number;
     tool_definitions_tokens: number;
     history_messages_tokens: number;
@@ -81,23 +88,59 @@ export interface WsMessage {
   data?: Record<string, unknown>;
 }
 
+export interface InspectorSystemBlock {
+  index: number;
+  text: string;
+  tokens: number;
+  cache_control: boolean;
+  raw?: Record<string, unknown>;
+}
+
+export interface InspectorTool {
+  name: string;
+  tokens: number;
+  cache_control: boolean;
+  is_mcp: boolean;
+  raw?: Record<string, unknown>;
+}
+
+export interface InspectorContentBlock {
+  type: string;
+  text?: string;
+  name?: string;
+  id?: string;
+  input?: unknown;
+  tool_use_id?: string;
+  content?: string | unknown[];
+  [key: string]: unknown;
+}
+
 export interface InspectorMessage {
   index: number;
   role: string;
   tokens: number;
   preview: string;
   content: string;
+  blocks: InspectorContentBlock[];
   cache_control: boolean | null;
+  raw: Record<string, unknown>;
 }
 
 export interface TurnMessagesResponse {
   turn_id: string;
+  metadata: {
+    format: string;
+    model: string;
+    stream: boolean;
+    request_id: string;
+    timestamp: number;
+  };
   system: {
     tokens: number;
-    preview: string;
-    cache_control: boolean | null;
+    blocks: InspectorSystemBlock[];
   };
-  tools: unknown[];
+  tools: InspectorTool[];
   messages: InspectorMessage[];
   current_message_index: number;
+  raw_request: Record<string, unknown> | null;
 }

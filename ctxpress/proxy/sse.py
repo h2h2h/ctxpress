@@ -93,13 +93,17 @@ _RESPONSE_PREVIEW_MAX_CHARS = 500
 class UsageAccumulator:
     def __init__(self, format_name: str) -> None:
         self._fmt = format_name
-        self._input = 0
+        self._anthropic_input = 0
         self._output = 0
         self._cache_create = 0
         self._cache_read = 0
         self._text_chars = 0
         self._preview_buf: list[str] = []
         self._preview_len = 0
+        # OpenAI-compatible raw fields — deferred until snapshot().
+        self._oai_prompt_total = 0
+        self._oai_cache_hit = 0
+        self._oai_cache_miss: int | None = None
 
     def feed_event(self, ev: _SSEEvent) -> None:
         if not ev.data:
@@ -116,7 +120,6 @@ class UsageAccumulator:
             self._feed_openai_chat(obj)
 
     def feed_full_response(self, body: dict) -> None:
-        """Pull usage from a non-streamed JSON response."""
         if not isinstance(body, dict):
             return
         if self._fmt == "anthropic":
@@ -144,13 +147,10 @@ class UsageAccumulator:
     # ----------------------------------------------------------- anthropic
 
     def _feed_anthropic(self, event_type: str, obj: dict) -> None:
-        # message_start: { "message": { "usage": {...} } }
         msg = obj.get("message")
         if isinstance(msg, dict):
             self._merge_anthropic_usage(msg.get("usage"))
-        # message_delta: { "usage": { "output_tokens": ... } }
         self._merge_anthropic_usage(obj.get("usage"))
-        # content_block_delta: { "delta": {"type":"text_delta","text":"..."} }
         delta = obj.get("delta")
         if isinstance(delta, dict):
             t = delta.get("text")
@@ -162,7 +162,7 @@ class UsageAccumulator:
         if not isinstance(usage, dict):
             return
         if (v := usage.get("input_tokens")) is not None:
-            self._input = max(self._input, _as_int(v))
+            self._anthropic_input = max(self._anthropic_input, _as_int(v))
         if (v := usage.get("output_tokens")) is not None:
             self._output = max(self._output, _as_int(v))
         if (v := usage.get("cache_creation_input_tokens")) is not None:
@@ -173,7 +173,6 @@ class UsageAccumulator:
     # ----------------------------------------------------------- openai
 
     def _feed_openai_chat(self, obj: dict) -> None:
-        # Streaming: choices[].delta.content
         choices = obj.get("choices")
         if isinstance(choices, list):
             for c in choices:
@@ -189,27 +188,46 @@ class UsageAccumulator:
     def _merge_openai_usage(self, usage) -> None:
         if not isinstance(usage, dict):
             return
-        # Standard OpenAI: prompt_tokens / completion_tokens.
         if (v := usage.get("prompt_tokens")) is not None:
-            self._input = max(self._input, _as_int(v))
+            self._oai_prompt_total = max(self._oai_prompt_total, _as_int(v))
         if (v := usage.get("completion_tokens")) is not None:
             self._output = max(self._output, _as_int(v))
-        # OpenAI extension: prompt_tokens_details.cached_tokens
+        # DeepSeek-style explicit cache miss/hit.
+        miss = usage.get("prompt_cache_miss_tokens")
+        if miss is not None:
+            self._oai_cache_miss = max(self._oai_cache_miss or 0, _as_int(miss))
+        hit = usage.get("prompt_cache_hit_tokens")
+        if hit is not None:
+            self._oai_cache_hit = max(self._oai_cache_hit, _as_int(hit))
+        # OpenAI-style prompt_tokens_details.cached_tokens.
         details = usage.get("prompt_tokens_details")
         if isinstance(details, dict):
             cached = details.get("cached_tokens")
             if cached is not None:
-                self._cache_read = max(self._cache_read, _as_int(cached))
+                self._oai_cache_hit = max(self._oai_cache_hit, _as_int(cached))
 
     # ----------------------------------------------------------- finalize
 
     def snapshot(self) -> TokenUsage:
+        if self._fmt == "openai-chat":
+            input_tokens = self._resolve_openai_input()
+            cache_read = self._oai_cache_hit
+        else:
+            input_tokens = self._anthropic_input
+            cache_read = self._cache_read
         return TokenUsage(
-            input_tokens=self._input,
+            input_tokens=input_tokens,
             output_tokens=self._output,
             cache_creation_input_tokens=self._cache_create,
-            cache_read_input_tokens=self._cache_read,
+            cache_read_input_tokens=cache_read,
         )
+
+    def _resolve_openai_input(self) -> int:
+        if self._oai_cache_miss is not None:
+            return self._oai_cache_miss
+        if self._oai_prompt_total > 0 and self._oai_cache_hit > 0:
+            return max(self._oai_prompt_total - self._oai_cache_hit, 0)
+        return self._oai_prompt_total
 
     @property
     def text_chars(self) -> int:

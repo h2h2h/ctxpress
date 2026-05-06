@@ -56,10 +56,9 @@ class MemoryStore:
         self._sessions: dict[str, SessionState] = {}
         self._pending: dict[str, RequestStart] = {}
         self._max_turns = max_turns_per_session
-        # Cumulative counters since process start. Useful as a "did any
-        # traffic reach the proxy at all" diagnostic in the TUI header.
         self._total_requests = 0
         self._untracked_requests = 0
+        self._raw_bodies: dict[str, dict] = {}
 
     # ------------------------------------------------------------ ingestion
 
@@ -74,7 +73,6 @@ class MemoryStore:
         self._total_requests += 1
         if ev.session_id == "untracked":
             self._untracked_requests += 1
-        # Pre-create session entry so TUI sees it immediately on first request.
         sess = self._sessions.get(ev.session_id)
         if sess is None:
             self._sessions[ev.session_id] = SessionState(
@@ -89,12 +87,10 @@ class MemoryStore:
     def _on_end(self, ev: RequestEnd) -> None:
         start = self._pending.pop(ev.request_id, None)
         if start is None:
-            _log.debug(
-                "RequestEnd without matching start: request_id=%s", ev.request_id
-            )
+            _log.debug("RequestEnd without matching start: request_id=%s", ev.request_id)
             return
         sess = self._sessions.get(start.session_id)
-        if sess is None:  # shouldn't happen, but handle it
+        if sess is None:
             sess = SessionState(
                 session_id=start.session_id,
                 first_seen=start.timestamp,
@@ -104,6 +100,12 @@ class MemoryStore:
                 turns=deque(maxlen=self._max_turns),
             )
             self._sessions[start.session_id] = sess
+        if start.raw_body is not None:
+            self._raw_bodies[start.request_id] = start.raw_body
+        # Before appending, check if deque will evict an old turn.
+        if len(sess.turns) == sess.turns.maxlen and sess.turns.maxlen > 0:
+            evicted = sess.turns[0]
+            self._raw_bodies.pop(evicted.request_id, None)
         sess.last_seen = ev.timestamp
         sess.turn_count += 1
         sess.model = start.model or sess.model
@@ -126,6 +128,9 @@ class MemoryStore:
         )
 
     # ----------------------------------------------------------- accessors
+
+    def get_raw_body(self, request_id: str) -> dict | None:
+        return self._raw_bodies.get(request_id)
 
     def list_sessions(self) -> list[SessionState]:
         # Most recently active first.
@@ -158,5 +163,6 @@ class MemoryStore:
     def clear(self) -> None:
         self._sessions.clear()
         self._pending.clear()
+        self._raw_bodies.clear()
         self._total_requests = 0
         self._untracked_requests = 0

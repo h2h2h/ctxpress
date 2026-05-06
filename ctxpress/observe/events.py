@@ -18,7 +18,7 @@ class TokenUsage:
 
     @property
     def cache_hit_ratio(self) -> float:
-        total = self.cache_creation_input_tokens + self.cache_read_input_tokens
+        total = self.input_tokens + self.cache_creation_input_tokens + self.cache_read_input_tokens
         if total <= 0:
             return 0.0
         return self.cache_read_input_tokens / total

@@ -3,8 +3,9 @@ import { useSessionsStore } from "../store/sessions";
 export default function BudgetBar() {
   const detail = useSessionsStore((s) => s.turnDetail);
 
-  const used = detail?.analysis.total_tokens ?? 0;
-  const total = 200_000;
+  const budget = detail?.budget;
+  const used = budget?.used_tokens ?? detail?.analysis.total_tokens ?? 0;
+  const total = budget?.context_window ?? 200_000;
   const pct = total > 0 ? (used / total) * 100 : 0;
 
   return (

@@ -96,6 +96,34 @@ def context_window(
     return 200_000
 
 
+def context_window_source(
+    turn: TurnRecord | None,
+    cfg: ContextWindowConfig | None,
+) -> str:
+    """Return how context_window was resolved: config_override / model_heuristic / config_default."""
+    model = (turn.model if turn else "") or ""
+    model_l = model.lower()
+    if cfg is not None and cfg.per_model_prefix:
+        for prefix in sorted(cfg.per_model_prefix, key=lambda k: -len(k)):
+            if model_l.startswith(prefix.lower()):
+                return "config_override"
+    if model_l:
+        for prefix, _ in _BUILTIN_DEFAULTS:
+            if model_l.startswith(prefix):
+                return "model_heuristic"
+    return "config_default"
+
+
+def used_source(turn: TurnRecord | None) -> str:
+    """Return 'provider_usage' if upstream truth is available, else 'estimate'."""
+    if turn is None or turn.usage is None:
+        return "estimate"
+    u = turn.usage
+    if u.input_tokens or u.cache_creation_input_tokens or u.cache_read_input_tokens:
+        return "provider_usage"
+    return "estimate"
+
+
 def used_breakdown(turn: TurnRecord | None) -> tuple[int, int, int]:
     """Return (cache_read, cache_create, fresh) for a turn's input tokens.
 

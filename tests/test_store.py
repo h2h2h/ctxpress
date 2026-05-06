@@ -12,7 +12,7 @@ from ctxpress.observe.events import (
 from ctxpress.store.memory import MemoryStore
 
 
-def _start(rid: str, sid: str) -> RequestStart:
+def _start(rid: str, sid: str, raw_body: dict | None = None) -> RequestStart:
     return RequestStart(
         request_id=rid,
         timestamp=1.0,
@@ -30,6 +30,7 @@ def _start(rid: str, sid: str) -> RequestStart:
             history_message_count=2,
             cache_hint=CacheHint(),
         ),
+        raw_body=raw_body,
     )
 
 
@@ -126,3 +127,39 @@ def test_store_untracked_request_count_is_visible():
     store.handle(_start("r3", "sess:real"))
     assert store.total_requests == 3
     assert store.untracked_requests == 2
+
+
+def test_store_raw_body_available_after_turn():
+    store = MemoryStore()
+    store.handle(_start("r1", "s1", raw_body={"model": "claude-x", "messages": []}))
+    store.handle(_end("r1"))
+    assert store.get_raw_body("r1") == {"model": "claude-x", "messages": []}
+
+
+def test_store_raw_body_none_when_no_body():
+    store = MemoryStore()
+    store.handle(_start("r1", "s1"))
+    store.handle(_end("r1"))
+    assert store.get_raw_body("r1") is None
+
+
+def test_store_raw_body_cleared_on_deque_eviction():
+    store = MemoryStore(max_turns_per_session=2)
+    store.handle(_start("r1", "s1", raw_body={"a": 1}))
+    store.handle(_end("r1"))
+    store.handle(_start("r2", "s1", raw_body={"b": 2}))
+    store.handle(_end("r2"))
+    assert store.get_raw_body("r1") == {"a": 1}
+    store.handle(_start("r3", "s1", raw_body={"c": 3}))
+    store.handle(_end("r3"))
+    assert store.get_raw_body("r1") is None
+    assert store.get_raw_body("r2") == {"b": 2}
+    assert store.get_raw_body("r3") == {"c": 3}
+
+
+def test_store_raw_body_cleared_on_store_clear():
+    store = MemoryStore()
+    store.handle(_start("r1", "s1", raw_body={"a": 1}))
+    store.handle(_end("r1"))
+    store.clear()
+    assert store.get_raw_body("r1") is None

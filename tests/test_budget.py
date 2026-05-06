@@ -129,3 +129,48 @@ def test_context_window_falls_back_to_config_default_for_unknown_model():
 def test_context_window_returns_default_when_turn_is_none():
     cfg = ContextWindowConfig(default=128_000)
     assert budget_calc.context_window(None, cfg) == 128_000
+
+
+def test_context_window_source_config_override():
+    cfg = ContextWindowConfig(per_model_prefix={"claude-": 300_000})
+    turn = _turn(model="claude-sonnet-4")
+    assert budget_calc.context_window_source(turn, cfg) == "config_override"
+
+
+def test_context_window_source_model_heuristic():
+    turn = _turn(model="claude-sonnet-4")
+    assert budget_calc.context_window_source(turn, ContextWindowConfig()) == "model_heuristic"
+
+
+def test_context_window_source_config_default():
+    turn = _turn(model="some-unknown-model")
+    assert budget_calc.context_window_source(turn, ContextWindowConfig()) == "config_default"
+
+
+def test_used_source_provider_usage():
+    usage = TokenUsage(input_tokens=100)
+    turn = _turn(usage=usage)
+    assert budget_calc.used_source(turn) == "provider_usage"
+
+
+def test_used_source_estimate():
+    turn = _turn(usage=None)
+    assert budget_calc.used_source(turn) == "estimate"
+
+
+def test_used_source_estimate_when_all_zero():
+    turn = _turn(usage=TokenUsage())
+    assert budget_calc.used_source(turn) == "estimate"
+
+
+def test_token_usage_cache_hit_ratio_includes_fresh_input():
+    usage = TokenUsage(
+        input_tokens=30,
+        cache_creation_input_tokens=10,
+        cache_read_input_tokens=60,
+    )
+    assert abs(usage.cache_hit_ratio - 60 / 100) < 1e-9
+
+
+def test_token_usage_cache_hit_ratio_zero_total():
+    assert TokenUsage().cache_hit_ratio == 0.0

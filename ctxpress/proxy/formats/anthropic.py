@@ -26,9 +26,7 @@ class AnthropicFormat:
         ):
             return True
         # Anthropic-specific path.
-        return bool(
-            path and "/messages" in path and isinstance(body.get("messages"), list)
-        )
+        return bool(path and "/messages" in path and isinstance(body.get("messages"), list))
 
     def extract_system(self, body: dict) -> str:
         sys = body.get("system")

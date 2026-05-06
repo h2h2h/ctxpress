@@ -53,24 +53,26 @@ def _make_upstream(recorder: _Recorder) -> FastAPI:
         except Exception:
             payload = {}
         if payload.get("stream"):
+
             async def gen():
                 yield (
-                    b'event: message_start\n'
+                    b"event: message_start\n"
                     b'data: {"type":"message_start","message":{"usage":'
                     b'{"input_tokens":42,"cache_read_input_tokens":20,'
                     b'"cache_creation_input_tokens":0}}}\n\n'
                 )
                 yield (
-                    b'event: content_block_delta\n'
+                    b"event: content_block_delta\n"
                     b'data: {"type":"content_block_delta","delta":'
                     b'{"type":"text_delta","text":"hi"}}\n\n'
                 )
                 yield (
-                    b'event: message_delta\n'
+                    b"event: message_delta\n"
                     b'data: {"type":"message_delta","usage":'
                     b'{"output_tokens":5}}\n\n'
                 )
                 yield b'event: message_stop\ndata: {"type":"message_stop"}\n\n'
+
             return StreamingResponse(gen(), media_type="text/event-stream")
         return JSONResponse(
             {
@@ -192,24 +194,27 @@ def test_streaming_bytes_pass_through_byte_identical(proxy_with_recorder):
         }
     ).encode("utf-8")
 
-    with httpx.Client(timeout=10.0) as client, client.stream(
-        "POST",
-        ctx["proxy_url"] + "/v1/messages",
-        content=body,
-        headers={"content-type": "application/json"},
-    ) as r:
+    with (
+        httpx.Client(timeout=10.0) as client,
+        client.stream(
+            "POST",
+            ctx["proxy_url"] + "/v1/messages",
+            content=body,
+            headers={"content-type": "application/json"},
+        ) as r,
+    ):
         chunks = b"".join(r.iter_raw())
 
     # Upstream's expected bytes (deterministic generator above).
     expected = (
-        b'event: message_start\n'
+        b"event: message_start\n"
         b'data: {"type":"message_start","message":{"usage":'
         b'{"input_tokens":42,"cache_read_input_tokens":20,'
         b'"cache_creation_input_tokens":0}}}\n\n'
-        b'event: content_block_delta\n'
+        b"event: content_block_delta\n"
         b'data: {"type":"content_block_delta","delta":'
         b'{"type":"text_delta","text":"hi"}}\n\n'
-        b'event: message_delta\n'
+        b"event: message_delta\n"
         b'data: {"type":"message_delta","usage":'
         b'{"output_tokens":5}}\n\n'
         b'event: message_stop\ndata: {"type":"message_stop"}\n\n'
@@ -231,12 +236,15 @@ def test_events_emitted_for_lifecycle(proxy_with_recorder):
         }
     ).encode("utf-8")
 
-    with httpx.Client(timeout=10.0) as client, client.stream(
-        "POST",
-        ctx["proxy_url"] + "/v1/messages",
-        content=body,
-        headers={"content-type": "application/json"},
-    ) as r:
+    with (
+        httpx.Client(timeout=10.0) as client,
+        client.stream(
+            "POST",
+            ctx["proxy_url"] + "/v1/messages",
+            content=body,
+            headers={"content-type": "application/json"},
+        ) as r,
+    ):
         for _ in r.iter_raw():
             pass
 
@@ -256,9 +264,7 @@ def test_events_emitted_for_lifecycle(proxy_with_recorder):
     e = ends[-1]
     assert s.format == "anthropic"
     assert s.is_streaming is True
-    assert s.session_id.startswith("sess:"), (
-        f"unexpected session_id={s.session_id}"
-    )
+    assert s.session_id.startswith("sess:"), f"unexpected session_id={s.session_id}"
     assert s.payload_analysis.total_tokens > 0
     assert e.status_code == 200
     assert e.usage is not None

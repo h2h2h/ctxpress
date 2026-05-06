@@ -109,22 +109,13 @@ class PayloadAnalyzer:
 
         # "Current" = last user message (regardless of system-reminder).
         current_idx = self._last_user_index(per_msg)
-        current_tokens = (
-            per_msg[current_idx].tokens if current_idx is not None else 0
-        )
-        history_tokens = sum(
-            m.tokens for i, m in enumerate(per_msg) if i != current_idx
-        )
+        current_tokens = per_msg[current_idx].tokens if current_idx is not None else 0
+        history_tokens = sum(m.tokens for i, m in enumerate(per_msg) if i != current_idx)
         history_count = len(per_msg) - (1 if current_idx is not None else 0)
 
         cache_hint = self._scan_cache_hint(body, fmt)
 
-        total = (
-            system_text_total
-            + tool_definitions_tokens
-            + history_tokens
-            + current_tokens
-        )
+        total = system_text_total + tool_definitions_tokens + history_tokens + current_tokens
 
         return PayloadAnalysis(
             total_tokens=total,
@@ -150,9 +141,7 @@ class PayloadAnalyzer:
 
     # ----------------------------------------------------------- internals
 
-    def _extract_system_blocks(
-        self, body: dict, fmt: PayloadFormat
-    ) -> list[tuple[str, bool]]:
+    def _extract_system_blocks(self, body: dict, fmt: PayloadFormat) -> list[tuple[str, bool]]:
         """Return (text, has_cache_control) per system block.
 
         Anthropic: top-level `system` is either str or list of {type:text,text,
@@ -173,14 +162,10 @@ class PayloadAnalyzer:
                         if not text and "type" in blk:
                             # Unknown system block type — JSON fallback.
                             try:
-                                text = json.dumps(
-                                    blk, ensure_ascii=False, sort_keys=False
-                                )
+                                text = json.dumps(blk, ensure_ascii=False, sort_keys=False)
                             except (TypeError, ValueError):
                                 text = str(blk)
-                        out.append(
-                            (text, bool(blk.get("cache_control")))
-                        )
+                        out.append((text, bool(blk.get("cache_control"))))
                     elif isinstance(blk, str):
                         out.append((blk, False))
                 return out
@@ -238,14 +223,8 @@ class PayloadAnalyzer:
                 tu_count += 1
                 # Tokens estimate: name + input json
                 inp = blk.get("input")
-                inp_text = (
-                    json.dumps(inp, ensure_ascii=False)
-                    if inp is not None
-                    else ""
-                )
-                tu_tokens += self._counter.count_text(
-                    f"<tool_use:{blk.get('name','')}>{inp_text}"
-                )
+                inp_text = json.dumps(inp, ensure_ascii=False) if inp is not None else ""
+                tu_tokens += self._counter.count_text(f"<tool_use:{blk.get('name', '')}>{inp_text}")
             elif t == "tool_result":
                 tr_count += 1
                 inner = blk.get("content")
@@ -254,16 +233,12 @@ class PayloadAnalyzer:
                 elif isinstance(inner, list):
                     for sub in inner:
                         if isinstance(sub, dict):
-                            tr_tokens += self._counter.count_text(
-                                sub.get("text", "") or ""
-                            )
+                            tr_tokens += self._counter.count_text(sub.get("text", "") or "")
                         elif isinstance(sub, str):
                             tr_tokens += self._counter.count_text(sub)
         return tu_count, tu_tokens, tr_count, tr_tokens
 
-    def _scan_cache_hint(
-        self, body: dict, fmt: PayloadFormat
-    ) -> CacheHint:
+    def _scan_cache_hint(self, body: dict, fmt: PayloadFormat) -> CacheHint:
         breakpoints = 0
 
         sys = body.get("system")

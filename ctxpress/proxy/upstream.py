@@ -51,9 +51,7 @@ class UpstreamClient:
         self._client = httpx.AsyncClient(
             http2=True,
             timeout=httpx.Timeout(timeout_s),
-            limits=httpx.Limits(
-                max_keepalive_connections=20, max_connections=100
-            ),
+            limits=httpx.Limits(max_keepalive_connections=20, max_connections=100),
         )
 
     @property

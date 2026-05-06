@@ -135,6 +135,19 @@ class SqliteStore:
         with self._lock:
             return self._conn.execute("SELECT count(*) FROM events").fetchone()[0]
 
+    def get_raw_request(self, turn_id: str) -> dict | None:
+        with self._lock:
+            try:
+                row = self._conn.execute(
+                    "SELECT raw_request_json FROM canonical_turns WHERE turn_id = ?",
+                    (turn_id,),
+                ).fetchone()
+                if row and row[0]:
+                    return json.loads(row[0])
+            except Exception:
+                pass
+        return None
+
     def journal_mode(self) -> str:
         with self._lock:
             return self._conn.execute("PRAGMA journal_mode").fetchone()[0]
@@ -287,6 +300,15 @@ class WriteAheadStore:
 
     def all_turns(self):
         return self._mem.all_turns()
+
+    def get_raw_body(self, request_id: str) -> dict | None:
+        return self._mem.get_raw_body(request_id)
+
+    def get_raw_request(self, turn_id: str) -> dict | None:
+        raw = self._mem.get_raw_body(turn_id)
+        if raw is not None:
+            return raw
+        return self._sqlite.get_raw_request(turn_id)
 
     def clear(self) -> None:
         self._mem.clear()

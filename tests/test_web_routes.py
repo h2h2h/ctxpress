@@ -140,6 +140,13 @@ def test_turn_detail(client):
     assert data["stream"] is True
     assert "analysis" in data
     assert data["analysis"]["total_tokens"] == 500
+    assert "budget" in data
+    b = data["budget"]
+    assert b["used_tokens"] == 100
+    assert b["context_window"] == 200_000
+    assert b["used_source"] == "provider_usage"
+    assert b["context_window_source"] == "model_heuristic"
+    assert data["analysis"]["is_estimate"] is True
 
 
 def test_turn_detail_not_found(client):
@@ -156,6 +163,13 @@ def test_turn_messages(client):
     assert r.status_code == 200
     data = r.json()
     assert data["turn_id"] == "r1"
+    assert "metadata" in data
+    assert data["metadata"]["format"] == "anthropic"
+    assert data["metadata"]["model"] == "claude-sonnet-4"
+    assert "system" in data
+    assert "tools" in data
+    assert "messages" in data
+    assert "raw_request" in data
 
 
 def test_turn_messages_not_found(client):
@@ -164,8 +178,130 @@ def test_turn_messages_not_found(client):
     assert r.status_code == 404
 
 
+def test_full_inspector_memory_store():
+    bus = EventBus()
+    mem = MemoryStore()
+    bus.add_callback(mem.handle)
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+    )
+    app = create_app(cfg, bus, mem)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    c.post(
+        "/v1/messages",
+        json={
+            "model": "claude-sonnet-4",
+            "system": [
+                {
+                    "type": "text",
+                    "text": "You are helpful.",
+                    "cache_control": {"type": "ephemeral"},
+                },
+            ],
+            "tools": [
+                {
+                    "name": "bash",
+                    "description": "Run a command",
+                    "input_schema": {"type": "object", "properties": {"cmd": {"type": "string"}}},
+                },
+                {
+                    "name": "mcp__read_file",
+                    "description": "Read file via MCP",
+                    "input_schema": {"type": "object", "properties": {}},
+                },
+            ],
+            "messages": [
+                {"role": "user", "content": "hello"},
+                {
+                    "role": "assistant",
+                    "content": [
+                        {"type": "text", "text": "Let me check"},
+                        {"type": "tool_use", "id": "tu1", "name": "bash", "input": {"cmd": "ls"}},
+                    ],
+                },
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "tool_result", "tool_use_id": "tu1", "content": "file.txt"},
+                    ],
+                },
+                {"role": "user", "content": "now what?"},
+            ],
+            "max_tokens": 16,
+        },
+    )
+
+    tid = _latest_turn_id(mem)
+    r = c.get(f"/_api/turns/{tid}/messages")
+    assert r.status_code == 200
+    data = r.json()
+
+    assert "metadata" in data
+    assert data["metadata"]["format"] == "anthropic"
+    assert data["metadata"]["model"] == "claude-sonnet-4"
+
+    sys = data["system"]
+    assert sys["tokens"] > 0
+    assert len(sys["blocks"]) == 1
+    assert sys["blocks"][0]["text"] == "You are helpful."
+    assert sys["blocks"][0]["cache_control"] is True
+    assert "raw" in sys["blocks"][0]
+
+    tools = data["tools"]
+    assert len(tools) == 2
+    assert tools[0]["name"] == "bash"
+    assert tools[0]["tokens"] > 0
+    assert "raw" in tools[0]
+    assert tools[1]["name"] == "mcp__read_file"
+    assert tools[1]["is_mcp"] is True
+
+    msgs = data["messages"]
+    assert len(msgs) == 4
+    assert msgs[0]["role"] == "user"
+    assert msgs[0]["content"] == "hello"
+    assert msgs[1]["role"] == "assistant"
+    assert len(msgs[1]["blocks"]) == 2
+    assert any(b.get("type") == "tool_use" for b in msgs[1]["blocks"])
+    assert msgs[2]["role"] == "user"
+    assert any(b.get("type") == "tool_result" for b in msgs[2]["blocks"])
+    assert data["current_message_index"] == 3
+
+    raw = data["raw_request"]
+    assert raw is not None
+    assert raw["model"] == "claude-sonnet-4"
+    assert (
+        any(
+            k.lower() in ("authorization", "x-api-key", "api-key")
+            for k in {**raw, **{str(k2): "" for k2 in raw}}
+        )
+        is False
+    )
+
+
+def test_full_inspector_no_raw_body():
+    bus = EventBus()
+    mem = MemoryStore()
+    _emit_turn(mem, "r1", "s1")
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+    )
+    app = create_app(cfg, bus, mem)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    r = c.get("/_api/turns/r1/messages")
+    assert r.status_code == 200
+    data = r.json()
+    assert data["system"]["blocks"] == []
+    assert data["tools"] == []
+    assert data["messages"] == []
+    assert data["raw_request"] is None
+
+
 def test_turn_messages_content_and_preview():
-    """M5: messages endpoint returns full content and truncated preview."""
+    """M5/M9: messages endpoint returns full content, truncated preview, blocks, raw."""
     import tempfile
     from pathlib import Path
 
@@ -208,15 +344,80 @@ def test_turn_messages_content_and_preview():
         tid = _latest_turn_id(mem)
         r = c.get(f"/_api/turns/{tid}/messages")
         assert r.status_code == 200
-        msgs = r.json()["messages"]
+        data = r.json()
+        msgs = data["messages"]
         assert len(msgs) == 2
         assert msgs[0]["content"] == long_text
         assert msgs[0]["preview"] == long_text[:200]
-        assert msgs[1]["content"] == "short reply"
-        assert msgs[1]["preview"] == "short reply"
+        assert "short reply" in msgs[1]["content"]
+        assert msgs[1]["preview"].startswith("short reply")
+        assert len(msgs[1]["blocks"]) == 2
+        assert any(b.get("type") == "tool_use" for b in msgs[1]["blocks"])
+        assert data["raw_request"] is not None
 
         was.close()
         sqlite.close()
+
+
+def test_openai_compatible_inspector_system_and_token_alignment():
+    """M9: OpenAI-shaped requests: system prompt full text, message tokens align,
+    current_message_index points to raw user index."""
+    bus = EventBus()
+    mem = MemoryStore()
+    bus.add_callback(mem.handle)
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+    )
+    app = create_app(cfg, bus, mem)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    long_sys = "You are a very helpful assistant. " * 50
+    c.post(
+        "/v1/chat/completions",
+        json={
+            "model": "deepseek/deepseek-v4-flash",
+            "messages": [
+                {"role": "system", "content": long_sys},
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": "hello"},
+                {"role": "user", "content": "what is 2+2?"},
+            ],
+            "max_tokens": 16,
+        },
+    )
+
+    tid = _latest_turn_id(mem)
+    r = c.get(f"/_api/turns/{tid}/messages")
+    assert r.status_code == 200
+    data = r.json()
+
+    assert data["metadata"]["format"] == "openai-chat"
+
+    sys = data["system"]
+    assert sys["tokens"] > 0
+    assert len(sys["blocks"]) == 1
+    assert sys["blocks"][0]["text"] == long_sys
+    assert sys["blocks"][0]["text"].endswith("helpful assistant. ")
+    assert "raw" in sys["blocks"][0]
+    assert sys["blocks"][0]["raw"]["role"] == "system"
+
+    msgs = data["messages"]
+    assert len(msgs) == 3
+    assert msgs[0]["role"] == "user"
+    assert msgs[0]["content"] == "hi"
+    assert msgs[0]["tokens"] > 0
+    assert msgs[0]["index"] == 1
+    assert msgs[1]["role"] == "assistant"
+    assert msgs[1]["index"] == 2
+    assert msgs[2]["role"] == "user"
+    assert msgs[2]["content"] == "what is 2+2?"
+    assert msgs[2]["tokens"] > 0
+    assert msgs[2]["index"] == 3
+
+    assert data["current_message_index"] == 3
+
+    assert data["raw_request"] is not None
 
 
 def _latest_turn_id(store):

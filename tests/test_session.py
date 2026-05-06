@@ -48,9 +48,7 @@ def test_session_distinct_for_different_first_user_message(anthropic_body):
     fmt = AnthropicFormat()
     a = identify_session(anthropic_body, fmt)
     other = dict(anthropic_body)
-    other["messages"] = [
-        {"role": "user", "content": "I'm starting a totally different task"}
-    ]
+    other["messages"] = [{"role": "user", "content": "I'm starting a totally different task"}]
     b = identify_session(other, fmt)
     assert a != b
 
@@ -59,9 +57,7 @@ def test_session_distinct_for_different_tool_set(anthropic_body):
     fmt = AnthropicFormat()
     a = identify_session(anthropic_body, fmt)
     other = dict(anthropic_body)
-    other["tools"] = [
-        {"name": "DifferentTool", "description": "x", "input_schema": {}}
-    ]
+    other["tools"] = [{"name": "DifferentTool", "description": "x", "input_schema": {}}]
     b = identify_session(other, fmt)
     assert a != b
 
