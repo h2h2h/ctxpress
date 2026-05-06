@@ -8,29 +8,27 @@ function formatUptime(seconds: number): string {
 }
 
 export default function Header() {
-  const sessions = useSessionsStore((s) => s.sessions);
-  const totalTurns = useSessionsStore((s) => s.totalTurns());
   const health = useSessionsStore((s) => s.health);
-
   const uptime =
     health && health.uptime_seconds > 0
       ? formatUptime(health.uptime_seconds)
       : "";
 
   return (
-    <header className="flex items-center justify-between border-b border-gray-800 px-4 py-2 text-sm">
+    <header className="flex items-center justify-between border-b border-border px-4 py-1.5">
+      <span className="font-mono-display text-xs uppercase tracking-wider text-text-secondary">
+        ctxpress
+      </span>
       <div className="flex items-center gap-3">
-        <span className="font-semibold text-white">ctxpress · monitor</span>
-        <span className="text-gray-500">|</span>
-        <span className="text-gray-400">
-          Sessions: <span className="text-gray-200">{sessions.length}</span>
+        {uptime && (
+          <span className="font-mono-display text-[10px] tabular-nums text-text-quaternary">
+            {uptime}
+          </span>
+        )}
+        <span className="font-mono-display text-[10px] text-text-quaternary">
+          v0.1.5
         </span>
-        <span className="text-gray-400">
-          Turns: <span className="text-gray-200">{totalTurns}</span>
-        </span>
-        {uptime && <span className="text-gray-400">{uptime}</span>}
       </div>
-      <span className="text-gray-500">v0.1.5</span>
     </header>
   );
 }

@@ -16,6 +16,7 @@ interface SessionsState {
   health: HealthResponse | null;
 
   inspectorTurnId: string | null;
+  inspectorTurnDetail: TurnDetail | null;
   inspectorMessages: TurnMessagesResponse | null;
   inspectorLoading: boolean;
   inspectorError: string | null;
@@ -85,6 +86,7 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
   health: null,
 
   inspectorTurnId: null,
+  inspectorTurnDetail: null,
   inspectorMessages: null,
   inspectorLoading: false,
   inspectorError: null,
@@ -160,9 +162,14 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
     const seq = ++_inspectorSeq;
     set({
       inspectorTurnId: turnId,
+      inspectorTurnDetail: null,
       inspectorMessages: null,
       inspectorLoading: true,
       inspectorError: null,
+    });
+    fetchTurnDetail(turnId).then((detail) => {
+      if (seq !== _inspectorSeq) return;
+      if (detail) set({ inspectorTurnDetail: detail });
     });
     fetchTurnMessages(turnId).then((data) => {
       if (seq !== _inspectorSeq) return;
@@ -178,6 +185,7 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
     _inspectorSeq++;
     set({
       inspectorTurnId: null,
+      inspectorTurnDetail: null,
       inspectorMessages: null,
       inspectorLoading: false,
       inspectorError: null,
