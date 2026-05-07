@@ -4,7 +4,7 @@
 > Opus（claude-opus-4-7）继续担任 ctxpress 项目的设计审阅与方向把控者。
 > 与 `AGENT_HANDOVER.md`（给实施 agent Sonnet 的）平行。
 >
-> **更新日期**：2026-05-07，Phase 1.5 M14 merge 完成后，release verification 前。
+> **更新日期**：2026-05-07，Phase 1.5 release verification 完成，Phase 2 M1 开工前。
 
 ---
 
@@ -53,8 +53,8 @@ trivial fix（< 20 行）或者 Sonnet 反复出错时直接帮做。
 3. **`docs/00-vision.md` § 三、§ 六**——铁律 + 项目级不变量
 4. **`docs/roadmap.md`**——当前阶段位置
 5. **`docs/01-architecture.md`**——全局架构、`context recipe` 抽象、atom/segment 双层模型
-6. **`docs/rfc/0002-phase1.5-web-ui-transition.md`**——当前正在实施的 RFC
-7. **`docs/rfc/0003-phase2-context-recipe-foundation.md`**——下一阶段 outline
+6. **`docs/rfc/0003-phase2-context-recipe-foundation.md`**——当前即将实施的 Phase 2 refined draft
+7. **`docs/rfc/0002-phase1.5-web-ui-transition.md`**——已交付的 Phase 1.5 历史 RFC
 8. **`docs/rfc/0004-phase3-multilevel-hitl-ga.md`**——产品发布版 outline
 9. **`git log --oneline`**——最近的 merge 历史，特别是看每个 milestone 的 merge commit message
 
@@ -180,15 +180,19 @@ Phase 1.5 release verification 已完成。RFC 0003 已重新细化为 Phase 1.5
 - `docs/roadmap.md` § Phase 1.5
 - `docs/phase1.5-retro-release-checklist.md` § Phase 2 开工条件
 
-### 3.4 后续 milestone 顺序
+### 3.4 Phase 2 milestone 顺序
 
-```
-M1-M8 Web UI transition core
-        ↓
-M9 accuracy/full Inspector → M10 UI foundation → M11 session collision fix
-        ↓
-M12 UI polish/latest-turn sync → M13 conversation grouping → M14 lineage + delete
-```
+| Milestone | 范围 |
+|---|---|
+| M1 | Config + SQLite schema v2 + recipe/block model skeleton；不改 proxy hot path |
+| M2 | Read-only atomization + `GET /_api/turns/{turn_id}/atoms` |
+| M3 | Compact view + conversation workspace endpoint / UI read-only 展示 |
+| M4 | Recipe dry-run + pure `apply()` + preview API；不接 proxy rewrite |
+| M5 | Auto proposal read-only，UI 预览 level 变化但不放行请求 |
+| M6 | Hold backend + global one-shot hold-next + keepalive synthetic tests |
+| M7 | HITL editor beta：level toggles 先跑通；组件保持拖拽可演进 |
+| M8 | Proxy rewrite E2E：manual hold → release recipe → apply → upstream |
+| M9 | Real client smoke + beta docs |
 
 下一步是给 Sonnet Phase 2 M1 开工 prompt。M1 只做 config/schema/model
 skeleton，不允许直接做 hold-and-release、UI 拖拽或 payload rewrite。

@@ -58,11 +58,10 @@ Phase 3+ 的 RFC（`0004` 等）先不读；它们是 outline，等用户启动�
 
 1. **客户端零代码改动**——只改 `ANTHROPIC_BASE_URL` / `OPENAI_BASE_URL`
    环境变量。任何要求用户改 SDK / 插件 / 适配器的方案都是错的。
-2. **默认完全透明**——压缩 / 修改是 opt-in 的；Phase 1.5 完全不改
-   payload，连一个字节都不改。
+2. **默认完全透明**——压缩 / 修改是 opt-in 的；Phase 2 也必须保证默认
+   transparent 路径不改 payload，连一个字节都不改。
 3. **核心 Python 代码 < 5K 行**——超过则触发硬刹车（你需要砍东西，不是
-   加东西）。Phase 1 已用 ~2.8K，Phase 1.5 应净增 ~600 LOC（建 web/，
-   减 tui/）。前端 TS 不计入。
+   加东西）。前端 TS 不计入。
 4. **不引入重依赖**——torch / sentence-transformers / PostgreSQL 永久
    禁用。**任何新增依赖**（包括 `aiosqlite`、`sqlmodel` 之类）都要
    先升级给用户决定，不要自作主张 `pip install` 然后写进 pyproject.toml。
@@ -70,13 +69,20 @@ Phase 3+ 的 RFC（`0004` 等）先不读；它们是 outline，等用户启动�
 6. **可恢复**——压缩 / stub / 摘要后，原始内容必须能从 SQLite Layer 0
    恢复（Phase 1.5 就是要把这条地基铺好）。
 
-### Phase 1.5 特有的硬约束
+### Phase 2 当前硬约束
 
-- **不能引入 LLM 调用**——Phase 1.5 不调任何外部 LLM API；
-- **不能修改返回客户端的字节**——proxy 路径在 Phase 1.5 仍是 byte-identical 透传；
+- **M1 不改 proxy hot path**——只做 config / schema / model skeleton；
+- **默认 transparent 必须 byte-identical**——任何 auto / HITL / rewrite 都是 opt-in；
+- **rewrite 模式必须要求 SQLite persistence**——缺 `observe.persist.enabled=true`
+  时启动报错，不做 warn 后降级；
+- **Phase 2 不引入 LLM 调用**——L2 摘要与 LLM segments 留给 Phase 3；
+- **M6 第一版 hold-next 是 global one-shot，但不要写死**——保留 `HoldTarget`
+  抽象以便后续 conversation-scoped；
+- **M7 先用 level toggles 跑通 HITL 闭环，但保持拖拽可演进**——Atom /
+  CompactGroup 必须有稳定 id 与清晰操作接口；
 - **不能要求用户安装 Node**——前端预构建静态文件随 wheel 发布
   （详见 RFC 0002 § 4.4.5）；
-- **不能破坏 Phase 1 已有测试**——`pytest` 必须全绿。
+- **不能破坏已有测试**——`pytest` 必须全绿。
 
 ---
 
@@ -84,12 +90,12 @@ Phase 3+ 的 RFC（`0004` 等）先不读；它们是 outline，等用户启动�
 
 ### 3.1 开始 Milestone 之前
 
-1. 在 `docs/rfc/0002-phase1.5-web-ui-transition.md` § 6 找到该 milestone 的
+1. 在 `docs/rfc/0003-phase2-context-recipe-foundation.md` § 8 找到该 milestone 的
    "完成定义"——这是你的验收标准；
 2. 如果该 milestone 的 RFC 描述有歧义 / 缺失关键决策，**升级给用户**
    （见 § 4），不要自己拍；
-3. 切 feature 分支：`git checkout -b feat/m{N}-{short-slug}`
-   - 例：`feat/m1-sqlite-store`、`feat/m2-web-ui-backend`。
+3. 切 feature 分支：`git checkout -b feat/p2-m{N}-{short-slug}`
+   - 例：`feat/p2-m1-config-schema`、`feat/p2-m2-atomization`。
 
 ### 3.2 实施过程
 
@@ -139,9 +145,9 @@ docs: description
 ```markdown
 ## What
 
-This PR implements Phase 1.5 milestone M{N}: {title}.
+This PR implements Phase 2 milestone M{N}: {title}.
 
-Refs: docs/rfc/0002-phase1.5-web-ui-transition.md § 6 / M{N}
+Refs: docs/rfc/0003-phase2-context-recipe-foundation.md § 8 / M{N}
 
 ## Acceptance against RFC
 
@@ -156,7 +162,7 @@ Refs: docs/rfc/0002-phase1.5-web-ui-transition.md § 6 / M{N}
 ## Tests
 
 - {新增的测试文件 + 覆盖范围}
-- Phase 1 regression tests still green: {列出 pytest 命令的 summary}
+- Regression tests still green: {列出 pytest / frontend 命令的 summary}
 
 ## Open questions for review
 
@@ -201,8 +207,7 @@ Refs: docs/rfc/0002-phase1.5-web-ui-transition.md § 6 / M{N}
   `class XBase / class XImpl` 强。Phase 2/3 要扩展时再重构，不是现在。
 - ❌ **把 RFC 的内容"改进"**：除非有 RFC 没考虑到的硬约束。RFC 的判断
   是经过深思的，看似不优雅的选择往往有原因。如有疑问，升级。
-- ❌ **自动添加 README / 文档**：除非用户或本文档明确要求。Phase 1.5
-  的文档变更只在 M8（最后一步）发生。
+- ❌ **自动添加 README / 文档**：除非用户、RFC 或本文档明确要求。
 - ❌ **顺手重构 Phase 1 的代码**：与本 milestone 无关的改动**单独提
   PR**，不要混合。
 - ❌ **跳过测试**：Phase 1 已建立测试文化（看 `tests/` 目录的覆盖度），
@@ -211,9 +216,9 @@ Refs: docs/rfc/0002-phase1.5-web-ui-transition.md § 6 / M{N}
   在 PR 描述里明示这是已知未做。
 - ❌ **写多段 docstring / 详细的 inline 注释解释"是什么"**：Phase 1
   代码风格倾向 zero-comment 加好命名。注释只用于非显然的"why"。
-- ❌ **把 Phase 2/3/4 的内容偷偷做进 Phase 1.5**：哪怕你觉得"顺便就做了"
+- ❌ **把 Phase 3/4 的内容偷偷做进 Phase 2**：哪怕你觉得"顺便就做了"
   ——分阶段是有原因的。
-- ❌ **修改 `ctxpress.yaml.example` 加新的配置项但 Phase 1.5 不用它**：
+- ❌ **修改 `ctxpress.yaml.example` 加新的配置项但代码不用它**：
   配置项只有在被代码读取时才写进 example。
 
 ---
@@ -254,31 +259,22 @@ Refs: docs/rfc/0002-phase1.5-web-ui-transition.md § 6 / M{N}
 
 ---
 
-## 7. Definition of Done · Phase 1.5
+## 7. Current Definition of Done · Phase 2 M1
 
-整个 Phase 1.5 完成（M1–M14 全部 merge 后），整个项目必须达到：
+Phase 2 M1 是地基 PR，不是功能 PR。完成后必须达到：
 
-- ✅ `pip install dist/ctxpress-0.1.5-*.whl` 在干净环境跑通；
-- ✅ `ctxpress` 启动后 < 1s 自动打开浏览器到 Web UI；
-- ✅ Web UI 实时显示 turn / session / composition / cache 信息；
-- ✅ 进程 kill -9 后重启，历史会话和 turn 完整恢复；
-- ✅ `ctxpress/tui/` 目录完全删除，`textual` 不在依赖中；
-- ✅ Phase 1 全部测试绿（`pytest` 不引入新 fail）；
-- ✅ Python 总 LOC < 3.5K（Phase 1 ~2.8K + 净增 ~600）；
-- ✅ wheel 体积 < 5MB；
-- ✅ README 反映 v0.1.5 体验；
-- ✅ 用户能在 60s 内从 0 上手；
-- ✅ 真实 OpenCode/DeepSeek main + title/meta auxiliary sessions 被归为同一
-  conversation；
-- ✅ 真实 OpenCode/DeepSeek `task` / subagent child sessions 被归入 parent
-  conversation；
-- ✅ 用户可以删除 ctxpress 本地 conversation 观测记录，且不影响上游数据或
-  用户项目文件。
+- `mode.default`、`auto.enabled`、`hitl.enabled` 等配置模型落地；
+- rewrite 配置缺 `observe.persist.enabled=true` 时启动时报错；
+- SQLite schema v2 / migration skeleton 落地，且不破坏现有 v0.1.5 数据读取；
+- `ctxpress/recipe/model.py` 与 `ctxpress/blocks/model.py` 提供 dataclass / enum
+  骨架；
+- 默认 transparent 行为不变，不改 proxy hot path，不做 payload rewrite；
+- Python tests 全绿；如涉及前端类型，同步跑 frontend typecheck/build。
 
-完成后，**把球踢回给用户和 Opus**：
+完成 M1 后，**把球踢回 reviewer**：
 1. PR 描述里列每个完成标准的状态；
-2. 列出 Phase 2 之前需要回头解决的债务（如有）；
-3. **不要自动开始 Phase 2 / RFC 0003**——等用户和 Opus 先 retro。
+2. 明示没有实现 hold、HITL editor、drag/drop 或 payload rewrite；
+3. 等 reviewer 给 M2 prompt，不要自动进入下一 milestone。
 
 ---
 
@@ -286,7 +282,7 @@ Refs: docs/rfc/0002-phase1.5-web-ui-transition.md § 6 / M{N}
 
 **当你迷茫时**：
 1. 先翻 `docs/00-vision.md` 的铁律 + 不变量；
-2. 再翻 `docs/rfc/0002-phase1.5-web-ui-transition.md` 找具体描述；
+2. 再翻 `docs/rfc/0003-phase2-context-recipe-foundation.md` 找具体描述；
 3. 还不清楚 → **升级给用户**。
 
 **绝不**用"我训练里学到的最佳实践"覆盖 RFC 的明确决策——
