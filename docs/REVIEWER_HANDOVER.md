@@ -163,24 +163,22 @@ class Recipe:
 
 ### 3.3 下一步
 
-**Release verification + Phase 1.5 closeout**（下一步）。
+**Phase 2 M1 开工准备**（下一步）。
 
-M14 已实现 conversation lineage 与 delete conversation。下一步不要直接进入
-Phase 2，而是做 release-grade verification：
+Phase 1.5 release verification 已完成。RFC 0003 已重新细化为 Phase 1.5 RC
+后的 refined draft。Phase 2 的三个关键产品/工程选择已由用户锁定：
 
-- 跑全量 Python / frontend / build 验证；
-- 构建 wheel 并在干净 venv 安装；
-- 验证 packaged `/_ui/`、`/_ui/assets/*`、`/_api/health`；
-- 用真实 OpenCode/DeepSeek smoke 验证 main / title-meta / subagent
-  conversation grouping、Inspector full context 与 delete conversation；
-- 只修 P1/P2 bug，不再扩功能。
+- rewrite 模式缺 SQLite persistence 时启动时报错，不做 warn 后降级 transparent；
+- Phase 2 第一版 hold-next 接受 global one-shot，但实现必须保留后续
+  conversation-scoped 的抽象；
+- HITL beta 先用 level toggles / segmented controls 跑通闭环，但数据模型与
+  组件边界必须支持后续拖拽式“搭积木”交互。
 
 当前状态已写入：
 
-- `docs/phase1.5-polish-plan.md` § M14
-- `docs/rfc/0002-phase1.5-web-ui-transition.md` § M14
+- `docs/rfc/0003-phase2-context-recipe-foundation.md`
 - `docs/roadmap.md` § Phase 1.5
-- `docs/phase1.5-retro-release-checklist.md` § 公开发布前剩余事项
+- `docs/phase1.5-retro-release-checklist.md` § Phase 2 开工条件
 
 ### 3.4 后续 milestone 顺序
 
@@ -192,8 +190,8 @@ M9 accuracy/full Inspector → M10 UI foundation → M11 session collision fix
 M12 UI polish/latest-turn sync → M13 conversation grouping → M14 lineage + delete
 ```
 
-Release verification 完成并由用户签收后，才决定是否启动 Phase 2——不要让
-Sonnet 自动跨阶段。
+下一步是给 Sonnet Phase 2 M1 开工 prompt。M1 只做 config/schema/model
+skeleton，不允许直接做 hold-and-release、UI 拖拽或 payload rewrite。
 
 ### 3.5 工作树状态（一定要注意）
 
@@ -369,19 +367,21 @@ shape-only 的**——返回正确的 JSON 结构但内部没真正实现。revi
 | 前端栈 React+TS+Vite+Tailwind+dnd-kit+Zustand | 2026-05-04 | RFC 0002 § 4.4.1 |
 | HITL hold 默认 180s 超时回退 auto | 2026-05-04 | RFC 0003 § 4.1 |
 | HITL 通知双轨（浏览器 Notif + SSE 文本插入）| 2026-05-04 | RFC 0003 § 4.4 |
+| Rewrite 模式缺 SQLite persistence 时启动时报错 | 2026-05-07 | RFC 0003 § 2.2 |
+| M6 第一版 hold-next 使用 global one-shot，但保留 HoldTarget 抽象 | 2026-05-07 | RFC 0003 § 4.1 |
+| M7 HITL beta 先 level toggles 跑通闭环，但保持拖拽式搭积木可演进 | 2026-05-07 | RFC 0003 § 8 |
 
 ---
 
 ## 7. 仍然 open 的问题（你需要在合适时机推进）
 
-### 7.1 Phase 2 启动前必须解决
+### 7.1 Phase 2 启动前仍需关注
 
-- **M14 conversation lineage + delete conversation**：真实 OpenCode/DeepSeek
-  subagent 会通过 `task` tool call 派生 child session。必须先在 conversation
-  层完成 lineage union，并提供删除本地 conversation 观测记录的能力。
+以下三项已经拍板，不要再当作开放问题：persistence gate 启动时报错、M6
+global one-shot hold-next、M7 level toggles 先跑通但保持拖拽可演进。
 
 - **OpenCode 的 keepalive 机制实测**：RFC 0003 假设 `: keepalive\n\n` 注释
-  能保活 OpenAI Chat 客户端连接，但**没实测过**。Phase 2 启动前用
+  能保活 OpenAI Chat 客户端连接，但**没实测过**。建议在 M6 前用
   OpenCode 跑一次实测。
 
 - **Anthropic SSE ping event 的具体格式**：CC SDK 真的能识别 + 忽略 ping
@@ -463,26 +463,22 @@ memory 文件位置：
 2. `git log` 看 main 上最近 5 个 commit，理解流程
 3. 跑一次当前项目约定的验证（至少 Python tests + frontend typecheck/build）
 
-### Day 2 — 接手 Release Verification
-1. 先确认 `docs/phase1.5-retro-release-checklist.md` 的 release-grade verification
-   清单与当前代码状态一致
-2. 跑完整验证：Python tests、frontend typecheck/build、wheel build、干净 venv
-   安装、packaged UI asset loading
-3. 用真实 OpenCode/DeepSeek smoke 复测 main / title-meta / subagent conversation
-   grouping、Inspector full context 与 delete conversation
-4. 只修 P1/P2 bug；不要借 verification 增加新功能
+### Day 2 — Phase 2 M1 Prompt
+1. 读 `docs/rfc/0003-phase2-context-recipe-foundation.md` 的 refined draft
+2. 基于已锁定决策给 Sonnet Phase 2 M1 prompt；M1 只做 config/schema/model skeleton
+3. 不要让 Sonnet 直接做 UI 拖拽、hold-and-release 或 payload rewrite
+4. 在 M1 prompt 中明确：缺 persistence 的 rewrite 配置要启动时报错，默认
+   transparent 行为必须不变
 
 ### Day 3+ — 持续
-- 根据 verification 结果更新 release checklist / docs status
-- 如发现 P1/P2，给 Sonnet 窄范围 bugfix prompt 并按 § 4.3 流程 review
-- 再决定是否进入 Phase 2
+- 按 RFC 0003 修订后的 M1-M9 顺序推进
+- 每个 milestone 仍要求先提案、后施工、再 review
+- 任何 payload rewrite 相关变更都必须证明 transparent 默认行为不变
 
-### Phase 1.5 整体完成（release verification 后）
-1. **不要立刻开 Phase 2**——等用户主动说
-2. 更新 Phase 1.5 retro / release checklist：记录 M9-M14 的真实验收结果
-3. 用真实 OpenCode/DeepSeek smoke 再确认 conversation rail、Inspector 与删除
-   conversation 体验
-4. retro 后才动 RFC 0003 的细化
+### Phase 2 M1 开始前
+1. 明确 `mode.default` / `auto.enabled` / `hitl.enabled` 的配置行为
+2. 明确 SQLite schema v2 migration 范围
+3. 明确 M1 不改 proxy hot path
 
 ---
 

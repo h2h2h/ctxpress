@@ -2,14 +2,16 @@
 
 | 字段 | 值 |
 |---|---|
-| 状态 | Draft（outline） |
+| 状态 | Refined Draft（Phase 1.5 RC 后修订） |
 | 作者 | ctxpress contributors |
 | 创建日期 | 2026-05-04 |
 | 目标里程碑 | v0.2.0 |
 | 关联文档 | [00-vision](../00-vision.md), [01-architecture](../01-architecture.md), [roadmap](../roadmap.md), [RFC 0002](0002-phase1.5-web-ui-transition.md) |
 
-> 本 RFC 是 outline，关键设计点已锁定，实施细节会在 Phase 1.5 落地后基于
-> 真实 Web UI 体验进一步细化。
+> 本 RFC 已在 Phase 1.5 M14 / release verification 后重新审视。核心方向仍然
+> 成立，但 Phase 2 必须基于当前的 conversation-first Web UI、完整 Inspector、
+> SQLite Layer 0 与 conversation lineage，而不是早期 RFC 中的裸 session/TUI
+> 假设。
 
 ---
 
@@ -25,6 +27,8 @@ Phase 3。
 - ✅ Web UI 上能看到当前轮的语义块分组（基于规则）；
 - ✅ 触发 HITL 时（阈值 ≥70% 或 Web UI "hold next" 按钮），proxy 暂停
   请求、Web UI 弹出编辑器、用户拖动块后点"放行"，请求继续完成；
+- ✅ HITL / auto rewrite 仅在 SQLite persistence 启用时允许；否则保持
+  transparent/read-only observe；
 - ✅ HITL 超时（默认 180s）时回退到 auto 模式提议自动放行；
 - ✅ 提供 L0 / L1 / L4 三级（暂不含 LLM 摘要 L2）；
 - ✅ 关键不变量保留：transparency 模式默认；recipe apply 失败时回退
@@ -36,6 +40,23 @@ Phase 3。
 - ❌ Cache breakpoint 可视化；
 - ❌ HITL 编辑器的 undo/redo / 草稿保存；
 - ❌ recipe 模板库 / 命名保存。
+
+### Phase 1.5 后的关键修订
+
+1. **作用域从 session-first 调整为 conversation-first。** 左侧 UI 与用户心智
+   已经是 conversation；底层 `session_id` 仍是请求流 ID。Phase 2 的工作区、
+   hold-next 与 pending 列表应以 `conversation_id` 展示，但 recipe apply 的
+   目标仍是一条 pending request 的 payload。
+2. **Rewrite 模式要求 persistence。** Phase 1.5 的 SQLite 是 opt-in；Phase 2
+   的 HITL / auto 会修改 payload，必须保证原始 Layer 0 可恢复。因此 rewrite
+   模式应在配置校验阶段要求 `observe.persist.enabled = true`。
+3. **第一批 milestone 先做 read-only block/recipe foundation。** 不要一上来
+   做拖拽和 hold。先把 atomization、compact view、proposal 与 dry-run apply
+   做成可观察、可测试的只读能力，再接入 proxy hold。
+4. **cache 口径修正。** Phase 2 只能做到 cache-friendly：保护 system/tools
+   这一大段稳定前缀，不 reorder，不修改当前 user。对历史 message/tool result
+   的 stub 仍可能让该位置之后的 provider cache miss；不要再声称“cache 命中
+   保持完美”。
 
 ---
 
@@ -62,8 +83,11 @@ class Level(IntEnum):
 
 @dataclass(frozen=True)
 class Recipe:
-    session_id: str
-    base_turn_index: int                    # 这个 recipe 是基于哪一轮快照算的
+    recipe_id: str
+    request_id: str                         # 本次 recipe 应用到哪条 pending/completed request
+    conversation_id: str | None             # UI 工作区归属；缺失时可回退 session 视图
+    session_id: str                         # 底层请求流 ID
+    base_request_id: str                    # 这个 recipe 基于哪份 raw payload 快照
     block_levels: dict[AtomId, Level]       # ← key 永远是 atom_id
     pinned_atoms: set[AtomId]               # 用户显式 pin 的 atom（永不降级）
     operations: list[RecipeOp]              # 显式操作（Phase 2 仅 SET_LEVEL）
@@ -71,14 +95,49 @@ class Recipe:
 
 @dataclass(frozen=True)
 class RecipeMetadata:
-    source: Literal["transparent", "auto", "hitl_user", "hitl_fallback"]
+    source: Literal["transparent", "auto", "hitl_user", "hitl_fallback", "dry_run"]
     proposed_at: float
-    finalized_at: float
+    finalized_at: float | None
     estimated_tokens_in: int                # 应用 recipe 后的预估 input tokens
     estimated_tokens_saved: int             # 相对原 payload 省了多少
+    apply_status: Literal["not_applied", "applied", "fallback_transparent"]
 ```
 
-### 2.2 Apply 函数
+说明：
+
+- `request_id` / `base_request_id` 比 `base_turn_index` 更适合 Phase 2。HITL
+  发生在 upstream forward 之前，此时 turn 还没有完成，但 RequestStart 已经有
+  request_id 与 raw payload。
+- `conversation_id` 是 UI / 产品层归属；`session_id` 仍是底层请求流 ID。M13/M14
+  已证明一个 conversation 可能包含 main、title/meta 与 subagent child sessions。
+- Phase 2 不做命名 recipe 模板库；`recipe_id` 只用于记录本次 request 的
+  proposal / applied result 与调试回放。
+
+### 2.2 Persistence Gate
+
+Phase 2 是第一次允许 ctxpress 修改 payload。为了满足“可恢复”不变量：
+
+| 模式 | 是否要求 SQLite persistence | 行为 |
+|---|---|---|
+| `transparent` | 否 | 与 Phase 1.5 一样，只观察、透传 |
+| read-only atoms / compact view | 否 | 当前进程可看，重启后不保证 |
+| `auto` rewrite | 是 | 配置校验不通过则拒绝启动 |
+| `hitl` rewrite | 是 | 配置校验不通过则拒绝启动 |
+
+推荐实现：如果 `mode.default in {"auto", "hitl"}`、`auto.enabled=true` 或
+`hitl.enabled=true`，但 `observe.persist.enabled=false`，CLI 启动时给出明确
+错误：
+
+```text
+ctxpress: auto/hitl requires observe.persist.enabled=true so original Layer 0
+payloads remain recoverable. Set observe.persist.enabled=true or use transparent mode.
+```
+
+已锁定决策（2026-05-07）：rewrite 模式缺 SQLite persistence 时必须作为配置
+错误拒绝启动，不做 warn 后自动降级 transparent。理由是 rewrite 是高风险能力，
+静默降级会让用户误以为 HITL 已经生效。
+
+### 2.3 Apply 函数
 
 ```python
 # ctxpress/recipe/apply.py
@@ -88,13 +147,32 @@ def apply(payload: dict, fmt: PayloadFormat, recipe: Recipe,
     """把 recipe 应用到原始 payload 上，返回新的 payload dict。
 
     不变量：
-    - 只重写 messages 字段，system / tools / 当前 user message 永不修改；
+    - 只重写 historical messages / tool results；system / tools / 当前 user
+      message 永不修改；
     - 异常时上层应捕获并回退到 transparent 模式（不抛给客户端）；
     - 输入 payload 不被原地修改（深拷贝）。
     """
 ```
 
-### 2.3 Propose 函数（auto 提议）
+#### Apply Rewrite Contract（Phase 2 最小版）
+
+Phase 2 只允许安全、可回退、可测试的降级，不做 reorder / drop：
+
+- `SYSTEM_PROMPT`、`TOOLS_DEF`、当前 user message 永远保持 L3 full；
+- old text message 降级为 L4 时，保留 role，content 替换为
+  `[ctxpress stub: atom=<id>, tokens=<n>, hash=<content_hash>]`；
+- OpenAI `tool` message 降级时，保留 `tool_call_id` 与 role，只替换 content；
+- Anthropic `tool_result` block 降级时，保留 `tool_use_id`，content 替换为
+  text stub；
+- assistant `tool_use` block 降级时，至少保留 id/name/type，并把大参数替换为
+  metadata stub；必须保证 provider schema 仍合法；
+- 任意格式校验失败、token 估算失败或 provider schema 不确定时，整条 request
+  fallback transparent。
+
+这个 contract 需要在 M4 用 OpenAI / Anthropic synthetic fixtures 覆盖，不要
+等 HITL 端到端才发现 schema 破坏。
+
+### 2.4 Propose 函数（auto 提议）
 
 ```python
 # ctxpress/recipe/propose.py
@@ -104,7 +182,7 @@ def propose_recipe(blocks: list[Block], analysis: PayloadAnalysis,
     """生成一个 auto 模式的 recipe 提议。
 
     Phase 2 实现（minimal）：
-    - 仅采用前缀保留型操作（不破坏 cache）；
+    - 仅采用 cache-friendly 操作：保护 system/tools 前缀，不 reorder；
     - 超过 hard 阈值时把最旧的 N 个块降级为 L4 stub；
     - 不调 LLM；
     - 受保护窗口（最近 6 块）永不降级。
@@ -122,17 +200,32 @@ def propose_recipe(blocks: list[Block], analysis: PayloadAnalysis,
 
 @dataclass(frozen=True)
 class Atom:
-    atom_id: AtomId            # 稳定 ID（基于内容 + position 的 hash）
+    atom_id: AtomId            # request-local 稳定 ID（基于 request + json path + content）
+    content_hash: str          # 跨 request 可比的内容 hash
+    request_id: str
+    conversation_id: str | None
     session_id: str
-    turn_indices: list[int]    # 该 atom 覆盖哪些 turn
+    position: int              # payload 内稳定顺序，用于 UI 和 oldest-first proposal
+    json_paths: list[str]      # 指向 raw payload 中的 JSON pointer/path
     kind: AtomKind             # SYSTEM_PROMPT | TOOLS_DEF | USER_MSG |
                                # ASSISTANT_MSG | TOOL_USE_CLUSTER |
                                # FILE_READ_CLUSTER | GREP_CLUSTER | OTHER
     tokens: int
     available_levels: set[Level]   # Phase 2: {L0, L1, L3, L4}（无 L2）
     summary_l1: str            # 短预览（永远即时可用，规则截断生成）
-    raw_ref: TurnRangeRef      # 指向 SQLite Layer 0 的引用
+    raw_ref: RawRequestRef     # 指向 SQLite Layer 0 的 request_id + json_paths
+    protected: bool            # system/tools/current user/recent protected atoms
 ```
+
+说明：
+
+- `atom_id` 不再只靠 `turn_indices`。HITL 发生在 RequestStart 后、RequestEnd
+  前，pending request 尚无稳定 turn index；因此以 `request_id + json_paths +
+  kind + content_hash` 生成更贴合实际。
+- `content_hash` 单独保留，供未来 Phase 4 跨会话检索/模板复用使用；recipe
+  仍引用 `atom_id`。
+- `protected=true` 的 atoms 在 Phase 2 不允许降级：system prompt、tools
+  definition、当前 user message、最近保护窗口。
 
 ### 3.2 分组规则（rule-based）
 
@@ -208,9 +301,11 @@ def _can_merge(a: AtomKind, b: AtomKind) -> bool:
 
 ### 3.4 Atom ID 稳定性
 
-`atom_id = sha256(kind + sorted(turn_indices) + content_fingerprint)[:16]`。
-内容指纹是 atom 内 tool name + 参数前 64 字符的 hash，让同一组操作在
-不同 session 下也有可比的 ID（Phase 4 跨会话检索用）。
+`atom_id = "atom:" + sha256(request_id + kind + json_paths + content_hash)[:16]`。
+
+`content_hash = sha256(kind + normalized_content)[:24]`，用于跨 request 比较；
+`atom_id` 用于 recipe 引用，必须在一条 request 内唯一且稳定。这样既避免同一
+request 内重复内容碰撞，也为 Phase 4 的跨会话检索留下内容指纹。
 
 ---
 
@@ -245,6 +340,17 @@ async def should_hold(payload, analysis, web_state) -> bool:
 
 **关键**：`hold_next_armed` 是 Web UI 上一个按钮 → POST 后端的 latch
 状态。one-shot 设计避免用户忘记关闭。
+
+**Phase 1.5 后的推荐范围**：
+
+- M5/M6 第一版已锁定为 **global one-shot hold next**，因为它最容易端到端验证，
+  也不会受“新 subagent session 尚未归入 conversation”的时序影响。
+- UI 文案必须明确：下一条经过 ctxpress 的 LLM request 会被 hold。
+- 施工时必须保留 `HoldTarget` / pending registry 抽象，避免把 global 行为写死。
+  conversation-scoped hold next 可作为 Phase 2 后续增强：当 request 已能在
+  RequestStart 阶段稳定派生 conversation 时，再把 latch 限定到指定
+  conversation/session_ids。
+- 阈值触发只在 `hitl.enabled=true` 且 persistence gate 通过时生效。
 
 ### 4.2 Hold-and-Release 流程
 
@@ -403,7 +509,7 @@ Content-Type: application/json
 
 ## 6. Auto 模式（最小版）
 
-Phase 2 的 auto 模式仅做"前缀保留型"重写：
+Phase 2 的 auto 模式仅做 cache-friendly 重写：
 
 ```python
 def propose_minimal_auto(atoms, threshold_hard=0.85):
@@ -415,7 +521,7 @@ def propose_minimal_auto(atoms, threshold_hard=0.85):
     # 受保护：system / tools / 当前 user msg / 最近 6 个 atoms
     protected = identify_protected(atoms)
     candidates = [a for a in atoms if a not in protected]
-    candidates.sort(key=lambda a: a.turn_indices[-1])  # 最旧优先
+    candidates.sort(key=lambda a: a.position)  # 最旧优先
 
     levels = {a.atom_id: Level.L3_FULL for a in atoms}
     target = limit * 0.70  # 压到 70%
@@ -428,7 +534,9 @@ def propose_minimal_auto(atoms, threshold_hard=0.85):
 ```
 
 **关键性质**：
-- 只降级旧 atoms，不 reorder——cache 命中保持完美；
+- 只降级旧 atoms，不 reorder；system/tools 大前缀保持不变，因此 cache-friendly；
+- 但一旦降级历史 message/tool result，被修改位置之后的 provider cache 仍可能
+  miss。Phase 2 不展示 cache bust 经济学，只保证不破坏 system/tools 前缀；
 - 不调 LLM——0 用户成本；
 - 用户体感是"老的工具调用变成 stub，新的对话不动"。
 
@@ -472,32 +580,51 @@ Phase 1.5 的 `scrub_secrets` 必须在 Phase 2 强化为：
 
 ---
 
-## 8. 实施计划（高层）
+## 8. 实施计划（Phase 1.5 RC 后修订）
 
 | Milestone | 内容 |
 |---|---|
-| M1 | `recipe/` 模块骨架：Level / Recipe / RecipeOp / 类型 |
-| M2 | `blocks/model.py` + `grouper.py`：Atom 模型 + 规则分组 + 单测 |
-| M3 | `blocks/compact.py`：CompactGroup 折叠算法 + 单测 |
-| M4 | `recipe/apply.py`：纯函数实现 + 双格式 payload 重写 + 单测 |
-| M5 | `recipe/propose.py`：auto-minimal 提议算法 |
-| M6 | `proxy/hold.py`：HoldCoordinator + 心跳协程 |
-| M7 | Web UI：hold-next 按钮、pending 视图、拖拽编辑器（dnd-kit 接入），按 CompactGroup 折叠展示 |
-| M8 | 端到端：真实 CC 触发 HITL → 编辑 → 放行 |
-| M9 | 文档 + beta release notes（强调"不要在大上下文用，等 v0.3"）|
+| M1 | Config + SQLite schema v2 + model skeleton：`mode/auto/hitl` 配置、persistence gate、`recipe/` 与 `blocks/` dataclass/enum；无行为变化 |
+| M2 | Read-only atomization：`blocks/grouper.py` 支持 OpenAI/Anthropic raw payload → atoms；新增 `GET /_api/turns/{turn_id}/atoms`；前端只读展示 atoms |
+| M3 | Compact view + conversation workspace：`blocks/compact.py`，`GET /_api/conversations/{id}/workspace` 返回 latest selected session 的 atoms/compact groups；UI 用 M10/M12 视觉系统展示，不可编辑 |
+| M4 | Recipe dry-run + apply pure function：`recipe/apply.py`、`POST /_api/recipes/preview`，返回 rewritten token estimate / diff summary；不接 proxy rewrite |
+| M5 | Auto proposal read-only：`recipe/propose.py`，latest turn / pending request 可看到 auto proposal；UI 可切 level 预览，但不会放行请求 |
+| M6 | Hold backend：`proxy/hold.py`、pending registry、global one-shot hold-next、SSE keepalive synthetic tests；保留 `HoldTarget` 抽象以便后续 conversation-scoped；仍可用 test client，不先做拖拽 |
+| M7 | HITL editor beta：pending drawer/page、CompactGroup 展开、level toggles、release/use-auto 按钮；先用 click/segmented controls 跑通闭环，但 Atom/CompactGroup 组件必须暴露稳定 id 与操作接口，保证后续可改为 dnd-kit 拖拽式“搭积木”交互 |
+| M8 | Proxy rewrite E2E：manual hold → release recipe → apply → upstream；OpenAI/Anthropic synthetic streaming + timeout fallback + apply failure fallback |
+| M9 | Real client smoke + docs：OpenCode/DeepSeek、Claude Code（如可用）验证；beta release notes 强调 persistence、opt-in rewrite、小上下文限制 |
+
+### Phase 2 第一个 PR 的边界
+
+M1 不应写任何 payload rewrite，也不应改 proxy hot path。它只做：
+
+- 配置模型与校验；
+- SQLite schema version bump / migration skeleton；
+- `ctxpress/recipe/model.py`、`ctxpress/blocks/model.py`；
+- Python tests 证明默认 transparent 行为不变。
+
+这能把最大不确定性（persistence gate + 数据模型）先锁住，避免前端/hold 施工时
+返工。
 
 ---
 
-## 9. 开放问题
+## 9. 已锁定决策与剩余开放问题
 
-1. **Atom ID 在 SET_LEVEL 之外的稳定性**：用户做 reorder（Phase 3+）
-   后 atom 还能稳定识别吗？倾向 reorder 不改 ID，只改顺序记录在 operations。
-2. **多个 HITL 同时进行**：用户开了多个 CC 实例同时撞阈值，Web UI
+### 9.1 已锁定决策（2026-05-07）
+
+1. **Persistence gate**：HITL / auto rewrite 缺 SQLite persistence 时启动时报错；
+   不做 warn 后降级 transparent。
+2. **Hold-next scope**：M6 第一版接受 global one-shot hold next；实现必须保留
+   `HoldTarget` 抽象，确保后续可升级为 conversation-scoped。
+3. **HITL beta 交互**：M7 先用 level toggles / segmented controls 跑通闭环；
+   但 Atom/CompactGroup 数据模型与组件边界必须按后续拖拽式“搭积木”编辑设计。
+
+### 9.2 剩余开放问题
+
+1. **多个 HITL 同时进行**：用户开了多个 CC 实例同时撞阈值，Web UI
    要排队还是并列？倾向并列，每个 pending 一个 URL。
-3. **"hold next" 按钮的范围**：全局 vs 单 session？倾向单 session，
-   按钮在 session 详情页里。
-4. **Estimated tokens 的计算**：apply 之前用估算 vs 真实跑一遍 apply
+2. **Estimated tokens 的计算**：apply 之前用估算 vs 真实跑一遍 apply
    后 count？倾向估算（~10ms） vs 真跑（~50ms），二者都能接受，但
    真跑更准。
-5. **OpenAI Chat 端的 keepalive 注释**：是否所有客户端都能正确忽略？
+3. **OpenAI Chat 端的 keepalive 注释**：是否所有客户端都能正确忽略？
    需要在 OpenCode 上实测。

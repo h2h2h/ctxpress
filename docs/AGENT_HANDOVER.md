@@ -20,9 +20,16 @@
 
 **当前状态**（请去 `git log` 和 `docs/roadmap.md` 验证）：
 - Phase 1 v0.1.0 ✅ 已交付（~2.8K LOC）
-- Phase 1.5 v0.1.5 ✅ M9-M14 已完成；当前处于最终验收 / release candidate
-- 后续 Phase 2 / 3 / 4 / 5 已有 RFC outline，但**等 Phase 1.5 完成 + 用户
-  retro 后再启动**——不要自己跨阶段。
+- Phase 1.5 v0.1.5 ✅ M9-M14 与 release verification 已完成
+- Phase 2 RFC 0003 已在 Phase 1.5 release verification 后细化，且关键前置
+  决策已锁定；**等用户明确启动 Phase 2 M1 后再施工**——不要自己跨阶段。
+
+Phase 2 关键前置决策（不要重新争论）：
+- HITL / auto rewrite 缺 SQLite persistence 时启动时报错；
+- M6 第一版 "hold next" 使用 global one-shot，但实现必须支持后续
+  conversation-scoped 演进；
+- M7 先用 level toggles / segmented controls 跑通 HITL 闭环，但数据模型与
+  组件边界必须支持后续拖拽式“搭积木”编辑。
 
 ---
 
@@ -34,14 +41,14 @@
 2. **`docs/00-vision.md` § 三、§ 六**—— **铁律 + 项目级不变量**（违反任意一条都是事故）
 3. **`docs/roadmap.md`** —— 当前阶段位置
 4. **`docs/01-architecture.md`** —— 全局架构、模块边界、`context recipe` 抽象
-5. **`docs/phase1.5-retro-release-checklist.md`** —— 当前 release candidate 验收清单
+5. **`docs/phase1.5-retro-release-checklist.md`** —— Phase 1.5 收官复盘与 release verification 记录
 6. **`docs/phase1.5-polish-plan.md`** —— M9-M14 收尾规格
 7. **`docs/rfc/0002-phase1.5-web-ui-transition.md`** —— Phase 1.5 RFC 与 M9-M14 完成定义
-8. **`docs/rfc/0001-phase1-proxy-monitor.md`** —— Phase 1 已交付参考（不用再实施）
-9. **`ctxpress/proxy/`、`ctxpress/observe/`、`ctxpress/store/memory.py`** —— Phase 1 已有代码风格
+8. **`docs/rfc/0003-phase2-context-recipe-foundation.md`** —— Phase 2 refined draft；用户启动 Phase 2 时必读
+9. **`docs/rfc/0001-phase1-proxy-monitor.md`** —— Phase 1 已交付参考（不用再实施）
+10. **`ctxpress/proxy/`、`ctxpress/observe/`、`ctxpress/store/memory.py`** —— Phase 1 已有代码风格
 
-后续阶段的 RFC（`0003`、`0004`）**先不读**——它们是 outline，等用户启动
-Phase 2 时再说。
+Phase 3+ 的 RFC（`0004` 等）先不读；它们是 outline，等用户启动对应阶段再说。
 
 ---
 

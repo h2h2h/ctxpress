@@ -9,8 +9,8 @@ Phase 1.5 的核心切换已经完成：项目已经从终端 TUI 监控切换�
 不修改 request / response payload。M9-M14 已完成 token 语义校准、完整
 Inspector API、UI 地基刷新、session collision 修复、Inspector / metrics
 polish、conversation grouping、subagent lineage 与 delete conversation。当前
-Phase 1.5 进入最终验收 / release candidate；进入 Phase 2 前只做验收、文档
-签收与必要 bugfix，不再扩功能。
+Phase 1.5 release verification 已完成；进入 Phase 2 前只做文档签收与必要
+bugfix，不再扩功能。
 
 ## 一句话结论
 
@@ -221,8 +221,12 @@ wheel 中包含：
 - 增加 CI：Python tests、frontend typecheck/build、`hatch build`。
 - 考虑补一条自动化 browser smoke test，专门验证 packaged `/_ui/` asset
   loading。
-- Phase 2 开工前决定：HITL 是否要求用户开启 persistence，或是否需要更强的
-  启动提示 / 配置向导。
+- Phase 2 M1 已锁定：HITL / auto rewrite 缺 SQLite persistence 时启动时报错，
+  不做 warn 后降级 transparent。
+- Phase 2 M6 已锁定：第一版 "hold next" 接受 global one-shot；实现必须保留
+  `HoldTarget` 抽象，后续可升级为 conversation-scoped。
+- Phase 2 M7 已锁定：HITL beta 先用 level toggles / segmented controls 跑通
+  闭环；Atom/CompactGroup 数据模型与组件边界必须支持后续拖拽式“搭积木”交互。
 - 在 canonical turn 存储增长到真实使用规模前，补一条数据清理策略。
 
 ## 2026-05-07 Release Verification 结果

@@ -162,8 +162,11 @@ LLM segmentation 的边界变化、segment 重算、甚至 LLM 完全不可用�
 @dataclass(frozen=True)
 class Recipe:
     """声明式的"这一轮请求该装什么"配方。"""
+    recipe_id: str
+    request_id: str
+    conversation_id: str | None
     session_id: str
-    base_turn_index: int                # 这个 recipe 是基于哪一轮快照算的
+    base_request_id: str                # HITL 基于 RequestStart raw payload，不等 turn 完成
     block_levels: dict[AtomId, Level]   # 每个 atom 用什么 level 渲染
     pinned_atoms: set[AtomId]           # 用户显式 pin（永不降级）
     operations: list[RecipeOp]          # 显式操作（Phase 2 仅 SET_LEVEL）
@@ -189,14 +192,19 @@ class RecipeOp:
 # Atom：规则确定性生成
 @dataclass(frozen=True)
 class Atom:
-    atom_id: AtomId                  # sha256(kind + turn_indices + content_fp)[:16]
+    atom_id: AtomId                  # sha256(request_id + json_paths + content_hash)[:16]
+    content_hash: str                # 跨 request 可比较；recipe 不引用它
+    request_id: str
+    conversation_id: str | None
     session_id: str
-    turn_indices: list[int]
+    position: int                    # payload 内稳定顺序
+    json_paths: list[str]
     kind: AtomKind                   # SYSTEM_PROMPT | TOOLS_DEF | USER_MSG | ...
     tokens: int
     available_levels: set[Level]
     summary_l1: str
-    raw_ref: TurnRangeRef            # → SQLite Layer 0
+    raw_ref: RawRequestRef           # → SQLite Layer 0
+    protected: bool                  # system/tools/current user/recent protected atoms
 
 
 # Segment：LLM 派生（Phase 3+），可重算
@@ -225,7 +233,7 @@ group_atoms(payload)              ← 规则原子分组（永远可用）
 maybe_resegment()                 ← Phase 3+：每 5 turn 或 HITL 触发时增量补齐
    │                                  失败/未配置 → 跳过，UI 退化为 compact view
    ▼
-propose_recipe(atoms)             ← auto 模式的提议算法（前缀保留型）
+propose_recipe(atoms)             ← auto 模式的提议算法（cache-friendly）
    │
    ▼
 mode == HITL?
@@ -291,7 +299,7 @@ sequenceDiagram
     Note over Px: 解析 · 分组 · 提议
     Px->>Px: detect_format / identify_session
     Px->>Px: group_blocks(payload) → blocks
-    Px->>Px: propose_recipe (仅前缀保留型操作)
+    Px->>Px: propose_recipe (cache-friendly：保护 system/tools 前缀，不 reorder)
     Px-->>Web: WS push: RequestStart + proposal
 
     alt 不命中 HITL（transparent / auto）
@@ -328,7 +336,7 @@ sequenceDiagram
 
 | 阶段 | 行为 | 不变量 |
 |---|---|---|
-| 提议（步骤 2–5）| 解析 + 分组 + 生成 proposal | proposal 仅采用前缀保留型操作，不破坏 cache |
+| 提议（步骤 2–5）| 解析 + 分组 + 生成 proposal | proposal 保护 system/tools 前缀，不 reorder；历史降级仍可能造成局部 cache miss |
 | HITL hold（步骤 6–14）| 暂停 proxy 协程等待 Web UI 提交 | hold 期间每 30s 发 SSE ping 保活客户端连接 |
 | 超时回退（步骤 14 else）| 180s 无响应自动放行 | recipe 元数据标记 `hitl_fallback`，metrics 可追踪 |
 | 重写（步骤 15–16）| `apply(payload, recipe)` 重写 messages | 异常时回退到 transparent，不阻塞用户请求 |
@@ -447,6 +455,12 @@ blocks:
     eager_threshold: 0.50    # window > 50% 时后台预生成
     cache_path: .ctxpress/summaries.db
 ```
+
+Phase 2 约束：`auto.enabled=true`、`hitl.enabled=true` 或
+`mode.default in {auto, hitl}` 时，必须要求 `observe.persist.enabled=true`。
+理由是 Phase 2 开始可能修改 payload，项目不变量要求原始 Layer 0 可从 SQLite
+恢复。已锁定决策（2026-05-07）：缺 persistence 时启动时报错，不做 warn 后
+降级 transparent。
 
 ---
 

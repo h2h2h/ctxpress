@@ -54,8 +54,8 @@
 
 **交付状态**：v0.1.5 M9-M14 已完成；观测准确性、UI 地基刷新、session
 collision 修复、Inspector polish、conversation grouping、subagent lineage 与
-delete conversation 已落地。当前进入最终验收 / release candidate，Phase 2
-开工前仍需完成 release-grade verification 与 checklist 签收。发布级收尾详见
+delete conversation 已落地；release-grade verification 已完成。Phase 2 开工前
+只保留文档签收与必要 bugfix。发布级收尾详见
 [`phase1.5-retro-release-checklist.md`](phase1.5-retro-release-checklist.md)。
 
 **进入 Phase 2 前已完成的收尾工作**：
@@ -102,7 +102,7 @@ release verification 与 checklist 签收前开工。
 - **`apply(payload, recipe) → rewritten_payload`** 函数：两模式共享的
   payload 重写引擎；
 - **Atom 规则分组**：基于 tool 名 / role / 内容指纹将连续 turns 归为
-  `atom`，每个 atom 有稳定 ID（内容哈希）；
+  `atom`，每个 atom 有 request-local 稳定 ID 与跨 request 可比的内容哈希；
 - **Compact view（伪 segments）**：规则版视觉折叠层，把连续同类型
   atoms 合并展示，0 LLM 成本——给 Phase 2 beta 用户从"30 个 atom 刷屏"
   降到"~10 个折叠组"。Phase 3 会用真 LLM segments 替换；
@@ -111,14 +111,30 @@ release verification 与 checklist 签收前开工。
   SSE `ping` 事件保活客户端连接；用户在 Web UI 拖拽编辑后放行；超时
   （默认 180s，可配置 `hitl.hold_timeout_seconds`）回退到 auto 模式
   自动放行；
+- **Persistence gate**：HITL / auto rewrite 必须要求 SQLite persistence 启用，
+  以满足原始 Layer 0 可恢复；transparent / read-only atoms 仍可在 memory-only
+  模式下运行；
 - **HITL 触发**：双轨——阈值（默认 ≥70% 窗口占用）+ Web UI 上"hold next"
   一键按钮；
 - **CC 端通知**：双轨——浏览器 Notification API（主）+ SSE 流头部插入
   一行文本（保底，仅 HITL 命中时）；
-- **Auto 模式（最小版）**：仅做"前缀保留型"重写——超过阈值时把最旧的
-  几个 atom 降级为 L4 stub，完全不调 LLM，0 用户成本。
+- **Auto 模式（最小版）**：仅做 cache-friendly 重写——保护 system/tools
+  稳定前缀，不 reorder，超过阈值时把较旧的历史 atom 降级为 L4 stub，完全
+  不调 LLM，0 用户成本。
 
 **详见** [`rfc/0003-phase2-context-recipe-foundation.md`](rfc/0003-phase2-context-recipe-foundation.md)。
+
+**施工顺序修订**：Phase 2 第一个 milestone 只做 config/schema/model skeleton
+与 persistence gate；随后先做 read-only atoms / compact view / recipe dry-run，
+再接 proxy hold 和 HITL editor。不要一上来做拖拽或 payload rewrite。
+
+**已锁定施工约束（2026-05-07）**：
+
+- HITL / auto rewrite 缺 SQLite persistence 时启动时报错；
+- M6 第一版 "hold next" 使用 global one-shot，但后端必须保留 `HoldTarget`
+  抽象，后续可升级为 conversation-scoped；
+- M7 先用 level toggles / segmented controls 跑通 HITL 闭环，但
+  Atom/CompactGroup 数据模型与组件边界必须支持后续拖拽式“搭积木”交互。
 
 **预计代码量**：净增 ~1.2K LOC Python + ~2K LOC TypeScript。
 
