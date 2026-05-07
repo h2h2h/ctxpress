@@ -172,3 +172,28 @@ export interface TurnMessagesResponse {
   current_message_index: number;
   raw_request: Record<string, unknown> | null;
 }
+
+export interface AtomEntry {
+  atom_id: string;
+  content_hash: string;
+  kind: string;
+  position: number;
+  json_paths: string[];
+  tokens: number;
+  available_levels: string[];
+  summary_l1: string;
+  protected: boolean;
+}
+
+export interface AtomsResponse {
+  turn_id: string;
+  request_id: string;
+  session_id: string;
+  format: string;
+  model: string;
+  atoms: AtomEntry[];
+  totals: {
+    atom_count: number;
+    total_tokens: number;
+  };
+}

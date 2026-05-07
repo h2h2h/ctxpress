@@ -6,6 +6,7 @@ import type {
   Turn,
   TurnDetail,
   TurnMessagesResponse,
+  AtomsResponse,
   HealthResponse,
 } from "../api/types";
 
@@ -21,6 +22,7 @@ interface SessionsState {
   inspectorTurnId: string | null;
   inspectorTurnDetail: TurnDetail | null;
   inspectorMessages: TurnMessagesResponse | null;
+  inspectorAtoms: AtomsResponse | null;
   inspectorLoading: boolean;
   inspectorError: string | null;
 
@@ -81,6 +83,18 @@ async function fetchTurnMessages(
   }
 }
 
+async function fetchTurnAtoms(
+  turnId: string,
+): Promise<AtomsResponse | null> {
+  try {
+    return await fetchJson<AtomsResponse>(
+      `/_api/turns/${encodeURIComponent(turnId)}/atoms`,
+    );
+  } catch {
+    return null;
+  }
+}
+
 async function fetchHealth(): Promise<HealthResponse | null> {
   try {
     return await fetchJson<HealthResponse>("/_api/health");
@@ -101,6 +115,7 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
   inspectorTurnId: null,
   inspectorTurnDetail: null,
   inspectorMessages: null,
+  inspectorAtoms: null,
   inspectorLoading: false,
   inspectorError: null,
 
@@ -249,6 +264,7 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
       inspectorTurnId: turnId,
       inspectorTurnDetail: null,
       inspectorMessages: null,
+      inspectorAtoms: null,
       inspectorLoading: true,
       inspectorError: null,
     });
@@ -264,6 +280,10 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
         set({ inspectorLoading: false, inspectorError: "Failed to load messages" });
       }
     });
+    fetchTurnAtoms(turnId).then((data) => {
+      if (seq !== _inspectorSeq) return;
+      if (data) set({ inspectorAtoms: data });
+    });
   },
 
   closeInspector: () => {
@@ -272,6 +292,7 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
       inspectorTurnId: null,
       inspectorTurnDetail: null,
       inspectorMessages: null,
+      inspectorAtoms: null,
       inspectorLoading: false,
       inspectorError: null,
     });

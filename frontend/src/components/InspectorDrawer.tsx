@@ -6,6 +6,7 @@ import type {
   InspectorContentBlock,
   InspectorSystemBlock,
   InspectorTool,
+  AtomEntry,
 } from "../api/types";
 
 const PREVIEW_LEN = 150;
@@ -246,6 +247,45 @@ function ToolRow({ tool }: { tool: InspectorTool }) {
   );
 }
 
+const KIND_LABELS: Record<string, string> = {
+  SYSTEM_PROMPT: "sys",
+  TOOLS_DEF: "tools",
+  USER_MSG: "user",
+  ASSISTANT_MSG: "asst",
+  TOOL_USE_CLUSTER: "tool",
+  FILE_READ_CLUSTER: "read",
+  GREP_CLUSTER: "grep",
+  OTHER: "other",
+};
+
+function AtomRow({ atom }: { atom: AtomEntry }) {
+  const label = KIND_LABELS[atom.kind] ?? atom.kind;
+  return (
+    <div className="flex items-baseline gap-1.5 border-b border-border py-0.5 text-xs">
+      <span className="w-5 shrink-0 font-mono-display text-[10px] tabular-nums text-text-quaternary">
+        {String(atom.position + 1).padStart(2, "0")}
+      </span>
+      <span className="w-10 shrink-0 font-mono-display text-[10px] uppercase text-text-tertiary">
+        {label}
+      </span>
+      <span className="min-w-0 flex-1 truncate text-text-secondary">
+        {atom.summary_l1 || "(empty)"}
+      </span>
+      <span className="flex shrink-0 items-center gap-1 text-[10px]">
+        {atom.protected && (
+          <span className="font-mono-display uppercase text-composition-current">prot</span>
+        )}
+        <span className="font-mono-display text-text-quaternary">
+          {atom.available_levels.map((l) => l.replace("_", "").slice(0, 2)).join(" ")}
+        </span>
+        <span className="font-mono-display tabular-nums text-text-quaternary">
+          {atom.tokens.toLocaleString()}t
+        </span>
+      </span>
+    </div>
+  );
+}
+
 type Tab = "structured" | "raw";
 
 const FOCUS_SECTION_MAP: Record<string, string> = {
@@ -264,6 +304,7 @@ export default function InspectorDrawer({
   const {
     inspectorTurnId,
     inspectorMessages,
+    inspectorAtoms,
     inspectorLoading,
     inspectorError,
     closeInspector,
@@ -437,6 +478,19 @@ export default function InspectorDrawer({
                       </div>
                     )}
                   </section>
+
+                  {inspectorAtoms && inspectorAtoms.atoms.length > 0 && (
+                    <section id="inspector-atoms" className="mt-4">
+                      <div className="font-mono-display text-[10px] uppercase tracking-widest text-text-quaternary">
+                        Atoms ({inspectorAtoms.totals.atom_count} · {inspectorAtoms.totals.total_tokens.toLocaleString()} tok)
+                      </div>
+                      <div className="mt-1">
+                        {inspectorAtoms.atoms.map((a) => (
+                          <AtomRow key={a.atom_id} atom={a} />
+                        ))}
+                      </div>
+                    </section>
+                  )}
                 </>
               )}
               {tab === "raw" && (

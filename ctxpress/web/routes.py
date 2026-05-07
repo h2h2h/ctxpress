@@ -167,6 +167,63 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
         raw = _get_raw_request(store, turn_id)
         return _build_inspector_response(turn, raw)
 
+    @app.get("/_api/turns/{turn_id}/atoms")
+    async def get_turn_atoms(turn_id: str) -> dict:
+        turn = None
+        sess_fmt = ""
+        sess_model = ""
+        sess_id = ""
+        for sess in store.list_sessions():
+            for t in sess.turns:
+                if t.request_id == turn_id:
+                    turn = t
+                    sess_fmt = sess.format
+                    sess_model = t.model
+                    sess_id = sess.session_id
+                    break
+            if turn:
+                break
+        if turn is None:
+            return JSONResponse({"error": "turn not found", "code": "not_found"}, 404)
+        raw = _get_raw_request(store, turn_id)
+        if raw is None:
+            return JSONResponse(
+                {"error": "raw request not available for this turn", "code": "no_raw_request"},
+                404,
+            )
+        from ctxpress.blocks.grouper import group_atoms
+        from ctxpress.observe.tokens import build_counter
+
+        counter = build_counter(config.token_counter.type)
+        atoms = group_atoms(raw, sess_fmt, turn_id, sess_id, counter)
+        atom_list = []
+        for a in atoms:
+            atom_list.append(
+                {
+                    "atom_id": a.atom_id,
+                    "content_hash": a.content_hash,
+                    "kind": a.kind,
+                    "position": a.position,
+                    "json_paths": list(a.json_paths),
+                    "tokens": a.tokens,
+                    "available_levels": sorted(lev.name for lev in a.available_levels),
+                    "summary_l1": a.summary_l1,
+                    "protected": a.protected,
+                }
+            )
+        return {
+            "turn_id": turn_id,
+            "request_id": turn_id,
+            "session_id": sess_id,
+            "format": sess_fmt,
+            "model": sess_model,
+            "atoms": atom_list,
+            "totals": {
+                "atom_count": len(atom_list),
+                "total_tokens": sum(a.tokens for a in atoms),
+            },
+        }
+
     @app.get("/_api/conversations")
     async def list_conversations() -> dict:
         conversations = _derive_conversations(store)
