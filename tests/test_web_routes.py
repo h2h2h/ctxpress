@@ -778,3 +778,355 @@ def test_conversations_multiple_main_picks_latest():
     conv = data["conversations"][0]
     assert conv["main_session_id"] == "sess_main_later"
     assert conv["primary_session_id"] == "sess_main_later"
+
+
+def _content_key_for(text: str) -> str:
+    import hashlib
+
+    return hashlib.sha256(text.encode("utf-8", "ignore")).hexdigest()[:24]
+
+
+def test_conversations_task_lineage_merges_child():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    child_prompt = "Investigate the bar module"
+    parent_raw = {
+        "model": "deepseek-chat",
+        "tools": [{"type": "function", "function": {"name": "Bash", "parameters": {}}}],
+        "messages": [
+            {"role": "user", "content": "Research foo"},
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "function": {
+                            "name": "task",
+                            "arguments": f'{{"prompt": "{child_prompt}"}}',
+                        }
+                    }
+                ],
+            },
+        ],
+    }
+    child_raw = {
+        "model": "deepseek-chat",
+        "tools": [{"type": "function", "function": {"name": "Read", "parameters": {}}}],
+        "messages": [
+            {"role": "user", "content": child_prompt},
+        ],
+    }
+
+    _emit_turn_with_raw(store, "parent_r1", "sess_parent", parent_raw)
+    _emit_turn_with_raw(store, "child_r1", "sess_child", child_raw)
+
+    r = c.get("/_api/conversations")
+    data = r.json()
+    assert data["total_count"] == 1
+    conv = data["conversations"][0]
+    assert "sess_parent" in conv["session_ids"]
+    assert "sess_child" in conv["session_ids"]
+
+
+def test_conversations_child_aux_follows_into_parent():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    child_prompt = "Investigate the baz module"
+    parent_raw = {
+        "model": "deepseek-chat",
+        "tools": [{"type": "function", "function": {"name": "Bash", "parameters": {}}}],
+        "messages": [
+            {"role": "user", "content": "Research foo"},
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "function": {
+                            "name": "task",
+                            "arguments": f'{{"prompt": "{child_prompt}"}}',
+                        }
+                    }
+                ],
+            },
+        ],
+    }
+    child_main_raw = {
+        "model": "deepseek-chat",
+        "tools": [{"type": "function", "function": {"name": "Read", "parameters": {}}}],
+        "messages": [
+            {"role": "user", "content": child_prompt},
+        ],
+    }
+    child_aux_raw = {
+        "model": "deepseek-chat",
+        "messages": [
+            {"role": "user", "content": "Generate a title"},
+            {"role": "user", "content": child_prompt},
+        ],
+    }
+
+    _emit_turn_with_raw(store, "parent_r1", "sess_parent", parent_raw)
+    _emit_turn_with_raw(store, "child_main_r1", "sess_child_main", child_main_raw)
+    _emit_turn_with_raw(store, "child_aux_r1", "sess_child_aux", child_aux_raw)
+
+    r = c.get("/_api/conversations")
+    data = r.json()
+    assert data["total_count"] == 1
+    conv = data["conversations"][0]
+    assert "sess_parent" in conv["session_ids"]
+    assert "sess_child_main" in conv["session_ids"]
+    assert "sess_child_aux" in conv["session_ids"]
+
+
+def test_conversations_ambiguous_child_no_merge():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    child_prompt = "shared prompt text"
+    parent_raw = {
+        "model": "model-parent",
+        "tools": [{"type": "function", "function": {"name": "Bash", "parameters": {}}}],
+        "messages": [
+            {"role": "user", "content": "Go"},
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "function": {
+                            "name": "task",
+                            "arguments": f'{{"prompt": "{child_prompt}"}}',
+                        }
+                    }
+                ],
+            },
+        ],
+    }
+    child_a_raw = {
+        "model": "model-a",
+        "tools": [{"type": "function", "function": {"name": "Read", "parameters": {}}}],
+        "messages": [{"role": "user", "content": child_prompt}],
+    }
+    child_b_raw = {
+        "model": "model-b",
+        "tools": [{"type": "function", "function": {"name": "Grep", "parameters": {}}}],
+        "messages": [{"role": "user", "content": child_prompt}],
+    }
+
+    _emit_turn_with_raw(store, "parent_r1", "sess_parent", parent_raw, model="model-parent")
+    _emit_turn_with_raw(store, "child_a_r1", "sess_child_a", child_a_raw, model="model-a")
+    _emit_turn_with_raw(store, "child_b_r1", "sess_child_b", child_b_raw, model="model-b")
+
+    r = c.get("/_api/conversations")
+    data = r.json()
+    assert data["total_count"] == 3, f"Expected 3 separate conversations, got {data['total_count']}"
+
+
+def test_conversations_nested_lineage():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    gp_prompt = "grandchild task"
+    p_prompt = "child task"
+    gp_raw = {
+        "model": "deepseek-chat",
+        "tools": [{"type": "function", "function": {"name": "Bash", "parameters": {}}}],
+        "messages": [
+            {"role": "user", "content": "Go"},
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "function": {
+                            "name": "task",
+                            "arguments": f'{{"prompt": "{p_prompt}"}}',
+                        }
+                    }
+                ],
+            },
+        ],
+    }
+    parent_raw = {
+        "model": "deepseek-chat",
+        "tools": [{"type": "function", "function": {"name": "Read", "parameters": {}}}],
+        "messages": [
+            {"role": "user", "content": p_prompt},
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "function": {
+                            "name": "task",
+                            "arguments": f'{{"prompt": "{gp_prompt}"}}',
+                        }
+                    }
+                ],
+            },
+        ],
+    }
+    child_raw = {
+        "model": "deepseek-chat",
+        "tools": [{"type": "function", "function": {"name": "Grep", "parameters": {}}}],
+        "messages": [{"role": "user", "content": gp_prompt}],
+    }
+
+    _emit_turn_with_raw(store, "gp_r1", "sess_gp", gp_raw)
+    _emit_turn_with_raw(store, "p_r1", "sess_parent", parent_raw)
+    _emit_turn_with_raw(store, "c_r1", "sess_child", child_raw)
+
+    r = c.get("/_api/conversations")
+    data = r.json()
+    assert data["total_count"] == 1
+    conv = data["conversations"][0]
+    assert "sess_gp" in conv["session_ids"]
+    assert "sess_parent" in conv["session_ids"]
+    assert "sess_child" in conv["session_ids"]
+
+
+def test_conversations_parent_id_stable_after_child_merge():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    child_prompt = "stable id test"
+    parent_raw = {
+        "model": "deepseek-chat",
+        "tools": [{"type": "function", "function": {"name": "Bash", "parameters": {}}}],
+        "messages": [
+            {"role": "user", "content": "Go"},
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "function": {
+                            "name": "task",
+                            "arguments": f'{{"prompt": "{child_prompt}"}}',
+                        }
+                    }
+                ],
+            },
+        ],
+    }
+
+    _emit_turn_with_raw(store, "p_r1", "sess_parent", parent_raw)
+    r1 = c.get("/_api/conversations")
+    parent_conv_id = r1.json()["conversations"][0]["conversation_id"]
+
+    child_raw = {
+        "model": "deepseek-chat",
+        "tools": [{"type": "function", "function": {"name": "Read", "parameters": {}}}],
+        "messages": [{"role": "user", "content": child_prompt}],
+    }
+    _emit_turn_with_raw(store, "c_r1", "sess_child", child_raw)
+    r2 = c.get("/_api/conversations")
+    merged_conv_id = r2.json()["conversations"][0]["conversation_id"]
+
+    assert parent_conv_id == merged_conv_id
+
+
+def test_delete_conversation():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    raw = {
+        "model": "deepseek-chat",
+        "tools": [{"type": "function", "function": {"name": "Bash", "parameters": {}}}],
+        "messages": [{"role": "user", "content": "hello world"}],
+    }
+    _emit_turn_with_raw(store, "r1", "sess_del", raw)
+
+    r = c.get("/_api/conversations")
+    conv_id = r.json()["conversations"][0]["conversation_id"]
+
+    dr = c.delete(f"/_api/conversations/{conv_id}")
+    assert dr.status_code == 200
+
+    r2 = c.get("/_api/conversations")
+    assert r2.json()["total_count"] == 0
+
+    assert store.get_session("sess_del") is None
+
+
+def test_delete_unknown_conversation_404():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    dr = c.delete("/_api/conversations/conv:nonexistent1234")
+    assert dr.status_code == 404
+
+
+def test_delete_preserves_other_conversation():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    raw_a = {
+        "model": "deepseek-chat",
+        "tools": [{"type": "function", "function": {"name": "Bash", "parameters": {}}}],
+        "messages": [{"role": "user", "content": "keep me"}],
+    }
+    raw_b = {
+        "model": "deepseek-chat",
+        "tools": [{"type": "function", "function": {"name": "Bash", "parameters": {}}}],
+        "messages": [{"role": "user", "content": "delete me"}],
+    }
+    _emit_turn_with_raw(store, "ra", "sess_keep", raw_a)
+    _emit_turn_with_raw(store, "rb", "sess_del", raw_b)
+
+    r = c.get("/_api/conversations")
+    convs = r.json()["conversations"]
+    del_conv = [cv for cv in convs if "sess_del" in cv["session_ids"]][0]
+
+    dr = c.delete(f"/_api/conversations/{del_conv['conversation_id']}")
+    assert dr.status_code == 200
+
+    r2 = c.get("/_api/conversations")
+    data = r2.json()
+    assert data["total_count"] == 1
+    assert "sess_keep" in data["conversations"][0]["session_ids"]

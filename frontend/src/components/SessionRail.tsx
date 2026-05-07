@@ -65,22 +65,23 @@ function AuxSessionRow({ cs, isActive, onSelect }: {
   );
 }
 
-function ConversationItem({ conv, isSelected, onSelect, activeSessionId, onSelectSession }: {
+function ConversationItem({ conv, isSelected, onSelect, activeSessionId, onSelectSession, onDelete }: {
   conv: Conversation;
   isSelected: boolean;
   onSelect: () => void;
   activeSessionId: string | null;
   onSelectSession: (sessionId: string) => void;
+  onDelete: () => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const cacheHit = conv.last_turn?.cache_hit_ratio ?? 0;
-  const auxSessions = conv.sessions.filter(
-    (s) => s.request_kind === "auxiliary" || s.request_kind === "normal" || s.request_kind === "unknown",
+  const detailSessions = conv.sessions.filter(
+    (s) => s.session_id !== conv.primary_session_id,
   );
-  const hasAux = auxSessions.length > 0;
+  const hasDetails = detailSessions.length > 0;
 
   return (
-    <div className="border-b border-border">
+    <div className="group border-b border-border">
       <div
         className={`flex items-start px-3 py-2 transition-colors ${
           isSelected
@@ -120,20 +121,35 @@ function ConversationItem({ conv, isSelected, onSelect, activeSessionId, onSelec
             </div>
           )}
         </button>
-        {hasAux && (
+        <div className="ml-2 flex shrink-0 items-start gap-1">
+          {hasDetails && (
+            <button
+              type="button"
+              onClick={() => setExpanded((v) => !v)}
+              className="font-mono-display text-[10px] uppercase text-text-quaternary hover:text-text-tertiary"
+              title={`${detailSessions.length} additional session${detailSessions.length > 1 ? "s" : ""}`}
+            >
+              {expanded ? "▲" : `${detailSessions.length} more`}
+            </button>
+          )}
           <button
             type="button"
-            onClick={() => setExpanded((v) => !v)}
-            className="ml-2 shrink-0 font-mono-display text-[10px] uppercase text-text-quaternary hover:text-text-tertiary"
-            title={`${auxSessions.length} auxiliary session${auxSessions.length > 1 ? "s" : ""}`}
+            onClick={() => {
+              if (window.confirm("Delete local ctxpress record? This does not affect upstream model or client data.")) {
+                onDelete();
+              }
+            }}
+            className="font-mono-display text-[10px] text-text-quaternary opacity-100 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100 hover:text-red-400"
+            title="Delete conversation"
+            aria-label="Delete conversation"
           >
-            {expanded ? "▲" : `${auxSessions.length} aux`}
+            del
           </button>
-        )}
+        </div>
       </div>
-      {hasAux && expanded && (
+      {hasDetails && expanded && (
         <div className="border-t border-border">
-          {auxSessions.map((cs) => (
+          {detailSessions.map((cs) => (
             <AuxSessionRow
               key={cs.session_id}
               cs={cs}
@@ -148,7 +164,7 @@ function ConversationItem({ conv, isSelected, onSelect, activeSessionId, onSelec
 }
 
 export default function SessionRail() {
-  const { conversations, selectedConversationId, selectedSessionId, selectConversation, selectConversationSession } = useSessionsStore();
+  const { conversations, selectedConversationId, selectedSessionId, selectConversation, selectConversationSession, deleteConversation } = useSessionsStore();
   const [mobileOpen, setMobileOpen] = useState(false);
 
   const selectedConv = conversations.find((c) => c.conversation_id === selectedConversationId);
@@ -195,6 +211,10 @@ export default function SessionRail() {
                   selectConversationSession(conv.conversation_id, sid);
                   setMobileOpen(false);
                 }}
+                onDelete={() => {
+                  deleteConversation(conv.conversation_id);
+                  setMobileOpen(false);
+                }}
               />
             ))}
           </div>
@@ -216,6 +236,7 @@ export default function SessionRail() {
               onSelect={() => selectConversation(conv.conversation_id)}
               activeSessionId={selectedSessionId}
               onSelectSession={(sid) => selectConversationSession(conv.conversation_id, sid)}
+              onDelete={() => deleteConversation(conv.conversation_id)}
             />
           ))}
         </div>

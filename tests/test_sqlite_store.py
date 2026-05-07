@@ -338,3 +338,67 @@ def test_close_drains_pending_writes(db_path: Path) -> None:
     verify = SqliteStore(db_path)
     assert verify.event_count() == n * 2
     verify.close()
+
+
+def test_delete_sessions_persists_across_reopen(db_path: Path) -> None:
+    s = SqliteStore(db_path)
+    s.write_event(_start("r1", sid="s_del"))
+    s.write_event(_end("r1"))
+    s.write_event(_start("r2", sid="s_keep"))
+    s.write_event(_end("r2"))
+
+    assert s.event_count() == 4
+
+    s.delete_sessions(["s_del"])
+    assert s.event_count() == 2
+
+    row = s._conn.execute(
+        "SELECT count(*) FROM canonical_turns WHERE session_id = 's_del'"
+    ).fetchone()
+    assert row[0] == 0
+
+    s.close()
+
+    verify = SqliteStore(db_path)
+    assert verify.event_count() == 2
+    row = verify._conn.execute(
+        "SELECT count(*) FROM canonical_turns WHERE session_id = 's_del'"
+    ).fetchone()
+    assert row[0] == 0
+    row = verify._conn.execute(
+        "SELECT count(*) FROM canonical_turns WHERE session_id = 's_keep'"
+    ).fetchone()
+    assert row[0] == 1
+    verify.close()
+
+
+def test_write_ahead_delete_sessions_barrier(db_path: Path) -> None:
+    mem = MemoryStore()
+    sqlite = SqliteStore(db_path)
+    was = WriteAheadStore(mem=mem, sqlite=sqlite, warmup_events=100)
+
+    was.handle(_start("r1", sid="s_del"))
+    was.handle(_end("r1"))
+    was.handle(_start("r2", sid="s_keep"))
+    was.handle(_end("r2"))
+
+    time.sleep(0.05)
+
+    was.delete_sessions(["s_del"])
+
+    assert was.get_raw_body("r1") is None
+    assert mem.get_session("s_del") is None
+
+    was.close()
+
+    verify_store = SqliteStore(db_path)
+    assert verify_store.event_count() == 2
+    row = verify_store._conn.execute(
+        "SELECT count(*) FROM canonical_turns WHERE session_id = 's_del'"
+    ).fetchone()
+    assert row[0] == 0
+    row = verify_store._conn.execute(
+        "SELECT count(*) FROM canonical_turns WHERE session_id = 's_keep'"
+    ).fetchone()
+    assert row[0] == 1
+    verify_store.close()

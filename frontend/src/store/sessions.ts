@@ -28,6 +28,7 @@ interface SessionsState {
   selectConversation: (id: string) => void;
   selectConversationSession: (conversationId: string, sessionId: string) => void;
   selectSession: (id: string | null) => void;
+  deleteConversation: (id: string) => Promise<void>;
   init: () => Promise<void>;
   refreshFromWs: () => void;
   openInspector: (turnId: string) => void;
@@ -148,6 +149,31 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
           fetchTurnDetail(latest.turn_id).then((d) => set({ turnDetail: d }));
         }
       });
+    }
+  },
+
+  deleteConversation: async (id) => {
+    const res = await fetch(`/_api/conversations/${encodeURIComponent(id)}`, { method: "DELETE" });
+    if (!res.ok) throw new Error(`delete conversation: ${res.status}`);
+
+    const { selectedConversationId, inspectorTurnId } = get();
+    if (selectedConversationId === id) {
+      set({
+        selectedConversationId: null,
+        selectedSessionId: null,
+        turns: [],
+        turnDetail: null,
+      });
+      if (inspectorTurnId) {
+        get().closeInspector();
+      }
+    }
+
+    const conversations = await fetchConversations();
+    set({ conversations });
+
+    if (selectedConversationId === id && conversations.length > 0 && conversations[0]) {
+      get().selectConversation(conversations[0].conversation_id);
     }
   },
 

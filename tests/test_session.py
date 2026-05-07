@@ -9,7 +9,7 @@ request).
 from __future__ import annotations
 
 from ctxpress.proxy.formats import AnthropicFormat, OpenAIChatFormat
-from ctxpress.proxy.session import classify_request, identify_session
+from ctxpress.proxy.session import classify_request, extract_task_lineage, identify_session
 
 
 def test_session_stable_across_dynamic_system_prompt(anthropic_body):
@@ -306,3 +306,138 @@ def test_classify_normal_does_not_share_key_with_main():
     assert normal_key == main_key, (
         "normal uses first-user like main — grouping logic must use session_id for normal"
     )
+
+
+def test_task_lineage_openai_tool_calls():
+    raw = {
+        "messages": [
+            {"role": "user", "content": "Research foo"},
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "function": {
+                            "name": "task",
+                            "arguments": '{"prompt": "Investigate the bar module"}',
+                        }
+                    }
+                ],
+            },
+        ]
+    }
+    keys = extract_task_lineage(raw)
+    assert len(keys) == 1
+    from ctxpress.proxy.session import _content_key_for_text
+
+    assert keys[0] == _content_key_for_text("Investigate the bar module")
+
+
+def test_task_lineage_anthropic_tool_use():
+    raw = {
+        "messages": [
+            {"role": "user", "content": "Research foo"},
+            {
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "name": "task",
+                        "input": {"prompt": "Look into baz"},
+                    }
+                ],
+            },
+        ]
+    }
+    keys = extract_task_lineage(raw)
+    assert len(keys) == 1
+    from ctxpress.proxy.session import _content_key_for_text
+
+    assert keys[0] == _content_key_for_text("Look into baz")
+
+
+def test_task_lineage_nested():
+    raw = {
+        "messages": [
+            {"role": "user", "content": "Go"},
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "function": {
+                            "name": "task",
+                            "arguments": '{"prompt": "child 1"}',
+                        }
+                    },
+                ],
+            },
+            {"role": "assistant", "content": "done"},
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "function": {
+                            "name": "task",
+                            "arguments": '{"prompt": "child 2"}',
+                        }
+                    },
+                ],
+            },
+        ]
+    }
+    keys = extract_task_lineage(raw)
+    assert len(keys) == 2
+
+
+def test_task_lineage_non_task_ignored():
+    raw = {
+        "messages": [
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "function": {
+                            "name": "Bash",
+                            "arguments": '{"prompt": "should not match"}',
+                        }
+                    },
+                ],
+            },
+        ]
+    }
+    assert extract_task_lineage(raw) == []
+
+
+def test_task_lineage_bad_arguments():
+    raw = {
+        "messages": [
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {"function": {"name": "task", "arguments": "not json"}},
+                ],
+            },
+        ]
+    }
+    assert extract_task_lineage(raw) == []
+
+
+def test_task_lineage_empty_prompt():
+    raw = {
+        "messages": [
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {"function": {"name": "task", "arguments": '{"prompt": ""}'}},
+                ],
+            },
+        ]
+    }
+    assert extract_task_lineage(raw) == []
+
+
+def test_task_lineage_none_raw():
+    assert extract_task_lineage(None) == []
+
+
+def test_task_lineage_no_messages():
+    assert extract_task_lineage({"model": "x"}) == []

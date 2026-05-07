@@ -39,6 +39,7 @@ Request classification (for conversation grouping):
 from __future__ import annotations
 
 import hashlib
+import json
 import uuid
 from dataclasses import dataclass
 
@@ -154,3 +155,69 @@ def _tool_name(tool) -> str:
             return name
     name = tool.get("name")
     return name if isinstance(name, str) else ""
+
+
+def _content_key_for_text(text: str) -> str:
+    if not text:
+        return ""
+    return hashlib.sha256(text.encode("utf-8", "ignore")).hexdigest()[:_USER_HASH_LEN]
+
+
+def extract_task_lineage(raw: dict | None) -> list[str]:
+    """Extract content_keys for task tool call prompts from a raw request.
+
+    Scans assistant messages for both OpenAI tool_calls and Anthropic
+    tool_use content blocks where name == "task". Returns content_keys
+    derived from the prompt field using the same hash as classify_request.
+    """
+    if not isinstance(raw, dict):
+        return []
+    messages = raw.get("messages")
+    if not isinstance(messages, list):
+        return []
+    keys: list[str] = []
+    for msg in messages:
+        if not isinstance(msg, dict) or msg.get("role") != "assistant":
+            continue
+        _scan_openai_task_calls(msg, keys)
+        _scan_anthropic_task_blocks(msg, keys)
+    return keys
+
+
+def _scan_openai_task_calls(msg: dict, keys: list[str]) -> None:
+    tool_calls = msg.get("tool_calls")
+    if not isinstance(tool_calls, list):
+        return
+    for tc in tool_calls:
+        if not isinstance(tc, dict):
+            continue
+        fn = tc.get("function")
+        if not isinstance(fn, dict) or fn.get("name") != "task":
+            continue
+        args_str = fn.get("arguments")
+        if not isinstance(args_str, str):
+            continue
+        try:
+            args = json.loads(args_str)
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if isinstance(args, dict):
+            prompt = args.get("prompt")
+            if isinstance(prompt, str) and prompt:
+                keys.append(_content_key_for_text(prompt))
+
+
+def _scan_anthropic_task_blocks(msg: dict, keys: list[str]) -> None:
+    content = msg.get("content")
+    if not isinstance(content, list):
+        return
+    for block in content:
+        if not isinstance(block, dict):
+            continue
+        if block.get("type") != "tool_use" or block.get("name") != "task":
+            continue
+        inp = block.get("input")
+        if isinstance(inp, dict):
+            prompt = inp.get("prompt")
+            if isinstance(prompt, str) and prompt:
+                keys.append(_content_key_for_text(prompt))

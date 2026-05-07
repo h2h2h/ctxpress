@@ -166,3 +166,13 @@ class MemoryStore:
         self._raw_bodies.clear()
         self._total_requests = 0
         self._untracked_requests = 0
+
+    def delete_sessions(self, session_ids: list[str]) -> None:
+        rid_set: set[str] = set()
+        for sid in session_ids:
+            sess = self._sessions.pop(sid, None)
+            if sess is None:
+                continue
+            for t in sess.turns:
+                rid_set.add(t.request_id)
+        self._raw_bodies = {k: v for k, v in self._raw_bodies.items() if k not in rid_set}

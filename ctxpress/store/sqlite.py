@@ -17,6 +17,7 @@ import sqlite3
 import threading
 from pathlib import Path
 from queue import Full, Queue
+from threading import Semaphore
 from typing import Any
 
 from ctxpress.observe.events import (
@@ -130,6 +131,25 @@ class SqliteStore:
             except Exception:
                 _log.warning("failed to deserialize event, skipping", exc_info=True)
         return events
+
+    def delete_sessions(self, session_ids: list[str]) -> None:
+        if not session_ids:
+            return
+        placeholders = ",".join("?" * len(session_ids))
+        with self._lock:
+            self._conn.execute(
+                f"DELETE FROM canonical_turns WHERE session_id IN ({placeholders})",
+                session_ids,
+            )
+            self._conn.execute(
+                f"DELETE FROM events WHERE session_id IN ({placeholders})",
+                session_ids,
+            )
+            self._conn.execute(
+                f"DELETE FROM sessions WHERE session_id IN ({placeholders})",
+                session_ids,
+            )
+            self._conn.commit()
 
     def event_count(self) -> int:
         with self._lock:
@@ -313,11 +333,24 @@ class WriteAheadStore:
     def clear(self) -> None:
         self._mem.clear()
 
+    def delete_sessions(self, session_ids: list[str]) -> None:
+        if not session_ids:
+            return
+        barrier = Semaphore(0)
+        self._queue.put(("__barrier__", barrier))
+        barrier.acquire()
+        self._sqlite.delete_sessions(session_ids)
+        self._mem.delete_sessions(session_ids)
+
     def _writer_loop(self) -> None:
         while True:
-            event = self._queue.get()
-            if event is None:
+            item = self._queue.get()
+            if item is None:
                 return
+            if isinstance(item, tuple) and len(item) == 2 and item[0] == "__barrier__":
+                item[1].release()
+                continue
+            event = item
             body = None
             if isinstance(event, RequestStart):
                 body = event.raw_body
