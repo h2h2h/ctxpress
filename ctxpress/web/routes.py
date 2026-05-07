@@ -309,6 +309,85 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
             },
         }
 
+    @app.post("/_api/recipes/preview")
+    async def preview_recipe(body: dict) -> dict:
+        turn_id = body.get("turn_id")
+        if not turn_id:
+            return JSONResponse({"error": "turn_id is required", "code": "invalid_recipe"}, 400)
+
+        turn = None
+        sess_fmt = ""
+        sess_id = ""
+        for sess in store.list_sessions():
+            for t in sess.turns:
+                if t.request_id == turn_id:
+                    turn = t
+                    sess_fmt = sess.format
+                    sess_id = sess.session_id
+                    break
+            if turn:
+                break
+        if turn is None:
+            return JSONResponse({"error": "turn not found", "code": "not_found"}, 404)
+
+        raw = _get_raw_request(store, turn_id)
+        if raw is None:
+            return JSONResponse(
+                {"error": "raw request not available for this turn", "code": "no_raw_request"},
+                404,
+            )
+
+        from ctxpress.blocks.grouper import group_atoms
+        from ctxpress.observe.tokens import build_counter
+        from ctxpress.recipe.apply import RecipeApplyError, apply_recipe, validate_operations
+        from ctxpress.recipe.model import AtomId, Level
+
+        counter = build_counter(config.token_counter.type)
+        atoms = group_atoms(raw, sess_fmt, turn_id, sess_id, counter)
+
+        raw_levels = body.get("block_levels", {})
+        parsed_levels: dict[AtomId, Level] = {}
+        for aid_str, lev_str in raw_levels.items():
+            try:
+                parsed_levels[AtomId(aid_str)] = Level[lev_str]
+            except (KeyError, ValueError):
+                return JSONResponse(
+                    {"error": f"invalid level '{lev_str}'", "code": "invalid_recipe"}, 400
+                )
+
+        operations = body.get("operations", [])
+        pinned_raw = body.get("pinned_atoms", [])
+        pinned_set = {AtomId(a) for a in pinned_raw}
+
+        try:
+            effective = validate_operations(operations, parsed_levels)
+        except RecipeApplyError as e:
+            return JSONResponse({"error": e.message, "code": e.code}, 400)
+
+        try:
+            result = apply_recipe(raw, sess_fmt, atoms, effective, pinned_set, counter)
+        except RecipeApplyError as e:
+            return JSONResponse({"error": e.message, "code": e.code}, 400)
+
+        return {
+            "turn_id": turn_id,
+            "original_tokens": result.original_tokens,
+            "rewritten_tokens": result.rewritten_tokens,
+            "estimated_tokens_saved": result.estimated_tokens_saved,
+            "changed_atoms": result.changed_atoms,
+            "per_atom_diff": [
+                {
+                    "atom_id": d.atom_id,
+                    "level": d.level.name,
+                    "original_tokens": d.original_tokens,
+                    "rewritten_tokens": d.rewritten_tokens,
+                    "changed": d.changed,
+                }
+                for d in result.per_atom_diff
+            ],
+            "rewritten_request": result.rewritten,
+        }
+
 
 def _build_inspector_response(turn, raw: dict | None) -> dict:
     is_openai = turn.format == "openai-chat"

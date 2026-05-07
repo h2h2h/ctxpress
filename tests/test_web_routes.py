@@ -1130,3 +1130,385 @@ def test_delete_preserves_other_conversation():
     data = r2.json()
     assert data["total_count"] == 1
     assert "sess_keep" in data["conversations"][0]["session_ids"]
+
+
+def _preview_raw() -> dict:
+    return {
+        "model": "claude-sonnet-4-20250514",
+        "max_tokens": 1024,
+        "system": "You are helpful.",
+        "tools": [{"name": "Bash", "input_schema": {"type": "object"}}],
+        "messages": [
+            {"role": "user", "content": "tell me about foo"},
+            {"role": "assistant", "content": "a" * 500},
+            {"role": "user", "content": "now tell me about bar"},
+            {"role": "assistant", "content": "b" * 500},
+            {"role": "user", "content": "current request"},
+        ],
+    }
+
+
+def _preview_openai_raw() -> dict:
+    return {
+        "model": "gpt-4o-mini",
+        "tools": [{"type": "function", "function": {"name": "Bash", "parameters": {}}}],
+        "messages": [
+            {"role": "system", "content": "You are helpful."},
+            {"role": "user", "content": "tell me about foo"},
+            {"role": "assistant", "content": "a" * 500},
+            {"role": "user", "content": "now tell me about bar"},
+            {"role": "assistant", "content": "b" * 500},
+            {"role": "user", "content": "current request"},
+        ],
+    }
+
+
+def test_preview_success():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    raw = _preview_raw()
+    _emit_turn_with_raw(
+        store, "preview_r1", "sess_prev", raw, fmt="anthropic", model="claude-sonnet-4"
+    )
+
+    atoms_r = c.get("/_api/turns/preview_r1/atoms")
+    assert atoms_r.status_code == 200
+    atoms_data = atoms_r.json()
+    unprotected = [a for a in atoms_data["atoms"] if not a["protected"]]
+    assert len(unprotected) >= 1
+
+    target_atom = unprotected[0]
+    r = c.post(
+        "/_api/recipes/preview",
+        json={
+            "turn_id": "preview_r1",
+            "block_levels": {target_atom["atom_id"]: "L4_STUB"},
+            "pinned_atoms": [],
+            "operations": [],
+        },
+    )
+    assert r.status_code == 200
+    data = r.json()
+    assert data["turn_id"] == "preview_r1"
+    assert "original_tokens" in data
+    assert "rewritten_tokens" in data
+    assert "estimated_tokens_saved" in data
+    assert "changed_atoms" in data
+    assert "per_atom_diff" in data
+    assert "rewritten_request" in data
+    assert target_atom["atom_id"] in data["changed_atoms"]
+    assert isinstance(data["per_atom_diff"], list)
+    diff_map = {d["atom_id"]: d for d in data["per_atom_diff"]}
+    assert diff_map[target_atom["atom_id"]]["changed"] is True
+
+
+def test_preview_unknown_atom():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    raw = _preview_raw()
+    _emit_turn_with_raw(
+        store, "preview_ua", "sess_ua", raw, fmt="anthropic", model="claude-sonnet-4"
+    )
+
+    r = c.post(
+        "/_api/recipes/preview",
+        json={
+            "turn_id": "preview_ua",
+            "block_levels": {"atom:nonexistent1234": "L4_STUB"},
+            "pinned_atoms": [],
+            "operations": [],
+        },
+    )
+    assert r.status_code == 400
+    assert r.json()["code"] == "unknown_atom"
+
+
+def test_preview_unsupported_level():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    raw = _preview_raw()
+    _emit_turn_with_raw(
+        store, "preview_l2", "sess_l2", raw, fmt="anthropic", model="claude-sonnet-4"
+    )
+
+    atoms_r = c.get("/_api/turns/preview_l2/atoms")
+    atoms_data = atoms_r.json()
+    unprotected = [a for a in atoms_data["atoms"] if not a["protected"]]
+    assert len(unprotected) >= 1
+
+    r = c.post(
+        "/_api/recipes/preview",
+        json={
+            "turn_id": "preview_l2",
+            "block_levels": {unprotected[0]["atom_id"]: "L2_SUMMARY"},
+            "pinned_atoms": [],
+            "operations": [],
+        },
+    )
+    assert r.status_code == 400
+    assert r.json()["code"] == "unsupported_level"
+
+
+def test_preview_no_raw_request():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    _emit_turn(store, "preview_nr", "sess_nr")
+
+    r = c.post(
+        "/_api/recipes/preview",
+        json={
+            "turn_id": "preview_nr",
+            "block_levels": {},
+            "pinned_atoms": [],
+            "operations": [],
+        },
+    )
+    assert r.status_code == 404
+    assert r.json()["code"] == "no_raw_request"
+
+
+def test_preview_turn_not_found():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    r = c.post(
+        "/_api/recipes/preview",
+        json={
+            "turn_id": "nonexistent",
+            "block_levels": {},
+            "pinned_atoms": [],
+            "operations": [],
+        },
+    )
+    assert r.status_code == 404
+    assert r.json()["code"] == "not_found"
+
+
+def test_preview_pinned_atom_unchanged():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    raw = _preview_raw()
+    _emit_turn_with_raw(
+        store, "preview_pin", "sess_pin", raw, fmt="anthropic", model="claude-sonnet-4"
+    )
+
+    atoms_r = c.get("/_api/turns/preview_pin/atoms")
+    atoms_data = atoms_r.json()
+    unprotected = [a for a in atoms_data["atoms"] if not a["protected"]]
+    assert len(unprotected) >= 1
+
+    target_atom = unprotected[0]
+    r = c.post(
+        "/_api/recipes/preview",
+        json={
+            "turn_id": "preview_pin",
+            "block_levels": {target_atom["atom_id"]: "L4_STUB"},
+            "pinned_atoms": [target_atom["atom_id"]],
+            "operations": [],
+        },
+    )
+    assert r.status_code == 200
+    data = r.json()
+    assert target_atom["atom_id"] not in data["changed_atoms"]
+    diff_map = {d["atom_id"]: d for d in data["per_atom_diff"]}
+    assert diff_map[target_atom["atom_id"]]["changed"] is False
+
+
+def test_preview_no_recipe_persistence():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    raw = _preview_raw()
+    _emit_turn_with_raw(
+        store, "preview_nps", "sess_nps", raw, fmt="anthropic", model="claude-sonnet-4"
+    )
+
+    atoms_r = c.get("/_api/turns/preview_nps/atoms")
+    atoms_data = atoms_r.json()
+    unprotected = [a for a in atoms_data["atoms"] if not a["protected"]]
+
+    r = c.post(
+        "/_api/recipes/preview",
+        json={
+            "turn_id": "preview_nps",
+            "block_levels": {unprotected[0]["atom_id"]: "L4_STUB"},
+            "pinned_atoms": [],
+            "operations": [],
+        },
+    )
+    assert r.status_code == 200
+
+    assert not hasattr(store, "_recipes") or len(getattr(store, "_recipes", {})) == 0
+    assert not hasattr(store, "list_recipes")
+
+
+def test_preview_operation_conflict():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    raw = _preview_raw()
+    _emit_turn_with_raw(
+        store, "preview_oc", "sess_oc", raw, fmt="anthropic", model="claude-sonnet-4"
+    )
+
+    atoms_r = c.get("/_api/turns/preview_oc/atoms")
+    atoms_data = atoms_r.json()
+    unprotected = [a for a in atoms_data["atoms"] if not a["protected"]]
+    assert len(unprotected) >= 1
+
+    aid = unprotected[0]["atom_id"]
+    r = c.post(
+        "/_api/recipes/preview",
+        json={
+            "turn_id": "preview_oc",
+            "block_levels": {aid: "L4_STUB"},
+            "pinned_atoms": [],
+            "operations": [{"op": "SET_LEVEL", "atom_id": aid, "args": {"level": "L0_METADATA"}}],
+        },
+    )
+    assert r.status_code == 400
+    assert r.json()["code"] == "operation_conflict"
+
+
+def test_preview_unsupported_operation():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    raw = _preview_raw()
+    _emit_turn_with_raw(
+        store, "preview_uo", "sess_uo", raw, fmt="anthropic", model="claude-sonnet-4"
+    )
+
+    r = c.post(
+        "/_api/recipes/preview",
+        json={
+            "turn_id": "preview_uo",
+            "block_levels": {},
+            "pinned_atoms": [],
+            "operations": [{"op": "REORDER", "atom_id": "atom:abc", "args": {"after": "atom:def"}}],
+        },
+    )
+    assert r.status_code == 400
+    assert r.json()["code"] == "unsupported_operation"
+
+
+def test_preview_openai_success():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    raw = _preview_openai_raw()
+    _emit_turn_with_raw(
+        store, "preview_oai", "sess_oai", raw, fmt="openai-chat", model="gpt-4o-mini"
+    )
+
+    atoms_r = c.get("/_api/turns/preview_oai/atoms")
+    atoms_data = atoms_r.json()
+    unprotected = [a for a in atoms_data["atoms"] if not a["protected"]]
+    assert len(unprotected) >= 1
+
+    target_atom = unprotected[0]
+    r = c.post(
+        "/_api/recipes/preview",
+        json={
+            "turn_id": "preview_oai",
+            "block_levels": {target_atom["atom_id"]: "L4_STUB"},
+            "pinned_atoms": [],
+            "operations": [],
+        },
+    )
+    assert r.status_code == 200
+    data = r.json()
+    assert target_atom["atom_id"] in data["changed_atoms"]
+
+
+def test_preview_unknown_pinned_atom():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    raw = _preview_raw()
+    _emit_turn_with_raw(
+        store, "preview_upa", "sess_upa", raw, fmt="anthropic", model="claude-sonnet-4"
+    )
+
+    r = c.post(
+        "/_api/recipes/preview",
+        json={
+            "turn_id": "preview_upa",
+            "block_levels": {},
+            "pinned_atoms": ["atom:nonexistent_pinned"],
+            "operations": [],
+        },
+    )
+    assert r.status_code == 400
+    assert r.json()["code"] == "unknown_atom"
