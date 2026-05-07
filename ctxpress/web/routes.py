@@ -309,6 +309,120 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
             },
         }
 
+    @app.get("/_api/conversations/{conversation_id}/proposal")
+    async def get_conversation_proposal(
+        conversation_id: str, session_id: str | None = None
+    ) -> dict:
+        conversations = _derive_conversations(store)
+        conv = None
+        for c in conversations:
+            if c["conversation_id"] == conversation_id:
+                conv = c
+                break
+        if conv is None:
+            return JSONResponse({"error": "conversation not found", "code": "not_found"}, 404)
+
+        target_sid = session_id or conv["primary_session_id"]
+        if target_sid not in conv["session_ids"]:
+            return JSONResponse(
+                {
+                    "error": "session_id does not belong to this conversation",
+                    "code": "invalid_session",
+                },
+                400,
+            )
+
+        sess = store.get_session(target_sid)
+        if sess is None or not sess.turns:
+            return JSONResponse(
+                {"error": "no completed turns for this session", "code": "no_turns"}, 404
+            )
+
+        latest_turn = sess.turns[-1]
+        raw = _get_raw_request(store, latest_turn.request_id)
+        if raw is None:
+            return JSONResponse(
+                {"error": "raw request not available", "code": "no_raw_request"}, 404
+            )
+
+        from ctxpress.blocks.grouper import group_atoms
+        from ctxpress.observe.tokens import build_counter
+        from ctxpress.recipe.apply import apply_recipe
+        from ctxpress.recipe.propose import propose_recipe
+
+        counter = build_counter(config.token_counter.type)
+        atoms = group_atoms(
+            raw,
+            sess.format,
+            latest_turn.request_id,
+            target_sid,
+            counter,
+            conversation_id=conversation_id,
+        )
+
+        cw = budget_mod.context_window(latest_turn, cw_cfg)
+        levels = propose_recipe(
+            atoms,
+            cw,
+            counter,
+            threshold_hard=config.auto.threshold_hard,
+            threshold_soft=config.auto.threshold_soft,
+        )
+
+        result = apply_recipe(raw, sess.format, atoms, levels, set(), counter)
+
+        used = sum(a.tokens for a in atoms)
+        usage_ratio = used / cw if cw > 0 else 0.0
+
+        levels_str = "".join(f"{k}:{v.name}" for k, v in sorted(levels.items()))
+        levels_hash = hashlib.sha256(levels_str.encode()).hexdigest()[:12]
+
+        return {
+            "conversation_id": conversation_id,
+            "session_id": target_sid,
+            "turn_id": latest_turn.request_id,
+            "request_id": latest_turn.request_id,
+            "format": sess.format,
+            "model": latest_turn.model,
+            "policy": {
+                "threshold_hard": config.auto.threshold_hard,
+                "threshold_soft": config.auto.threshold_soft,
+                "context_window": cw,
+                "usage_ratio": round(usage_ratio, 4),
+                "triggered": usage_ratio >= config.auto.threshold_hard,
+            },
+            "recipe": {
+                "recipe_id": f"recipe:auto:{latest_turn.request_id}:{levels_hash}",
+                "block_levels": {aid: lev.name for aid, lev in levels.items()},
+                "pinned_atoms": [],
+                "operations": [],
+                "metadata": {
+                    "source": "auto",
+                    "proposed_at": time.time(),
+                    "finalized_at": None,
+                    "estimated_tokens_in": result.rewritten_tokens,
+                    "estimated_tokens_saved": result.estimated_tokens_saved,
+                    "apply_status": "not_applied",
+                },
+            },
+            "preview": {
+                "total_original_tokens": result.original_tokens,
+                "total_rewritten_tokens": result.rewritten_tokens,
+                "estimated_tokens_saved": result.estimated_tokens_saved,
+                "changed_atoms": result.changed_atoms,
+                "per_atom_diff": [
+                    {
+                        "atom_id": d.atom_id,
+                        "level": d.level.name,
+                        "original_tokens": d.original_tokens,
+                        "rewritten_tokens": d.rewritten_tokens,
+                        "changed": d.changed,
+                    }
+                    for d in result.per_atom_diff
+                ],
+            },
+        }
+
     @app.post("/_api/recipes/preview")
     async def preview_recipe(body: dict) -> dict:
         turn_id = body.get("turn_id")

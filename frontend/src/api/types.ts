@@ -223,3 +223,60 @@ export interface WorkspaceResponse {
     total_tokens: number;
   };
 }
+
+export type LevelName = "L0_METADATA" | "L1_PREVIEW" | "L3_FULL" | "L4_STUB";
+
+export interface ProposalDiffEntry {
+  atom_id: string;
+  level: LevelName;
+  original_tokens: number;
+  rewritten_tokens: number;
+  changed: boolean;
+}
+
+export interface ProposalResponse {
+  conversation_id: string;
+  session_id: string;
+  turn_id: string;
+  request_id: string;
+  format: string;
+  model: string;
+  policy: {
+    threshold_hard: number;
+    threshold_soft: number;
+    context_window: number;
+    usage_ratio: number;
+    triggered: boolean;
+  };
+  recipe: {
+    recipe_id: string;
+    block_levels: Record<string, LevelName>;
+    pinned_atoms: string[];
+    operations: unknown[];
+    metadata: {
+      source: string;
+      proposed_at: number;
+      finalized_at: number | null;
+      estimated_tokens_in: number;
+      estimated_tokens_saved: number;
+      apply_status: string;
+    };
+  };
+  preview: {
+    total_original_tokens: number;
+    total_rewritten_tokens: number;
+    estimated_tokens_saved: number;
+    changed_atoms: string[];
+    per_atom_diff: ProposalDiffEntry[];
+  };
+}
+
+export interface PreviewResponse {
+  turn_id: string;
+  original_tokens: number;
+  rewritten_tokens: number;
+  estimated_tokens_saved: number;
+  changed_atoms: string[];
+  per_atom_diff: ProposalDiffEntry[];
+  rewritten_request: Record<string, unknown>;
+}

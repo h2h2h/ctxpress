@@ -9,6 +9,9 @@ import type {
   AtomsResponse,
   WorkspaceResponse,
   HealthResponse,
+  ProposalResponse,
+  PreviewResponse,
+  LevelName,
 } from "../api/types";
 
 interface SessionsState {
@@ -29,6 +32,11 @@ interface SessionsState {
 
   workspace: WorkspaceResponse | null;
 
+  proposal: ProposalResponse | null;
+  proposalLoading: boolean;
+  editedLevels: Record<string, LevelName> | null;
+  previewResult: PreviewResponse | null;
+
   totalTurns: () => number;
   selectConversation: (id: string) => void;
   selectConversationSession: (conversationId: string, sessionId: string) => void;
@@ -38,10 +46,16 @@ interface SessionsState {
   refreshFromWs: () => void;
   openInspector: (turnId: string) => void;
   closeInspector: () => void;
+  fetchProposal: (conversationId: string, sessionId?: string) => void;
+  setAtomLevel: (atomId: string, level: LevelName) => void;
+  setGroupLevel: (atomIds: string[], level: LevelName) => void;
+  resetProposalEdits: () => void;
 }
 
 let _debounceTimer: ReturnType<typeof setTimeout> | null = null;
 let _inspectorSeq = 0;
+let _proposalSeq = 0;
+let _previewSeq = 0;
 
 function scheduleDebounce(fn: () => void, ms: number): void {
   if (_debounceTimer) clearTimeout(_debounceTimer);
@@ -121,6 +135,43 @@ async function fetchWorkspace(
   }
 }
 
+async function fetchProposalApi(
+  conversationId: string,
+  sessionId?: string,
+): Promise<ProposalResponse | null> {
+  try {
+    let url = `/_api/conversations/${encodeURIComponent(conversationId)}/proposal`;
+    if (sessionId) {
+      url += `?session_id=${encodeURIComponent(sessionId)}`;
+    }
+    return await fetchJson<ProposalResponse>(url);
+  } catch {
+    return null;
+  }
+}
+
+async function fetchPreviewApi(
+  turnId: string,
+  blockLevels: Record<string, string>,
+): Promise<PreviewResponse | null> {
+  try {
+    const res = await fetch("/_api/recipes/preview", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        turn_id: turnId,
+        block_levels: blockLevels,
+        pinned_atoms: [],
+        operations: [],
+      }),
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as PreviewResponse;
+  } catch {
+    return null;
+  }
+}
+
 export const useSessionsStore = create<SessionsState>((set, get) => ({
   sessions: [],
   conversations: [],
@@ -139,13 +190,18 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
 
   workspace: null,
 
+  proposal: null,
+  proposalLoading: false,
+  editedLevels: null,
+  previewResult: null,
+
   totalTurns: () => get().sessions.reduce((sum, s) => sum + s.turn_count, 0),
 
   selectConversation: (id) => {
     const conv = get().conversations.find((c) => c.conversation_id === id);
     if (!conv) return;
     const sessionId = conv.primary_session_id;
-    set({ selectedConversationId: id, selectedSessionId: sessionId, turns: [], turnDetail: null, workspace: null });
+    set({ selectedConversationId: id, selectedSessionId: sessionId, turns: [], turnDetail: null, workspace: null, proposal: null, editedLevels: null, previewResult: null });
     fetchTurns(sessionId).then((turns) => {
       set({ turns });
       const latest = turns[turns.length - 1];
@@ -162,10 +218,11 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
         set({ workspace: ws });
       }
     });
+    get().fetchProposal(id, sessionId);
   },
 
   selectConversationSession: (convId, sessionId) => {
-    set({ selectedConversationId: convId, selectedSessionId: sessionId, turns: [], turnDetail: null, workspace: null });
+    set({ selectedConversationId: convId, selectedSessionId: sessionId, turns: [], turnDetail: null, workspace: null, proposal: null, editedLevels: null, previewResult: null });
     fetchTurns(sessionId).then((turns) => {
       set({ turns });
       const latest = turns[turns.length - 1];
@@ -182,6 +239,7 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
         set({ workspace: ws });
       }
     });
+    get().fetchProposal(convId, sessionId);
   },
 
   selectSession: (id) => {
@@ -209,6 +267,9 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
         turns: [],
         turnDetail: null,
         workspace: null,
+        proposal: null,
+        editedLevels: null,
+        previewResult: null,
       });
       if (inspectorTurnId) {
         get().closeInspector();
@@ -265,7 +326,7 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
         if (conversations.length > 0 && conversations[0]) {
           get().selectConversation(conversations[0].conversation_id);
         } else {
-          set({ selectedConversationId: null, selectedSessionId: null, turns: [], turnDetail: null, workspace: null });
+          set({ selectedConversationId: null, selectedSessionId: null, turns: [], turnDetail: null, workspace: null, proposal: null, editedLevels: null, previewResult: null });
         }
         return;
       }
@@ -273,7 +334,7 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
       const stillValid = selectedSessionId && conv.session_ids.includes(selectedSessionId);
       const sid = stillValid ? selectedSessionId : conv.primary_session_id;
       if (sid !== selectedSessionId) {
-        set({ selectedSessionId: sid, turns: [], turnDetail: null });
+        set({ selectedSessionId: sid, turns: [], turnDetail: null, proposal: null, editedLevels: null, previewResult: null });
       }
 
       const turns = await fetchTurns(sid);
@@ -287,9 +348,19 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
         }
       }
 
-      const ws = await fetchWorkspace(selectedConversationId!, stillValid ? selectedSessionId! : sid);
-      if (get().selectedConversationId === selectedConversationId && get().selectedSessionId === sid) {
-        set({ workspace: ws });
+      const guardConvId = selectedConversationId;
+      const guardSid = sid;
+      const [ws, proposalData] = await Promise.all([
+        fetchWorkspace(guardConvId!, guardSid),
+        fetchProposalApi(guardConvId!, guardSid),
+      ]);
+      if (get().selectedConversationId === guardConvId && get().selectedSessionId === guardSid) {
+        set({
+          workspace: ws,
+          proposal: proposalData,
+          editedLevels: proposalData ? { ...proposalData.recipe.block_levels } : null,
+          previewResult: null,
+        });
       }
     }, 200);
   },
@@ -332,5 +403,67 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
       inspectorLoading: false,
       inspectorError: null,
     });
+  },
+
+  fetchProposal: (conversationId, sessionId) => {
+    const seq = ++_proposalSeq;
+    set({ proposal: null, editedLevels: null, previewResult: null, proposalLoading: true });
+    fetchProposalApi(conversationId, sessionId).then((data) => {
+      if (seq !== _proposalSeq) return;
+      if (data) {
+        set({
+          proposal: data,
+          editedLevels: { ...data.recipe.block_levels },
+          proposalLoading: false,
+        });
+      } else {
+        set({ proposalLoading: false });
+      }
+    });
+  },
+
+  setAtomLevel: (atomId, level) => {
+    const { editedLevels, proposal } = get();
+    if (!editedLevels || !proposal) return;
+    const next = { ...editedLevels, [atomId]: level };
+    set({ editedLevels: next });
+
+    const seq = ++_previewSeq;
+    const turnId = proposal.turn_id;
+    fetchPreviewApi(turnId, next).then((data) => {
+      if (seq !== _previewSeq) return;
+      if (get().proposal?.turn_id === turnId) {
+        set({ previewResult: data });
+      }
+    });
+  },
+
+  setGroupLevel: (atomIds, level) => {
+    const { editedLevels, proposal, workspace } = get();
+    if (!editedLevels || !proposal || !workspace) return;
+    const atomMap = new Map(workspace.atoms.map((a) => [a.atom_id, a]));
+    const next = { ...editedLevels };
+    for (const aid of atomIds) {
+      const atom = atomMap.get(aid);
+      if (atom && !atom.protected) {
+        next[aid] = level;
+      }
+    }
+    set({ editedLevels: next });
+
+    const seq = ++_previewSeq;
+    const turnId = proposal.turn_id;
+    fetchPreviewApi(turnId, next).then((data) => {
+      if (seq !== _previewSeq) return;
+      if (get().proposal?.turn_id === turnId) {
+        set({ previewResult: data });
+      }
+    });
+  },
+
+  resetProposalEdits: () => {
+    const { proposal } = get();
+    if (!proposal) return;
+    set({ editedLevels: { ...proposal.recipe.block_levels }, previewResult: null });
   },
 }));

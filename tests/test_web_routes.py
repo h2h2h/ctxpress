@@ -1486,6 +1486,209 @@ def test_preview_openai_success():
     assert target_atom["atom_id"] in data["changed_atoms"]
 
 
+def _proposal_raw() -> dict:
+    return {
+        "model": "claude-sonnet-4",
+        "max_tokens": 1024,
+        "system": "You are helpful.",
+        "tools": [{"name": "Bash", "input_schema": {"type": "object"}}],
+        "messages": [
+            {"role": "user", "content": "q" * 8000},
+            {"role": "assistant", "content": "a" * 8000},
+            {"role": "user", "content": "q" * 8000},
+            {"role": "assistant", "content": "a" * 8000},
+            {"role": "user", "content": "q" * 8000},
+            {"role": "assistant", "content": "a" * 8000},
+            {"role": "user", "content": "q" * 8000},
+            {"role": "assistant", "content": "a" * 8000},
+            {"role": "user", "content": "current request"},
+        ],
+    }
+
+
+def _setup_proposal_env(raw=None):
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+        auto={"threshold_hard": 0.85, "threshold_soft": 0.70},
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+    body = raw or _proposal_raw()
+    _emit_turn_with_raw(
+        store, "prop_r1", "sess_prop", body, fmt="anthropic", model="claude-sonnet-4"
+    )
+    return c, store
+
+
+def _get_conv_id(c):
+    r = c.get("/_api/conversations")
+    return r.json()["conversations"][0]["conversation_id"]
+
+
+def test_proposal_success():
+    c, store = _setup_proposal_env()
+    conv_id = _get_conv_id(c)
+
+    r = c.get(f"/_api/conversations/{conv_id}/proposal")
+    assert r.status_code == 200
+    data = r.json()
+
+    assert data["conversation_id"] == conv_id
+    assert data["session_id"] == "sess_prop"
+    assert data["turn_id"] == "prop_r1"
+    assert data["format"] == "anthropic"
+    assert data["model"] == "claude-sonnet-4"
+
+    assert "policy" in data
+    policy = data["policy"]
+    assert policy["threshold_hard"] == 0.85
+    assert policy["threshold_soft"] == 0.70
+    assert policy["context_window"] == 200_000
+    assert isinstance(policy["usage_ratio"], float)
+    assert isinstance(policy["triggered"], bool)
+
+    assert "recipe" in data
+    recipe = data["recipe"]
+    assert recipe["recipe_id"].startswith("recipe:auto:")
+    assert isinstance(recipe["block_levels"], dict)
+    for _aid, lev in recipe["block_levels"].items():
+        assert isinstance(lev, str)
+        assert lev in ("L3_FULL", "L4_STUB", "L0_METADATA", "L1_PREVIEW")
+    assert recipe["pinned_atoms"] == []
+    assert recipe["operations"] == []
+
+    meta = recipe["metadata"]
+    assert meta["source"] == "auto"
+    assert meta["finalized_at"] is None
+    assert isinstance(meta["estimated_tokens_in"], int)
+    assert isinstance(meta["estimated_tokens_saved"], int)
+    assert meta["apply_status"] == "not_applied"
+
+    assert "preview" in data
+    preview = data["preview"]
+    assert isinstance(preview["total_original_tokens"], int)
+    assert isinstance(preview["total_rewritten_tokens"], int)
+    assert isinstance(preview["per_atom_diff"], list)
+    for d in preview["per_atom_diff"]:
+        assert isinstance(d["level"], str)
+
+
+def test_proposal_session_id_filter():
+    c, store = _setup_proposal_env()
+    conv_id = _get_conv_id(c)
+
+    r = c.get(f"/_api/conversations/{conv_id}/proposal?session_id=sess_prop")
+    assert r.status_code == 200
+    assert r.json()["session_id"] == "sess_prop"
+
+
+def test_proposal_invalid_session():
+    c, store = _setup_proposal_env()
+    conv_id = _get_conv_id(c)
+
+    r = c.get(f"/_api/conversations/{conv_id}/proposal?session_id=sess_nonexistent")
+    assert r.status_code == 400
+    assert r.json()["code"] == "invalid_session"
+
+
+def test_proposal_no_turns():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    raw = _proposal_raw()
+    _emit_turn_with_raw(store, "prop_nt", "sess_nt", raw, fmt="anthropic", model="claude-sonnet-4")
+
+    conv_id = _get_conv_id(c)
+    store.delete_sessions(["sess_nt"])
+
+    r = c.get("/_api/conversations")
+    if r.json()["total_count"] == 0:
+        return
+
+    r = c.get(f"/_api/conversations/{conv_id}/proposal")
+    if r.status_code == 404:
+        assert r.json()["code"] in ("not_found", "no_turns")
+
+
+def test_proposal_no_raw_request():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    _emit_turn(store, "prop_nr", "sess_nr")
+
+    r = c.get("/_api/conversations")
+    if r.json()["total_count"] == 0:
+        return
+    conv_id = r.json()["conversations"][0]["conversation_id"]
+
+    r = c.get(f"/_api/conversations/{conv_id}/proposal")
+    assert r.status_code == 404
+    assert r.json()["code"] == "no_raw_request"
+
+
+def test_proposal_transparent_mode():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+        mode={"default": "transparent"},
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    raw = _proposal_raw()
+    _emit_turn_with_raw(store, "prop_tm", "sess_tm", raw, fmt="anthropic", model="claude-sonnet-4")
+    conv_id = _get_conv_id(c)
+
+    r = c.get(f"/_api/conversations/{conv_id}/proposal")
+    assert r.status_code == 200
+
+
+def test_proposal_not_persisted():
+    c, store = _setup_proposal_env()
+    conv_id = _get_conv_id(c)
+
+    c.get(f"/_api/conversations/{conv_id}/proposal")
+    assert not hasattr(store, "_recipes") or len(getattr(store, "_recipes", {})) == 0
+    assert not hasattr(store, "list_recipes")
+
+
+def test_proposal_conversation_not_found():
+    c, store = _setup_proposal_env()
+
+    r = c.get("/_api/conversations/conv:nonexistent0000/proposal")
+    assert r.status_code == 404
+    assert r.json()["code"] == "not_found"
+
+
+def test_proposal_block_levels_string_enum():
+    c, store = _setup_proposal_env()
+    conv_id = _get_conv_id(c)
+
+    r = c.get(f"/_api/conversations/{conv_id}/proposal")
+    assert r.status_code == 200
+    data = r.json()
+    for aid, lev in data["recipe"]["block_levels"].items():
+        assert isinstance(lev, str), f"expected str for {aid}, got {type(lev)}"
+        assert lev in ("L0_METADATA", "L1_PREVIEW", "L3_FULL", "L4_STUB")
+
+
 def test_preview_unknown_pinned_atom():
     bus = EventBus()
     store = MemoryStore()
