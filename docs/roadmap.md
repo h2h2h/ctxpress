@@ -52,12 +52,13 @@
 
 **详见** [`rfc/0002-phase1.5-web-ui-transition.md`](rfc/0002-phase1.5-web-ui-transition.md)。
 
-**交付状态**：v0.1.5 核心已完成；M9-M13 已完成观测准确性、UI 地基刷新、
-session collision 修复、Inspector polish 与 conversation grouping；当前仍需完成
-M14 conversation lineage + delete conversation 才进入 Phase 2。发布级收尾详见
+**交付状态**：v0.1.5 M9-M14 已完成；观测准确性、UI 地基刷新、session
+collision 修复、Inspector polish、conversation grouping、subagent lineage 与
+delete conversation 已落地。当前进入最终验收 / release candidate，Phase 2
+开工前仍需完成 release-grade verification 与 checklist 签收。发布级收尾详见
 [`phase1.5-retro-release-checklist.md`](phase1.5-retro-release-checklist.md)。
 
-**进入 Phase 2 前新增收尾工作**：
+**进入 Phase 2 前已完成的收尾工作**：
 
 - **M9: Observability Accuracy + Full Context Inspector** — 彻底校准
   context-window、usage/cache token 语义，修正 OpenAI-compatible / DeepSeek
@@ -81,7 +82,7 @@ M14 conversation lineage + delete conversation 才进入 Phase 2。发布级收�
   同时提供删除本地 conversation 观测记录的能力，避免测试数据长期堆积。
 
 详见 [`phase1.5-polish-plan.md`](phase1.5-polish-plan.md)。Phase 2 不应在
-M14 完成前开工。
+release verification 与 checklist 签收前开工。
 
 ---
 

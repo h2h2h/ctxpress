@@ -20,8 +20,7 @@
 
 **当前状态**（请去 `git log` 和 `docs/roadmap.md` 验证）：
 - Phase 1 v0.1.0 ✅ 已交付（~2.8K LOC）
-- Phase 1.5 v0.1.5 ✅ 核心已交付；M9-M13 已完成；M14
-  conversation lineage + delete conversation 是进入 Phase 2 前的当前收尾任务
+- Phase 1.5 v0.1.5 ✅ M9-M14 已完成；当前处于最终验收 / release candidate
 - 后续 Phase 2 / 3 / 4 / 5 已有 RFC outline，但**等 Phase 1.5 完成 + 用户
   retro 后再启动**——不要自己跨阶段。
 
@@ -35,10 +34,11 @@
 2. **`docs/00-vision.md` § 三、§ 六**—— **铁律 + 项目级不变量**（违反任意一条都是事故）
 3. **`docs/roadmap.md`** —— 当前阶段位置
 4. **`docs/01-architecture.md`** —— 全局架构、模块边界、`context recipe` 抽象
-5. **`docs/phase1.5-polish-plan.md`** —— 当前 M14 收尾规格
-6. **`docs/rfc/0002-phase1.5-web-ui-transition.md`** —— Phase 1.5 RFC 与 M14 完成定义
-7. **`docs/rfc/0001-phase1-proxy-monitor.md`** —— Phase 1 已交付参考（不用再实施）
-8. **`ctxpress/proxy/`、`ctxpress/observe/`、`ctxpress/store/memory.py`** —— Phase 1 已有代码风格
+5. **`docs/phase1.5-retro-release-checklist.md`** —— 当前 release candidate 验收清单
+6. **`docs/phase1.5-polish-plan.md`** —— M9-M14 收尾规格
+7. **`docs/rfc/0002-phase1.5-web-ui-transition.md`** —— Phase 1.5 RFC 与 M9-M14 完成定义
+8. **`docs/rfc/0001-phase1-proxy-monitor.md`** —— Phase 1 已交付参考（不用再实施）
+9. **`ctxpress/proxy/`、`ctxpress/observe/`、`ctxpress/store/memory.py`** —— Phase 1 已有代码风格
 
 后续阶段的 RFC（`0003`、`0004`）**先不读**——它们是 outline，等用户启动
 Phase 2 时再说。

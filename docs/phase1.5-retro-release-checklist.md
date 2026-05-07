@@ -1,15 +1,16 @@
 # Phase 1.5 收官复盘 + Release Checklist
 
-> 复审日期：2026-05-06
-> 基线：M13 commit `ffe5184` 之后的 `main`
+> 复审日期：2026-05-07
+> 基线：M14 commit `ceef675` 之后的 `main`
 > 版本：`ctxpress 0.1.5`
 
 Phase 1.5 的核心切换已经完成：项目已经从终端 TUI 监控切换到随 wheel 打包
 发布的浏览器 Web UI，同时保留 Phase 1 的核心不变量：默认只观察并透传请求，
-不修改 request / response payload。M9-M13 已完成 token 语义校准、完整
+不修改 request / response payload。M9-M14 已完成 token 语义校准、完整
 Inspector API、UI 地基刷新、session collision 修复、Inspector / metrics
-polish 与 conversation grouping。进入 Phase 2 前仍需完成 M14：conversation
-lineage + delete conversation。
+polish、conversation grouping、subagent lineage 与 delete conversation。当前
+Phase 1.5 进入最终验收 / release candidate；进入 Phase 2 前只做验收、文档
+签收与必要 bugfix，不再扩功能。
 
 ## 一句话结论
 
@@ -41,9 +42,9 @@ Web UI 当前能展示：
 这些入口已经跑通。M11 已修复 no-tools + multi-user 辅助请求因为固定第一条
 user 模板而互相碰撞的问题；M12 已完成 Inspector 长文本折叠、TOOLS 展开、
 Cache 信息边界、session 开始时间和 tooltip；M13 已将 main-answer session 与
-title/meta auxiliary sessions 归成 conversation。当前剩余的真实体验问题是：
-OpenCode/DeepSeek 的 `task` / subagent 派生请求仍可能形成独立 conversation，
-并且 UI 还缺少删除本地 conversation 记录的能力。该问题由 M14 收尾。
+title/meta auxiliary sessions 归成 conversation；M14 已将 `task` / subagent
+派生的 child sessions 归入 parent conversation，并补充删除本地 conversation
+记录的能力。
 
 Proxy 当前能提供：
 
@@ -210,13 +211,9 @@ wheel 中包含：
 
 ## 公开发布前剩余事项
 
-- 完成 [`phase1.5-polish-plan.md`](phase1.5-polish-plan.md) 中的 M14：
-  - 保留底层 session 语义；
-  - 通过 `task` / subagent lineage，把 child sessions 归入 parent
-    conversation；
-  - 支持 nested subagent 的 conversation union；
-  - 新增删除 conversation 的本地 API 与前端确认交互；
-  - 删除当前 conversation 时，清空 overview / timeline 并关闭 Inspector。
+- 如发布前需要，再单独执行一次真实外部 `opencode + deepseek` 付费 API smoke；
+  当前本地 synthetic proxy smoke 已覆盖 main / subagent conversation lineage 与
+  delete conversation，且用户本机真实体验反馈“基本没有大的问题”。
 - 将 `pyproject.toml` 中的 placeholder repository / issue tracker URL
   改成真实地址。
 - 决定 PyPI description 是否继续使用 "compression and management"；
@@ -227,6 +224,28 @@ wheel 中包含：
 - Phase 2 开工前决定：HITL 是否要求用户开启 persistence，或是否需要更强的
   启动提示 / 配置向导。
 - 在 canonical turn 存储增长到真实使用规模前，补一条数据清理策略。
+
+## 2026-05-07 Release Verification 结果
+
+- ✅ `ruff check ctxpress/ tests/`：通过。
+- ✅ `pytest -q`：151 passed，2 条 websockets/uvicorn deprecation warnings。
+- ✅ `frontend` `npm run typecheck`：通过。
+- ✅ `frontend` `npm run build`：通过，JS gzip 约 68KB。
+- ✅ `hatch build`：生成 `ctxpress-0.1.5-py3-none-any.whl` 与 sdist。
+- ✅ wheel size：约 119KB，低于 5MB；wheel 内含 `ctxpress/web/static/dist`
+  的 HTML / JS / CSS。
+- ✅ sdist：不包含 `frontend/node_modules`、`frontend/dist`、
+  `ctxpress/web/static/dist`。
+- ✅ 干净临时 venv 安装 wheel：通过，`ctxpress version` 返回 `0.1.5`。
+- ✅ packaged HTTP routes：安装后启动 `ctxpress proxy`，`/_api/health`、
+  `/_ui/`、`/_ui/assets/*.js`、`/_ui/assets/*.css` 均返回 200；`/` 返回
+  到 `/_ui/` 的 redirect。
+- ✅ packaged synthetic proxy smoke：通过安装后的 proxy 投递 parent `task`
+  request + child request，`/_api/conversations` 返回同一个 conversation；
+  `DELETE /_api/conversations/{id}` 后列表为空。
+- ✅ build cleanup：`hatch build` 后源码树没有残留 `ctxpress/web/static/dist/`。
+- ⚠️ 真实外部 `opencode + deepseek` 付费 API smoke：本次未由 verification
+  agent 消耗 API key 执行；用户本机已重新启动并反馈基本无大问题。
 
 ## Phase 2 开工条件
 

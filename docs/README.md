@@ -92,6 +92,6 @@
 ## 当前状态速览
 
 - **Phase 1 v0.1.0** ✅ 已交付（~2.8K LOC，9 commits，Phase 1 RFC 全部成功标准达成）
-- **Phase 1.5 v0.1.5** ✅ 核心已交付，M9-M13 已完成，收尾 M14 待实施——TUI 移除、Web UI 接入、SQLite 持久化（opt-in）、token/Inspector/UI polish、session 串台修复、conversation grouping、subagent lineage 与删除 conversation
+- **Phase 1.5 v0.1.5** ✅ M9-M14 已完成，进入最终验收 / release candidate——TUI 移除、Web UI 接入、SQLite 持久化（opt-in）、token/Inspector/UI polish、session 串台修复、conversation grouping、subagent lineage 与删除 conversation
 - **Phase 2 v0.2.0** 📐 outline 已锁定——recipe 抽象 + HITL beta（尚未开始）
 - **Phase 3 v0.3.0** 📐 outline 已锁定——产品发布版（尚未开始）

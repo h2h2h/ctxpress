@@ -4,7 +4,7 @@
 > Opus（claude-opus-4-7）继续担任 ctxpress 项目的设计审阅与方向把控者。
 > 与 `AGENT_HANDOVER.md`（给实施 agent Sonnet 的）平行。
 >
-> **更新日期**：2026-05-06，Phase 1.5 M13 merge 完成后，M14 开工前。
+> **更新日期**：2026-05-07，Phase 1.5 M14 merge 完成后，release verification 前。
 
 ---
 
@@ -150,30 +150,32 @@ class Recipe:
 | Phase 1.5 M11 | — | ✅ OpenCode/DeepSeek auxiliary request session collision fix |
 | Phase 1.5 M12 | — | ✅ Inspector polish、tooltip、session start time、latest-turn sync |
 | Phase 1.5 M13 | — | ✅ conversation-first rail，把 main + title/meta auxiliary sessions 归组 |
+| Phase 1.5 M14 | — | ✅ task/subagent lineage union + delete conversation |
 
 ### 3.2 main 上当前总量
 
-- **Python tests**：M13 后 133 项通过（以最新验证为准）
+- **Python tests**：M14 后 151 项通过（以最新验证为准）
 - **Frontend**：React + TypeScript + Vite + Tailwind + Zustand；`npm run typecheck`
   与 `npm run build` 在 M13 后通过
 - **TUI/Textual**：已移除；`ctxpress proxy --status` 保留轻量 ANSI 状态行
-- **Web UI**：conversation-first rail + context overview + Inspector drawer
+- **Web UI**：conversation-first rail + subagent lineage grouping + delete
+  conversation + context overview + Inspector drawer
 
 ### 3.3 下一步
 
-**M14：Conversation Lineage + Delete Conversation**（下一步）。
+**Release verification + Phase 1.5 closeout**（下一步）。
 
-真实 OpenCode/DeepSeek subagent 测试证明：M13 的 content-key conversation
-grouping 能合并 main + title/meta auxiliary sessions，但不能合并 parent
-conversation 派生出的 child agent session。数据库复查显示 parent 请求中存在
-`task` tool call，其 `function.arguments.prompt` hash 与 child session 的首个
-user content hash 一致。因此 M14 应在 conversation 派生层做 lineage union，
-而不是改 `identify_session()` 或强行合并底层 `session_id`。
+M14 已实现 conversation lineage 与 delete conversation。下一步不要直接进入
+Phase 2，而是做 release-grade verification：
 
-M14 还要新增删除 conversation 的本地能力，清理 ctxpress 观测记录。删除不能
-影响上游模型数据、客户端真实对话或用户项目文件。
+- 跑全量 Python / frontend / build 验证；
+- 构建 wheel 并在干净 venv 安装；
+- 验证 packaged `/_ui/`、`/_ui/assets/*`、`/_api/health`；
+- 用真实 OpenCode/DeepSeek smoke 验证 main / title-meta / subagent
+  conversation grouping、Inspector full context 与 delete conversation；
+- 只修 P1/P2 bug，不再扩功能。
 
-规格已写入：
+当前状态已写入：
 
 - `docs/phase1.5-polish-plan.md` § M14
 - `docs/rfc/0002-phase1.5-web-ui-transition.md` § M14
@@ -190,7 +192,7 @@ M9 accuracy/full Inspector → M10 UI foundation → M11 session collision fix
 M12 UI polish/latest-turn sync → M13 conversation grouping → M14 lineage + delete
 ```
 
-M14 完成后，**先更新 retro/release checklist，再决定是否启动 Phase 2**——不要让
+Release verification 完成并由用户签收后，才决定是否启动 Phase 2——不要让
 Sonnet 自动跨阶段。
 
 ### 3.5 工作树状态（一定要注意）
@@ -461,21 +463,21 @@ memory 文件位置：
 2. `git log` 看 main 上最近 5 个 commit，理解流程
 3. 跑一次当前项目约定的验证（至少 Python tests + frontend typecheck/build）
 
-### Day 2 — 接手 M14
-1. 先确认 `docs/phase1.5-polish-plan.md` § M14 与 RFC 0002 § M14 已同步
-2. 给 Sonnet 的开工 prompt 必须包含两个目标：
-   - conversation lineage：用 `task` / subagent prompt hash 做 parent-child
-     union，保留底层 session 独立性；
-   - delete conversation：只删除 ctxpress 本地观测记录，带前端确认。
-3. 要求 Sonnet 先提交实施提案与测试计划，等用户/你确认再动代码
+### Day 2 — 接手 Release Verification
+1. 先确认 `docs/phase1.5-retro-release-checklist.md` 的 release-grade verification
+   清单与当前代码状态一致
+2. 跑完整验证：Python tests、frontend typecheck/build、wheel build、干净 venv
+   安装、packaged UI asset loading
+3. 用真实 OpenCode/DeepSeek smoke 复测 main / title-meta / subagent conversation
+   grouping、Inspector full context 与 delete conversation
+4. 只修 P1/P2 bug；不要借 verification 增加新功能
 
 ### Day 3+ — 持续
-- M14 PR 来时按 § 4.3 流程 review
-- approve 后帮 merge
-- 更新 release checklist / docs status
+- 根据 verification 结果更新 release checklist / docs status
+- 如发现 P1/P2，给 Sonnet 窄范围 bugfix prompt 并按 § 4.3 流程 review
 - 再决定是否进入 Phase 2
 
-### Phase 1.5 整体完成（M14 merge 后）
+### Phase 1.5 整体完成（release verification 后）
 1. **不要立刻开 Phase 2**——等用户主动说
 2. 更新 Phase 1.5 retro / release checklist：记录 M9-M14 的真实验收结果
 3. 用真实 OpenCode/DeepSeek smoke 再确认 conversation rail、Inspector 与删除
