@@ -196,21 +196,7 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
 
         counter = build_counter(config.token_counter.type)
         atoms = group_atoms(raw, sess_fmt, turn_id, sess_id, counter)
-        atom_list = []
-        for a in atoms:
-            atom_list.append(
-                {
-                    "atom_id": a.atom_id,
-                    "content_hash": a.content_hash,
-                    "kind": a.kind,
-                    "position": a.position,
-                    "json_paths": list(a.json_paths),
-                    "tokens": a.tokens,
-                    "available_levels": sorted(lev.name for lev in a.available_levels),
-                    "summary_l1": a.summary_l1,
-                    "protected": a.protected,
-                }
-            )
+        atom_list = [_serialize_atom(a) for a in atoms]
         return {
             "turn_id": turn_id,
             "request_id": turn_id,
@@ -241,6 +227,87 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
             return JSONResponse({"error": "conversation not found", "code": "not_found"}, 404)
         store.delete_sessions(match["session_ids"])
         return JSONResponse({"deleted": conversation_id}, 200)
+
+    @app.get("/_api/conversations/{conversation_id}/workspace")
+    async def get_conversation_workspace(
+        conversation_id: str, session_id: str | None = None
+    ) -> dict:
+        conversations = _derive_conversations(store)
+        conv = None
+        for c in conversations:
+            if c["conversation_id"] == conversation_id:
+                conv = c
+                break
+        if conv is None:
+            return JSONResponse({"error": "conversation not found", "code": "not_found"}, 404)
+
+        target_sid = session_id or conv["primary_session_id"]
+        if target_sid not in conv["session_ids"]:
+            return JSONResponse(
+                {
+                    "error": "session_id does not belong to this conversation",
+                    "code": "invalid_session",
+                },
+                400,
+            )
+
+        sess = store.get_session(target_sid)
+        if sess is None or not sess.turns:
+            return JSONResponse(
+                {"error": "no completed turns for this session", "code": "no_turns"}, 404
+            )
+
+        latest_turn = sess.turns[-1]
+        raw = _get_raw_request(store, latest_turn.request_id)
+        if raw is None:
+            return JSONResponse(
+                {"error": "raw request not available", "code": "no_raw_request"}, 404
+            )
+
+        from ctxpress.blocks.compact import build_compact_view
+        from ctxpress.blocks.grouper import group_atoms
+        from ctxpress.observe.tokens import build_counter
+
+        counter = build_counter(config.token_counter.type)
+        atoms = group_atoms(
+            raw,
+            sess.format,
+            latest_turn.request_id,
+            target_sid,
+            counter,
+            conversation_id=conversation_id,
+        )
+        compact_groups = build_compact_view(atoms)
+
+        atom_list = [_serialize_atom(a) for a in atoms]
+        group_list = [
+            {
+                "group_id": g.group_id,
+                "kind": g.kind,
+                "position": g.position,
+                "atom_ids": list(g.atom_ids),
+                "tokens": g.tokens,
+                "summary_l1": g.summary_l1,
+                "protected": g.protected,
+            }
+            for g in compact_groups
+        ]
+
+        return {
+            "conversation_id": conversation_id,
+            "session_id": target_sid,
+            "turn_id": latest_turn.request_id,
+            "request_id": latest_turn.request_id,
+            "format": sess.format,
+            "model": latest_turn.model,
+            "atoms": atom_list,
+            "compact_groups": group_list,
+            "totals": {
+                "atom_count": len(atom_list),
+                "group_count": len(group_list),
+                "total_tokens": sum(a.tokens for a in atoms),
+            },
+        }
 
 
 def _build_inspector_response(turn, raw: dict | None) -> dict:
@@ -449,6 +516,20 @@ def _extract_content(msg: dict) -> tuple[str, list[dict]]:
 
 
 _START_TIME = time.time()
+
+
+def _serialize_atom(a) -> dict:
+    return {
+        "atom_id": a.atom_id,
+        "content_hash": a.content_hash,
+        "kind": a.kind,
+        "position": a.position,
+        "json_paths": list(a.json_paths),
+        "tokens": a.tokens,
+        "available_levels": sorted(lev.name for lev in a.available_levels),
+        "summary_l1": a.summary_l1,
+        "protected": a.protected,
+    }
 
 
 class _DSU:

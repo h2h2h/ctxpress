@@ -6,6 +6,7 @@ import CompositionStrip from "./components/CompositionStrip";
 import CacheBar from "./components/CacheBar";
 import TurnTimeline from "./components/TurnTimeline";
 import InspectorDrawer from "./components/InspectorDrawer";
+import WorkspaceSection from "./components/WorkspaceSection";
 import { useSessionsStore } from "./store/sessions";
 import { createWsClient } from "./api/ws";
 
@@ -78,6 +79,7 @@ export default function App() {
                 <CompositionStrip onSegmentClick={handleCompositionClick} />
                 <CacheBar />
                 <TurnTimeline />
+                <WorkspaceSection />
               </div>
             ) : (
               <div className="flex flex-1 items-center justify-center p-4">

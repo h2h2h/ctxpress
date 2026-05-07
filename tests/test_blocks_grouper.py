@@ -821,3 +821,218 @@ class TestReviewFixes:
         atoms = group_atoms(body, "anthropic", "req_gen2", "sess_gen2", counter)
         tool_clusters = [a for a in atoms if a.kind == AtomKind.TOOL_USE_CLUSTER]
         assert len(tool_clusters) == 4
+
+
+class TestWorkspaceEndpoint:
+    def _make_raw_with_tools(self, first_user: str) -> dict:
+        return {
+            "model": "claude-sonnet-4-20250514",
+            "max_tokens": 1024,
+            "stream": True,
+            "system": [{"type": "text", "text": "You are helpful."}],
+            "tools": [
+                {
+                    "name": "Bash",
+                    "input_schema": {"type": "object"},
+                },
+                {
+                    "name": "Read",
+                    "input_schema": {"type": "object"},
+                },
+            ],
+            "messages": [
+                {"role": "user", "content": first_user},
+                {"role": "assistant", "content": "done"},
+                {"role": "user", "content": "next"},
+            ],
+        }
+
+    def _setup_session(
+        self,
+        store,
+        session_id,
+        request_id,
+        raw_body,
+        fmt="anthropic",
+        model="claude-sonnet-4-20250514",
+    ):
+        _emit_with_raw(store, request_id, session_id, raw_body, fmt=fmt, model=model)
+
+    def test_workspace_basic(self, api_client):
+        c, bus, store = api_client
+        raw = self._make_raw_with_tools("shared first user message")
+        self._setup_session(store, "sess_ws1", "req_ws1", raw)
+
+        convs = c.get("/_api/conversations").json()["conversations"]
+        assert len(convs) >= 1
+        conv_id = convs[0]["conversation_id"]
+
+        r = c.get(f"/_api/conversations/{conv_id}/workspace")
+        assert r.status_code == 200
+        data = r.json()
+        assert data["conversation_id"] == conv_id
+        assert data["session_id"] == "sess_ws1"
+        assert data["turn_id"] == "req_ws1"
+        assert data["request_id"] == "req_ws1"
+        assert data["format"] == "anthropic"
+        assert "model" in data
+        assert isinstance(data["atoms"], list)
+        assert len(data["atoms"]) > 0
+        assert isinstance(data["compact_groups"], list)
+        assert len(data["compact_groups"]) > 0
+        assert data["totals"]["atom_count"] == len(data["atoms"])
+        assert data["totals"]["group_count"] == len(data["compact_groups"])
+        assert data["totals"]["total_tokens"] > 0
+
+    def test_workspace_compact_group_fields(self, api_client):
+        c, bus, store = api_client
+        raw = self._make_raw_with_tools("shared first user message")
+        self._setup_session(store, "sess_wsf", "req_wsf", raw)
+
+        convs = c.get("/_api/conversations").json()["conversations"]
+        conv_id = convs[0]["conversation_id"]
+
+        r = c.get(f"/_api/conversations/{conv_id}/workspace")
+        data = r.json()
+        for g in data["compact_groups"]:
+            assert "group_id" in g
+            assert g["group_id"].startswith("cg:")
+            assert "kind" in g
+            assert "position" in g
+            assert isinstance(g["atom_ids"], list)
+            assert len(g["atom_ids"]) >= 1
+            assert "tokens" in g
+            assert "summary_l1" in g
+            assert "protected" in g
+
+    def test_workspace_conversation_not_found(self, api_client):
+        c, bus, store = api_client
+        r = c.get("/_api/conversations/conv:nonexistent/workspace")
+        assert r.status_code == 404
+        assert r.json()["code"] == "not_found"
+
+    def test_workspace_no_raw_request(self, api_client):
+        c, bus, store = api_client
+        ts = time.time()
+        store.handle(
+            RequestStart(
+                request_id="req_ws_nr",
+                timestamp=ts,
+                session_id="sess_ws_nr",
+                upstream_url="https://api.anthropic.com",
+                format="anthropic",
+                model="claude-sonnet-4-20250514",
+                is_streaming=True,
+                payload_analysis=PayloadAnalysis(
+                    total_tokens=100,
+                    system_tokens=0,
+                    tool_definitions_tokens=0,
+                    history_messages_tokens=50,
+                    current_message_tokens=50,
+                    history_message_count=1,
+                    cache_hint=CacheHint(),
+                ),
+            )
+        )
+        store.handle(
+            RequestEnd(
+                request_id="req_ws_nr",
+                timestamp=ts + 1,
+                duration_ms=100.0,
+                status_code=200,
+                usage=TokenUsage(input_tokens=100, output_tokens=10),
+                response_text_chars=50,
+                response_preview="ok",
+            )
+        )
+
+        convs = c.get("/_api/conversations").json()["conversations"]
+        for conv in convs:
+            if "sess_ws_nr" in conv["session_ids"]:
+                r = c.get(f"/_api/conversations/{conv['conversation_id']}/workspace")
+                assert r.status_code == 404
+                assert r.json()["code"] == "no_raw_request"
+                return
+        pytest.skip("session not found in conversations")
+
+    def test_workspace_default_primary_session(self, api_client):
+        c, bus, store = api_client
+        raw = self._make_raw_with_tools("shared first user message for primary")
+        self._setup_session(store, "sess_primary", "req_primary", raw)
+
+        convs = c.get("/_api/conversations").json()["conversations"]
+        conv = convs[0]
+        conv_id = conv["conversation_id"]
+
+        r = c.get(f"/_api/conversations/{conv_id}/workspace")
+        assert r.status_code == 200
+        assert r.json()["session_id"] == conv["primary_session_id"]
+
+    def test_workspace_session_id_query(self, api_client):
+        c, bus, store = api_client
+        raw = self._make_raw_with_tools("shared first user message for multi")
+        self._setup_session(store, "sess_m1", "req_m1", raw)
+        self._setup_session(store, "sess_m2", "req_m2", raw)
+
+        convs = c.get("/_api/conversations").json()["conversations"]
+        found = None
+        for conv in convs:
+            if set(conv["session_ids"]) == {"sess_m1", "sess_m2"}:
+                found = conv
+                break
+        if found is None:
+            pytest.skip("multi-session conversation not formed")
+
+        conv_id = found["conversation_id"]
+        secondary = "sess_m2" if found["primary_session_id"] != "sess_m2" else "sess_m1"
+
+        r = c.get(f"/_api/conversations/{conv_id}/workspace?session_id={secondary}")
+        assert r.status_code == 200
+        assert r.json()["session_id"] == secondary
+
+    def test_workspace_invalid_session_id(self, api_client):
+        c, bus, store = api_client
+        raw = self._make_raw_with_tools("shared first user message for invalid")
+        self._setup_session(store, "sess_inv", "req_inv", raw)
+
+        convs = c.get("/_api/conversations").json()["conversations"]
+        conv_id = convs[0]["conversation_id"]
+
+        r = c.get(f"/_api/conversations/{conv_id}/workspace?session_id=sess_wrong")
+        assert r.status_code == 400
+        assert r.json()["code"] == "invalid_session"
+
+    def test_workspace_no_turns(self, api_client):
+        c, bus, store = api_client
+        ts = time.time()
+        store.handle(
+            RequestStart(
+                request_id="req_nt",
+                timestamp=ts,
+                session_id="sess_nt",
+                upstream_url="https://api.anthropic.com",
+                format="anthropic",
+                model="claude-sonnet-4-20250514",
+                is_streaming=True,
+                payload_analysis=PayloadAnalysis(
+                    total_tokens=100,
+                    system_tokens=0,
+                    tool_definitions_tokens=0,
+                    history_messages_tokens=50,
+                    current_message_tokens=50,
+                    history_message_count=1,
+                    cache_hint=CacheHint(),
+                ),
+            )
+        )
+
+        convs = c.get("/_api/conversations").json()["conversations"]
+        for conv in convs:
+            if "sess_nt" in conv["session_ids"]:
+                r = c.get(
+                    f"/_api/conversations/{conv['conversation_id']}/workspace?session_id=sess_nt"
+                )
+                assert r.status_code == 404
+                assert r.json()["code"] == "no_turns"
+                return
+        pytest.skip("pending session not found in conversations")

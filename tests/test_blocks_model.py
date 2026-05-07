@@ -117,18 +117,33 @@ class TestAtom:
 class TestCompactGroup:
     def test_basic_group(self) -> None:
         g = CompactGroup(
+            group_id="cg:abc",
             kind=AtomKind.FILE_READ_CLUSTER,
+            position=0,
             atom_ids=(_aid("a1"), _aid("a2"), _aid("a3")),
             tokens=12000,
         )
         assert len(g.atom_ids) == 3
         assert g.kind == AtomKind.FILE_READ_CLUSTER
+        assert g.group_id == "cg:abc"
+        assert g.position == 0
 
     def test_empty_group(self) -> None:
-        g = CompactGroup(kind=AtomKind.OTHER)
+        g = CompactGroup(
+            group_id="cg:empty",
+            kind=AtomKind.OTHER,
+            position=0,
+        )
         assert g.atom_ids == ()
         assert g.tokens == 0
+        assert g.summary_l1 == ""
+        assert g.protected is False
 
     def test_group_not_recipe_reference_unit(self) -> None:
-        g = CompactGroup(kind=AtomKind.GREP_CLUSTER, atom_ids=(_aid("g1"),))
+        g = CompactGroup(
+            group_id="cg:x",
+            kind=AtomKind.GREP_CLUSTER,
+            position=0,
+            atom_ids=(_aid("g1"),),
+        )
         assert isinstance(g.atom_ids[0], str)

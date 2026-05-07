@@ -53,6 +53,10 @@ class Atom:
 
 @dataclass(frozen=True)
 class CompactGroup:
+    group_id: str
     kind: AtomKind
+    position: int
     atom_ids: tuple[AtomId, ...] = ()
     tokens: int = 0
+    summary_l1: str = ""
+    protected: bool = False

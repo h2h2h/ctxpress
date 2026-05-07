@@ -197,3 +197,29 @@ export interface AtomsResponse {
     total_tokens: number;
   };
 }
+
+export interface CompactGroupEntry {
+  group_id: string;
+  kind: string;
+  position: number;
+  atom_ids: string[];
+  tokens: number;
+  summary_l1: string;
+  protected: boolean;
+}
+
+export interface WorkspaceResponse {
+  conversation_id: string;
+  session_id: string;
+  turn_id: string;
+  request_id: string;
+  format: string;
+  model: string;
+  atoms: AtomEntry[];
+  compact_groups: CompactGroupEntry[];
+  totals: {
+    atom_count: number;
+    group_count: number;
+    total_tokens: number;
+  };
+}

@@ -7,6 +7,7 @@ import type {
   TurnDetail,
   TurnMessagesResponse,
   AtomsResponse,
+  WorkspaceResponse,
   HealthResponse,
 } from "../api/types";
 
@@ -25,6 +26,8 @@ interface SessionsState {
   inspectorAtoms: AtomsResponse | null;
   inspectorLoading: boolean;
   inspectorError: string | null;
+
+  workspace: WorkspaceResponse | null;
 
   totalTurns: () => number;
   selectConversation: (id: string) => void;
@@ -103,6 +106,21 @@ async function fetchHealth(): Promise<HealthResponse | null> {
   }
 }
 
+async function fetchWorkspace(
+  conversationId: string,
+  sessionId?: string,
+): Promise<WorkspaceResponse | null> {
+  try {
+    let url = `/_api/conversations/${encodeURIComponent(conversationId)}/workspace`;
+    if (sessionId) {
+      url += `?session_id=${encodeURIComponent(sessionId)}`;
+    }
+    return await fetchJson<WorkspaceResponse>(url);
+  } catch {
+    return null;
+  }
+}
+
 export const useSessionsStore = create<SessionsState>((set, get) => ({
   sessions: [],
   conversations: [],
@@ -119,13 +137,15 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
   inspectorLoading: false,
   inspectorError: null,
 
+  workspace: null,
+
   totalTurns: () => get().sessions.reduce((sum, s) => sum + s.turn_count, 0),
 
   selectConversation: (id) => {
     const conv = get().conversations.find((c) => c.conversation_id === id);
     if (!conv) return;
     const sessionId = conv.primary_session_id;
-    set({ selectedConversationId: id, selectedSessionId: sessionId, turns: [], turnDetail: null });
+    set({ selectedConversationId: id, selectedSessionId: sessionId, turns: [], turnDetail: null, workspace: null });
     fetchTurns(sessionId).then((turns) => {
       set({ turns });
       const latest = turns[turns.length - 1];
@@ -137,10 +157,15 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
         get().openInspector(latest.turn_id);
       }
     });
+    fetchWorkspace(id, sessionId).then((ws) => {
+      if (get().selectedConversationId === id && get().selectedSessionId === sessionId) {
+        set({ workspace: ws });
+      }
+    });
   },
 
   selectConversationSession: (convId, sessionId) => {
-    set({ selectedConversationId: convId, selectedSessionId: sessionId, turns: [], turnDetail: null });
+    set({ selectedConversationId: convId, selectedSessionId: sessionId, turns: [], turnDetail: null, workspace: null });
     fetchTurns(sessionId).then((turns) => {
       set({ turns });
       const latest = turns[turns.length - 1];
@@ -150,6 +175,11 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
       const { inspectorTurnId } = get();
       if (inspectorTurnId && latest) {
         get().openInspector(latest.turn_id);
+      }
+    });
+    fetchWorkspace(convId, sessionId).then((ws) => {
+      if (get().selectedConversationId === convId && get().selectedSessionId === sessionId) {
+        set({ workspace: ws });
       }
     });
   },
@@ -178,6 +208,7 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
         selectedSessionId: null,
         turns: [],
         turnDetail: null,
+        workspace: null,
       });
       if (inspectorTurnId) {
         get().closeInspector();
@@ -234,7 +265,7 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
         if (conversations.length > 0 && conversations[0]) {
           get().selectConversation(conversations[0].conversation_id);
         } else {
-          set({ selectedConversationId: null, selectedSessionId: null, turns: [], turnDetail: null });
+          set({ selectedConversationId: null, selectedSessionId: null, turns: [], turnDetail: null, workspace: null });
         }
         return;
       }
@@ -254,6 +285,11 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
           const detail = await fetchTurnDetail(latest.turn_id);
           set({ turnDetail: detail });
         }
+      }
+
+      const ws = await fetchWorkspace(selectedConversationId!, stillValid ? selectedSessionId! : sid);
+      if (get().selectedConversationId === selectedConversationId && get().selectedSessionId === sid) {
+        set({ workspace: ws });
       }
     }, 200);
   },
