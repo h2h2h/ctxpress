@@ -21,7 +21,7 @@ from pathlib import Path
 import uvicorn
 
 from ctxpress import _logging as ctx_logging
-from ctxpress.config import Config, load_config
+from ctxpress.config import Config, load_config, validate_persistence_gate
 from ctxpress.observe.bus import EventBus
 from ctxpress.proxy.server import create_app
 from ctxpress.store import create_store
@@ -198,6 +198,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     cfg = _apply_overrides(cfg, args)
     ctx_logging.configure(level=cfg.log_level)
+
+    try:
+        validate_persistence_gate(cfg)
+    except ValueError as e:
+        ctx_logging.emergency_print(f"config error: {e}")
+        return 2
 
     bus = EventBus()
     store = create_store(cfg)

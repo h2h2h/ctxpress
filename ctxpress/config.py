@@ -64,6 +64,50 @@ class ContextWindowConfig(BaseModel):
     per_model_prefix: dict[str, int] = Field(default_factory=dict)
 
 
+class ModeConfig(BaseModel):
+    default: Literal["transparent", "auto", "hitl"] = "transparent"
+
+
+class AutoConfig(BaseModel):
+    enabled: bool = False
+    threshold_soft: float = 0.70
+    threshold_hard: float = 0.85
+    use_llm_summary: bool = False
+
+    @field_validator("threshold_soft", "threshold_hard")
+    @classmethod
+    def _threshold_range(cls, v: float) -> float:
+        if not (0.0 < v <= 1.0):
+            raise ValueError(f"threshold must be in (0, 1], got {v}")
+        return v
+
+
+class HitlTriggerConfig(BaseModel):
+    threshold: float = 0.70
+    manual_hold_next: bool = True
+
+    @field_validator("threshold")
+    @classmethod
+    def _threshold_range(cls, v: float) -> float:
+        if not (0.0 < v <= 1.0):
+            raise ValueError(f"threshold must be in (0, 1], got {v}")
+        return v
+
+
+class HitlConfig(BaseModel):
+    enabled: bool = False
+    trigger: HitlTriggerConfig = Field(default_factory=HitlTriggerConfig)
+    hold_timeout_seconds: int = 180
+    ping_interval_seconds: int = 30
+
+    @field_validator("hold_timeout_seconds", "ping_interval_seconds")
+    @classmethod
+    def _positive_int(cls, v: int) -> int:
+        if v <= 0:
+            raise ValueError(f"must be a positive integer, got {v}")
+        return v
+
+
 class Config(BaseModel):
     model_config = {"extra": "ignore"}
 
@@ -72,7 +116,20 @@ class Config(BaseModel):
     token_counter: TokenCounterConfig = Field(default_factory=TokenCounterConfig)
     observe: ObserveConfig = Field(default_factory=ObserveConfig)
     context_window: ContextWindowConfig = Field(default_factory=ContextWindowConfig)
+    mode: ModeConfig = Field(default_factory=ModeConfig)
+    auto: AutoConfig = Field(default_factory=AutoConfig)
+    hitl: HitlConfig = Field(default_factory=HitlConfig)
     log_level: str = "INFO"
+
+
+def validate_persistence_gate(cfg: Config) -> None:
+    needs_persist = cfg.mode.default in ("auto", "hitl") or cfg.auto.enabled or cfg.hitl.enabled
+    if needs_persist and not cfg.observe.persist.enabled:
+        raise ValueError(
+            "auto/hitl requires observe.persist.enabled=true so original "
+            "Layer 0 payloads remain recoverable. "
+            "Set observe.persist.enabled=true or use transparent mode."
+        )
 
 
 def load_config(path: str | Path | None) -> Config:

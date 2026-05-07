@@ -35,7 +35,7 @@ from ctxpress.store.memory import MemoryStore
 
 _log = logging.getLogger(__name__)
 
-_CURRENT_VERSION = 1
+_CURRENT_VERSION = 2
 
 _SCHEMA_V1 = """\
 CREATE TABLE IF NOT EXISTS _schema_version (
@@ -79,6 +79,30 @@ CREATE TABLE IF NOT EXISTS canonical_turns (
 
 CREATE INDEX IF NOT EXISTS idx_turns_session
     ON canonical_turns(session_id, turn_index);
+"""
+
+_SCHEMA_V2_MIGRATION = """\
+CREATE TABLE IF NOT EXISTS recipes (
+    recipe_id             TEXT PRIMARY KEY,
+    request_id            TEXT NOT NULL,
+    base_request_id       TEXT NOT NULL,
+    session_id            TEXT NOT NULL,
+    conversation_id       TEXT,
+    source                TEXT NOT NULL,
+    proposed_at           REAL NOT NULL,
+    finalized_at          REAL,
+    estimated_tokens_in   INTEGER NOT NULL,
+    estimated_tokens_saved INTEGER NOT NULL,
+    apply_status          TEXT NOT NULL,
+    recipe_json           TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_recipes_request_id
+    ON recipes(request_id);
+CREATE INDEX IF NOT EXISTS idx_recipes_session_id
+    ON recipes(session_id);
+CREATE INDEX IF NOT EXISTS idx_recipes_conversation_id
+    ON recipes(conversation_id);
 """
 
 _SECRET_HEADERS = frozenset({"authorization", "x-api-key", "anthropic-api-key", "api-key"})
@@ -189,12 +213,25 @@ class SqliteStore:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         if version == 0:
             conn.executescript(_SCHEMA_V1)
+            conn.executescript(_SCHEMA_V2_MIGRATION)
             conn.execute(
                 "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
                 (_CURRENT_VERSION, _now()),
             )
             conn.execute(f"PRAGMA user_version = {_CURRENT_VERSION}")
             conn.commit()
+        elif version == 1:
+            conn.executescript(_SCHEMA_V2_MIGRATION)
+            conn.execute(
+                "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
+                (_CURRENT_VERSION, _now()),
+            )
+            conn.execute(f"PRAGMA user_version = {_CURRENT_VERSION}")
+            conn.commit()
+        elif version < _CURRENT_VERSION:
+            raise RuntimeError(
+                f"DB schema v{version} migration to v{_CURRENT_VERSION} not implemented"
+            )
         elif version > _CURRENT_VERSION:
             raise RuntimeError(f"DB schema v{version} is newer than supported v{_CURRENT_VERSION}")
 

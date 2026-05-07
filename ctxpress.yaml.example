@@ -34,4 +34,36 @@ context_window:
   per_model_prefix: {}
     # claude-sonnet-4-5: 1000000
 
+# Phase 2 — rewrite mode. Default is transparent (no payload modification).
+# Enabling auto or hitl requires observe.persist.enabled=true.
+mode:
+  # transparent: observe-only, byte-identical passthrough (default).
+  # auto: ctxpress rewrites payload to reduce tokens (opt-in).
+  # hitl: ctxpress holds request for user review via Web UI (opt-in).
+  default: transparent
+
+# Auto mode — LLM-free, cache-friendly token reduction.
+# Only effective when mode.default=auto or auto.enabled=true.
+auto:
+  enabled: false
+  # Fraction of context window that triggers rewriting.
+  threshold_soft: 0.70
+  threshold_hard: 0.85
+  # Phase 3+; has no effect in v0.2.0.
+  use_llm_summary: false
+
+# HITL mode — hold request for human review before forwarding.
+# Only effective when mode.default=hitl or hitl.enabled=true.
+hitl:
+  enabled: false
+  trigger:
+    # Fraction of context window that triggers hold.
+    threshold: 0.70
+    # Show "hold next" button in Web UI.
+    manual_hold_next: true
+  # Seconds to wait for user before falling back to auto proposal.
+  hold_timeout_seconds: 180
+  # SSE ping interval to keep client connection alive during hold.
+  ping_interval_seconds: 30
+
 log_level: INFO

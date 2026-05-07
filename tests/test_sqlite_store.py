@@ -78,29 +78,88 @@ def store(db_path: Path) -> SqliteStore:
     s.close()
 
 
-def test_fresh_db_creates_v1_schema(store: SqliteStore, db_path: Path) -> None:
-    assert store.user_version() == 1
+def test_fresh_db_creates_v2_schema(store: SqliteStore, db_path: Path) -> None:
+    assert store.user_version() == 2
     assert store.journal_mode().lower() == "wal"
     count = store._conn.execute(
         "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN "
-        "('events','sessions','canonical_turns','_schema_version')"
+        "('events','sessions','canonical_turns','_schema_version','recipes')"
     ).fetchone()[0]
-    assert count == 4
-    vrow = store._conn.execute("SELECT version FROM _schema_version WHERE version = 1").fetchone()
+    assert count == 5
+    vrow = store._conn.execute("SELECT version FROM _schema_version WHERE version = 2").fetchone()
     assert vrow is not None
 
 
-def test_existing_v1_db_no_migration(db_path: Path) -> None:
-    s1 = SqliteStore(db_path)
-    s1.write_event(_start("r1"))
-    s1.write_event(_end("r1"))
-    assert s1.event_count() == 2
-    s1.close()
+def test_fresh_db_recipes_table_exists(store: SqliteStore) -> None:
+    cols = store._conn.execute("PRAGMA table_info(recipes)").fetchall()
+    col_names = {c[1] for c in cols}
+    assert col_names == {
+        "recipe_id",
+        "request_id",
+        "base_request_id",
+        "session_id",
+        "conversation_id",
+        "source",
+        "proposed_at",
+        "finalized_at",
+        "estimated_tokens_in",
+        "estimated_tokens_saved",
+        "apply_status",
+        "recipe_json",
+    }
 
-    s2 = SqliteStore(db_path)
-    assert s2.user_version() == 1
-    assert s2.event_count() == 2
-    s2.close()
+
+def test_recipes_notnull_constraints(store: SqliteStore) -> None:
+    cols = store._conn.execute("PRAGMA table_info(recipes)").fetchall()
+    col_info = {c[1]: c[3] for c in cols}
+    assert col_info["estimated_tokens_in"] == 1
+    assert col_info["estimated_tokens_saved"] == 1
+    assert col_info["recipe_json"] == 1
+    assert col_info["conversation_id"] == 0
+    assert col_info["finalized_at"] == 0
+
+
+def test_v1_db_migrates_to_v2(db_path: Path) -> None:
+    import sqlite3
+
+    conn = sqlite3.connect(str(db_path))
+    conn.executescript(
+        "CREATE TABLE IF NOT EXISTS _schema_version "
+        "(version INTEGER PRIMARY KEY, applied_at REAL NOT NULL);"
+        "CREATE TABLE IF NOT EXISTS events "
+        "(id INTEGER PRIMARY KEY AUTOINCREMENT, request_id TEXT NOT NULL, "
+        "session_id TEXT NOT NULL, kind TEXT NOT NULL, timestamp REAL NOT NULL, "
+        "payload TEXT NOT NULL);"
+        "CREATE TABLE IF NOT EXISTS sessions "
+        "(session_id TEXT PRIMARY KEY, first_seen REAL NOT NULL, "
+        "last_seen REAL NOT NULL, turn_count INTEGER NOT NULL DEFAULT 0, "
+        "fmt TEXT NOT NULL, model TEXT);"
+        "CREATE TABLE IF NOT EXISTS canonical_turns "
+        "(turn_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, "
+        "turn_index INTEGER NOT NULL, timestamp REAL NOT NULL, "
+        "raw_request_json TEXT, response_text TEXT, usage_json TEXT);"
+        "INSERT INTO _schema_version (version, applied_at) VALUES (1, 0.0);"
+        "PRAGMA user_version = 1;"
+        "INSERT INTO events (request_id, session_id, kind, timestamp, payload) "
+        "VALUES ('r_old', 's_old', 'request_start', 1.0, '{}');"
+        "INSERT INTO sessions (session_id, first_seen, last_seen, turn_count, fmt, model) "
+        "VALUES ('s_old', 1.0, 1.0, 0, 'anthropic', 'claude-x');"
+    )
+    conn.commit()
+    conn.close()
+
+    s = SqliteStore(db_path)
+    assert s.user_version() == 2
+
+    event_count = s._conn.execute("SELECT count(*) FROM events").fetchone()[0]
+    assert event_count == 1
+
+    recipe_cols = s._conn.execute("PRAGMA table_info(recipes)").fetchall()
+    assert len(recipe_cols) > 0, "recipes table not created during migration"
+
+    vrow = s._conn.execute("SELECT version FROM _schema_version WHERE version = 2").fetchone()
+    assert vrow is not None
+    s.close()
 
 
 def test_concurrent_writes_serialized(store: SqliteStore) -> None:
