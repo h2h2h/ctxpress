@@ -50,12 +50,18 @@ def create_app(config: Config, bus: EventBus, store=None) -> FastAPI:
     counter = build_counter(config.token_counter.type)
     analyzer = PayloadAnalyzer(counter)
 
+    from ctxpress.proxy.hold import HoldCoordinator, HoldNextLatch
+
+    coordinator = HoldCoordinator()
+    latch = HoldNextLatch()
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         try:
             yield
         finally:
             await upstream.aclose()
+            await coordinator.cleanup()
             _broadcaster = getattr(_app.state, "broadcaster", None)
             if _broadcaster is not None:
                 bus.remove_callback(_broadcaster.broadcast)
@@ -75,6 +81,8 @@ def create_app(config: Config, bus: EventBus, store=None) -> FastAPI:
     app.state.upstream = upstream
     app.state.analyzer = analyzer
     app.state.store = store
+    app.state.coordinator = coordinator
+    app.state.latch = latch
 
     # 1. Health check (first, for systemd probes)
     from ctxpress.web.routes import register_health_routes
@@ -86,6 +94,11 @@ def create_app(config: Config, bus: EventBus, store=None) -> FastAPI:
         from ctxpress.web.routes import register_api_routes
 
         register_api_routes(app, bus, store, config)
+
+    # 2b. HITL control routes (always available, independent of store)
+    from ctxpress.web.routes import register_hitl_routes
+
+    register_hitl_routes(app, config, coordinator, latch)
 
     from ctxpress.web.notify import WebSocketBroadcaster
     from ctxpress.web.routes import mount_ui, register_root_redirect

@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 
 import pytest
 from starlette.testclient import TestClient
 
-from ctxpress.config import Config, ListenConfig, UpstreamConfig
+from ctxpress.config import Config, HitlConfig, HitlTriggerConfig, ListenConfig, UpstreamConfig
 from ctxpress.observe.bus import EventBus
 from ctxpress.observe.events import (
     CacheHint,
@@ -18,6 +19,7 @@ from ctxpress.observe.events import (
     TokenUsage,
 )
 from ctxpress.proxy.server import create_app
+from ctxpress.recipe.model import AtomId, Level, Recipe, RecipeMetadata
 from ctxpress.store.memory import MemoryStore
 
 
@@ -1715,3 +1717,203 @@ def test_preview_unknown_pinned_atom():
     )
     assert r.status_code == 400
     assert r.json()["code"] == "unknown_atom"
+
+
+# ---------------------------------------------------------------------------
+# HITL hold-next / pending route tests
+# ---------------------------------------------------------------------------
+
+
+def _recipe_for_hold(request_id: str) -> Recipe:
+    return Recipe(
+        recipe_id=f"recipe:auto:{request_id}:test",
+        request_id=request_id,
+        conversation_id=None,
+        session_id="s1",
+        base_request_id=request_id,
+        block_levels={AtomId("a1"): Level.L3_FULL},
+        metadata=RecipeMetadata(
+            source="auto",
+            proposed_at=0.0,
+            finalized_at=None,
+            estimated_tokens_in=100,
+            estimated_tokens_saved=0,
+            apply_status="not_applied",
+        ),
+    )
+
+
+@pytest.fixture
+def hitl_client():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+        hitl=HitlConfig(
+            enabled=True,
+            trigger=HitlTriggerConfig(manual_hold_next=True),
+        ),
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+    return c, bus, store, app
+
+
+@pytest.fixture
+def hitl_disabled_client():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+        hitl=HitlConfig(enabled=False),
+    )
+    app = create_app(cfg, bus, store)
+    return TestClient(app, raise_server_exceptions=False)
+
+
+@pytest.fixture
+def manual_disabled_client():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+        hitl=HitlConfig(
+            enabled=True,
+            trigger=HitlTriggerConfig(manual_hold_next=False),
+        ),
+    )
+    app = create_app(cfg, bus, store)
+    return TestClient(app, raise_server_exceptions=False)
+
+
+def test_hold_next_status_initial(hitl_client):
+    c, *_ = hitl_client
+    r = c.get("/_api/hitl/hold-next")
+    assert r.status_code == 200
+    data = r.json()
+    assert data["status"] == "disarmed"
+    assert data["scope"] == "global"
+
+
+def test_hold_next_arm_success(hitl_client):
+    c, *_ = hitl_client
+    r = c.post("/_api/hitl/hold-next")
+    assert r.status_code == 200
+    data = r.json()
+    assert data["status"] == "armed"
+    assert data["scope"] == "global"
+
+    r2 = c.get("/_api/hitl/hold-next")
+    assert r2.json()["status"] == "armed"
+
+
+def test_hold_next_arm_hitl_disabled(hitl_disabled_client):
+    r = hitl_disabled_client.post("/_api/hitl/hold-next")
+    assert r.status_code == 403
+    data = r.json()
+    assert data["code"] == "hitl_disabled"
+    assert "hitl.enabled" in data["error"]
+
+
+def test_hold_next_arm_manual_disabled(manual_disabled_client):
+    r = manual_disabled_client.post("/_api/hitl/hold-next")
+    assert r.status_code == 403
+    data = r.json()
+    assert data["code"] == "manual_hold_disabled"
+    assert "manual_hold_next" in data["error"]
+
+
+def test_hold_next_clear(hitl_client):
+    c, *_ = hitl_client
+    c.post("/_api/hitl/hold-next")
+    r = c.delete("/_api/hitl/hold-next")
+    assert r.status_code == 200
+    assert r.json()["status"] == "disarmed"
+    assert c.get("/_api/hitl/hold-next").json()["status"] == "disarmed"
+
+
+def test_hold_next_clear_idempotent(hitl_client):
+    c, *_ = hitl_client
+    r = c.delete("/_api/hitl/hold-next")
+    assert r.status_code == 200
+    assert r.json()["status"] == "disarmed"
+
+
+def test_pending_empty(hitl_client):
+    c, *_ = hitl_client
+    r = c.get("/_api/hitl/pending")
+    assert r.status_code == 200
+    assert r.json()["pending"] == []
+
+
+@pytest.mark.asyncio
+async def test_pending_with_held_request(hitl_client):
+    import httpx
+
+    c, bus, store, app = hitl_client
+    coordinator = app.state.coordinator
+    proposed = _recipe_for_hold("h1")
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as ac:
+        hold_task = asyncio.ensure_future(
+            coordinator.hold("h1", "s1", None, proposed, timeout_s=5.0)
+        )
+        await asyncio.sleep(0.05)
+
+        r = await ac.get("/_api/hitl/pending")
+        data = r.json()
+        assert len(data["pending"]) == 1
+        assert data["pending"][0]["request_id"] == "h1"
+        assert data["pending"][0]["elapsed_seconds"] >= 0.0
+
+        coordinator.cancel("h1", proposed)
+        await hold_task
+
+
+@pytest.mark.asyncio
+async def test_pending_cleared_after_release(hitl_client):
+    import httpx
+
+    c, bus, store, app = hitl_client
+    coordinator = app.state.coordinator
+    proposed = _recipe_for_hold("h2")
+    user_recipe = _recipe_for_hold("h2")
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as ac:
+        hold_task = asyncio.ensure_future(
+            coordinator.hold("h2", "s1", None, proposed, timeout_s=5.0)
+        )
+        await asyncio.sleep(0.05)
+
+        r = await ac.get("/_api/hitl/pending")
+        assert len(r.json()["pending"]) == 1
+
+        coordinator.release("h2", user_recipe)
+        await hold_task
+
+        r = await ac.get("/_api/hitl/pending")
+        assert r.json()["pending"] == []
+
+
+@pytest.mark.asyncio
+async def test_pending_cleared_after_timeout(hitl_client):
+    import httpx
+
+    c, bus, store, app = hitl_client
+    coordinator = app.state.coordinator
+    proposed = _recipe_for_hold("h3")
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as ac:
+        await coordinator.hold("h3", "s1", None, proposed, timeout_s=0.01)
+
+        r = await ac.get("/_api/hitl/pending")
+        assert r.json()["pending"] == []

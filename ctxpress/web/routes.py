@@ -636,6 +636,43 @@ def _build_messages(turn, raw: dict | None) -> tuple[list[dict], int]:
     return messages, current_idx
 
 
+def register_hitl_routes(app, config: Config, coordinator, latch) -> None:
+    @app.get("/_api/hitl/hold-next")
+    async def hold_next_status() -> dict:
+        t = latch.target
+        return {
+            "status": latch.status,
+            "scope": t.scope if t is not None else "global",
+        }
+
+    @app.post("/_api/hitl/hold-next")
+    async def hold_next_arm() -> JSONResponse:
+        if not config.hitl.enabled:
+            return JSONResponse(
+                {"error": "HITL is not enabled. Set hitl.enabled=true.", "code": "hitl_disabled"},
+                403,
+            )
+        if not config.hitl.trigger.manual_hold_next:
+            return JSONResponse(
+                {
+                    "error": "Manual hold-next is not enabled. Set hitl.trigger.manual_hold_next=true.",
+                    "code": "manual_hold_disabled",
+                },
+                403,
+            )
+        latch.arm()
+        return {"status": "armed", "scope": "global"}
+
+    @app.delete("/_api/hitl/hold-next")
+    async def hold_next_clear() -> dict:
+        latch.disarm()
+        return {"status": "disarmed", "scope": "global"}
+
+    @app.get("/_api/hitl/pending")
+    async def pending_list() -> dict:
+        return {"pending": coordinator.snapshot_with_elapsed()}
+
+
 def mount_ui(app) -> None:
     static_dir = Path(__file__).parent / "static" / "dist"
     if static_dir.is_dir() and any(static_dir.iterdir()):
