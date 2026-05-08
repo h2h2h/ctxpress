@@ -8,6 +8,8 @@ client is byte-identical to what we received from upstream.
 
 from __future__ import annotations
 
+import asyncio
+import dataclasses
 import json
 import logging
 import time
@@ -30,6 +32,7 @@ from ctxpress.observe.events import (
 from ctxpress.observe.tokens import build_counter
 from ctxpress.proxy.formats import detect_format
 from ctxpress.proxy.formats.base import PayloadFormat
+from ctxpress.proxy.keepalive import build_keepalive_frame
 from ctxpress.proxy.session import identify_session
 from ctxpress.proxy.sse import SSEParser, UsageAccumulator
 from ctxpress.proxy.upstream import (
@@ -120,7 +123,18 @@ def create_app(config: Config, bus: EventBus, store=None) -> FastAPI:
     # 5. Proxy catch-all (must be last)
     @app.api_route("/{path:path}", methods=_FORWARD_METHODS)
     async def catch_all(path: str, request: Request) -> Response:
-        return await _dispatch(request, path, upstream, analyzer, bus)
+        return await _dispatch(
+            request,
+            path,
+            upstream,
+            analyzer,
+            bus,
+            config=config,
+            coordinator=coordinator,
+            latch=latch,
+            counter=counter,
+            store=store,
+        )
 
     return app
 
@@ -136,6 +150,12 @@ async def _dispatch(
     upstream: UpstreamClient,
     analyzer: PayloadAnalyzer,
     bus: EventBus,
+    *,
+    config: Config | None = None,
+    coordinator: object | None = None,
+    latch: object | None = None,
+    counter: object | None = None,
+    store: object | None = None,
 ) -> Response:
     request_id = uuid.uuid4().hex[:12]
     start_time = time.monotonic()
@@ -214,6 +234,42 @@ async def _dispatch(
         )
     )
 
+    # ---- HITL hold check (M8) ---------------------------------------------
+    should_hold = (
+        config is not None
+        and config.hitl.enabled
+        and parsed is not None
+        and fmt is not None
+        and latch is not None
+        and latch.consume() is not None
+    )
+
+    if should_hold:
+        from ctxpress.budget import context_window_for_model
+
+        return await _hold_and_forward(
+            request_id=request_id,
+            session_id=session_id,
+            parsed=parsed,
+            fmt=fmt,
+            fmt_name=fmt_name,
+            body_bytes=body_bytes,
+            method=method,
+            url=target_url,
+            headers=fwd_headers,
+            params=query,
+            model=model,
+            is_streaming=is_streaming,
+            upstream=upstream,
+            bus=bus,
+            start_time=start_time,
+            counter=counter,
+            config=config,
+            coordinator=coordinator,
+            store=store,
+            context_window=context_window_for_model(model, config.context_window),
+        )
+
     # ---- Forward to upstream ----------------------------------------------
     try:
         if is_streaming and fmt is not None:
@@ -258,6 +314,489 @@ async def _dispatch(
             status_code=502,
             media_type="application/json",
         )
+
+
+# ---------------------------------------------------------------------------
+# HITL hold + rewrite + forward (M8)
+# ---------------------------------------------------------------------------
+
+
+def _build_review(
+    request_id: str,
+    session_id: str,
+    parsed: dict,
+    fmt_name: str,
+    model: str,
+    counter: object,
+    config: Config,
+    context_window: int,
+):
+    from ctxpress.blocks.compact import build_compact_view
+    from ctxpress.blocks.grouper import group_atoms
+    from ctxpress.proxy.hold import PendingReview
+    from ctxpress.recipe.apply import apply_recipe
+    from ctxpress.recipe.model import Recipe, RecipeMetadata
+    from ctxpress.recipe.propose import propose_recipe
+
+    atoms = group_atoms(parsed, fmt_name, request_id, session_id, counter)
+    compact_groups = build_compact_view(atoms)
+    proposed_levels = propose_recipe(
+        atoms,
+        context_window,
+        counter,
+        threshold_hard=config.auto.threshold_hard,
+        threshold_soft=config.auto.threshold_soft,
+    )
+    preview_result = apply_recipe(parsed, fmt_name, atoms, proposed_levels, set(), counter)
+
+    proposed_recipe = Recipe(
+        recipe_id=f"rcp:{uuid.uuid4().hex[:12]}",
+        request_id=request_id,
+        conversation_id=None,
+        session_id=session_id,
+        base_request_id=request_id,
+        block_levels=proposed_levels,
+        metadata=RecipeMetadata(
+            source="auto",
+            proposed_at=time.time(),
+            finalized_at=None,
+            estimated_tokens_in=preview_result.rewritten_tokens,
+            estimated_tokens_saved=preview_result.estimated_tokens_saved,
+            apply_status="not_applied",
+        ),
+        pinned_atoms=set(),
+        operations=[],
+    )
+
+    review = PendingReview(
+        request_id=request_id,
+        session_id=session_id,
+        conversation_id=None,
+        format=fmt_name,
+        model=model,
+        proposed_recipe=proposed_recipe,
+        atoms=atoms,
+        compact_groups=compact_groups,
+        preview={"estimated_tokens_saved": preview_result.estimated_tokens_saved},
+    )
+    return proposed_recipe, review, atoms
+
+
+def _finalize_recipe(outcome, proposed_recipe):
+    recipe = outcome.recipe
+    if outcome.status == "timed_out":
+        recipe = dataclasses.replace(
+            recipe,
+            metadata=dataclasses.replace(
+                recipe.metadata,
+                source="hitl_fallback",
+                finalized_at=time.time(),
+            ),
+        )
+    return recipe
+
+
+def _apply_recipe_to_body(parsed, fmt_name, atoms, recipe, body_bytes, counter):
+    from ctxpress.recipe.apply import apply_recipe
+
+    original_tokens = sum(a.tokens for a in atoms)
+    try:
+        result = apply_recipe(
+            parsed,
+            fmt_name,
+            atoms,
+            recipe.block_levels,
+            recipe.pinned_atoms,
+            counter,
+        )
+        effective = json.dumps(result.rewritten, ensure_ascii=False).encode("utf-8")
+        return effective, result.rewritten_tokens, result.estimated_tokens_saved, False
+    except Exception:
+        _log.exception("HITL apply failed for %s, transparent forward", recipe.request_id)
+        return body_bytes, original_tokens, 0, True
+
+
+def _record_recipe(recipe, store):
+    if store is None:
+        return
+    try:
+        store.write_recipe(recipe)
+    except Exception:
+        _log.exception("recipe persistence failed for %s", recipe.recipe_id)
+
+
+def _make_502(request_id: str, start_time: float, bus: EventBus, exc: Exception) -> Response:
+    bus.emit(
+        RequestEnd(
+            request_id=request_id,
+            timestamp=time.time(),
+            duration_ms=(time.monotonic() - start_time) * 1000.0,
+            status_code=502,
+            usage=None,
+            response_text_chars=0,
+            error=f"{type(exc).__name__}: {exc}",
+        )
+    )
+    return Response(
+        content=json.dumps({"error": {"type": "ctxpress_upstream_error", "message": str(exc)}}),
+        status_code=502,
+        media_type="application/json",
+    )
+
+
+async def _hold_and_forward(
+    *,
+    request_id: str,
+    session_id: str,
+    parsed: dict,
+    fmt: object,
+    fmt_name: str,
+    body_bytes: bytes,
+    method: str,
+    url: str,
+    headers: list[tuple[str, str]],
+    params: dict[str, str],
+    model: str,
+    is_streaming: bool,
+    upstream: UpstreamClient,
+    bus: EventBus,
+    start_time: float,
+    counter: object,
+    config: Config,
+    coordinator: object,
+    store: object | None,
+    context_window: int,
+) -> Response:
+    try:
+        proposed_recipe, review, atoms = _build_review(
+            request_id,
+            session_id,
+            parsed,
+            fmt_name,
+            model,
+            counter,
+            config,
+            context_window,
+        )
+    except Exception:
+        _log.exception("HITL review construction failed for %s, transparent forward", request_id)
+        try:
+            if is_streaming:
+                return await _forward_streaming(
+                    request_id=request_id,
+                    method=method,
+                    url=url,
+                    headers=headers,
+                    params=params,
+                    body=body_bytes,
+                    fmt_name=fmt_name,
+                    upstream=upstream,
+                    bus=bus,
+                    start_time=start_time,
+                )
+            return await _forward_buffered(
+                request_id=request_id,
+                method=method,
+                url=url,
+                headers=headers,
+                params=params,
+                body=body_bytes,
+                fmt_name=fmt_name,
+                upstream=upstream,
+                bus=bus,
+                start_time=start_time,
+            )
+        except httpx.HTTPError as exc:
+            return _make_502(request_id, start_time, bus, exc)
+
+    _log.info("HITL hold for %s (streaming=%s)", request_id, is_streaming)
+
+    if is_streaming:
+        return await _hold_and_forward_streaming(
+            request_id=request_id,
+            parsed=parsed,
+            fmt_name=fmt_name,
+            body_bytes=body_bytes,
+            method=method,
+            url=url,
+            headers=headers,
+            params=params,
+            atoms=atoms,
+            proposed_recipe=proposed_recipe,
+            review=review,
+            config=config,
+            coordinator=coordinator,
+            store=store,
+            upstream=upstream,
+            bus=bus,
+            start_time=start_time,
+            counter=counter,
+        )
+
+    return await _hold_and_forward_buffered(
+        request_id=request_id,
+        parsed=parsed,
+        fmt_name=fmt_name,
+        body_bytes=body_bytes,
+        method=method,
+        url=url,
+        headers=headers,
+        params=params,
+        atoms=atoms,
+        proposed_recipe=proposed_recipe,
+        review=review,
+        config=config,
+        coordinator=coordinator,
+        store=store,
+        upstream=upstream,
+        bus=bus,
+        start_time=start_time,
+        counter=counter,
+    )
+
+
+async def _hold_and_forward_buffered(
+    *,
+    request_id,
+    parsed,
+    fmt_name,
+    body_bytes,
+    method,
+    url,
+    headers,
+    params,
+    atoms,
+    proposed_recipe,
+    review,
+    config,
+    coordinator,
+    store,
+    upstream,
+    bus,
+    start_time,
+    counter,
+):
+    outcome = await coordinator.hold_with_outcome(
+        request_id,
+        review.session_id,
+        None,
+        proposed_recipe,
+        timeout_s=config.hitl.hold_timeout_seconds,
+        review=review,
+    )
+
+    if outcome.status == "cancelled":
+        _log.info("HITL cancelled for %s, transparent forward", request_id)
+        try:
+            return await _forward_buffered(
+                request_id=request_id,
+                method=method,
+                url=url,
+                headers=headers,
+                params=params,
+                body=body_bytes,
+                fmt_name=fmt_name,
+                upstream=upstream,
+                bus=bus,
+                start_time=start_time,
+            )
+        except httpx.HTTPError as exc:
+            return _make_502(request_id, start_time, bus, exc)
+
+    recipe = _finalize_recipe(outcome, proposed_recipe)
+    effective_body, rewritten_tokens, saved, fallback = _apply_recipe_to_body(
+        parsed, fmt_name, atoms, recipe, body_bytes, counter
+    )
+
+    final_recipe = dataclasses.replace(
+        recipe,
+        metadata=dataclasses.replace(
+            recipe.metadata,
+            finalized_at=time.time(),
+            apply_status="fallback_transparent" if fallback else "applied",
+            estimated_tokens_in=rewritten_tokens,
+            estimated_tokens_saved=saved,
+        ),
+    )
+    _log.info(
+        "HITL %s for %s: saved=%d fallback=%s",
+        outcome.status,
+        request_id,
+        saved,
+        fallback,
+    )
+    _record_recipe(final_recipe, store)
+
+    try:
+        return await _forward_buffered(
+            request_id=request_id,
+            method=method,
+            url=url,
+            headers=headers,
+            params=params,
+            body=effective_body,
+            fmt_name=fmt_name,
+            upstream=upstream,
+            bus=bus,
+            start_time=start_time,
+        )
+    except httpx.HTTPError as exc:
+        return _make_502(request_id, start_time, bus, exc)
+
+
+async def _hold_and_forward_streaming(
+    *,
+    request_id,
+    parsed,
+    fmt_name,
+    body_bytes,
+    method,
+    url,
+    headers,
+    params,
+    atoms,
+    proposed_recipe,
+    review,
+    config,
+    coordinator,
+    store,
+    upstream,
+    bus,
+    start_time,
+    counter,
+):
+    ping_interval = config.hitl.ping_interval_seconds
+    ping_frame = build_keepalive_frame(fmt_name)
+
+    hold_fut = asyncio.ensure_future(
+        coordinator.hold_with_outcome(
+            request_id,
+            review.session_id,
+            None,
+            proposed_recipe,
+            timeout_s=config.hitl.hold_timeout_seconds,
+            review=review,
+        )
+    )
+
+    async def stream_with_hold():
+        try:
+            while not hold_fut.done():
+                yield ping_frame
+                done, _ = await asyncio.wait({hold_fut}, timeout=ping_interval)
+                if not done:
+                    continue
+                break
+
+            outcome = hold_fut.result()
+        except asyncio.CancelledError:
+            if not hold_fut.done():
+                hold_fut.cancel()
+            try:
+                await hold_fut
+            except (asyncio.CancelledError, Exception):
+                pass
+            return
+        except Exception:
+            _log.exception("HITL hold failed (streaming) for %s", request_id)
+            effective_body = body_bytes
+            outcome = None
+        else:
+            if outcome is not None and outcome.status == "cancelled":
+                _log.info("HITL cancelled (streaming) for %s, transparent forward", request_id)
+                effective_body = body_bytes
+            elif outcome is not None:
+                recipe = _finalize_recipe(outcome, proposed_recipe)
+                effective_body, rewritten_tokens, saved, fallback = _apply_recipe_to_body(
+                    parsed,
+                    fmt_name,
+                    atoms,
+                    recipe,
+                    body_bytes,
+                    counter,
+                )
+                final_recipe = dataclasses.replace(
+                    recipe,
+                    metadata=dataclasses.replace(
+                        recipe.metadata,
+                        finalized_at=time.time(),
+                        apply_status="fallback_transparent" if fallback else "applied",
+                        estimated_tokens_in=rewritten_tokens,
+                        estimated_tokens_saved=saved,
+                    ),
+                )
+                _log.info(
+                    "HITL %s (streaming) for %s: saved=%d fallback=%s",
+                    outcome.status,
+                    request_id,
+                    saved,
+                    fallback,
+                )
+                _record_recipe(final_recipe, store)
+            else:
+                effective_body = body_bytes
+
+        try:
+            req = upstream.client.build_request(
+                method,
+                url,
+                headers=headers,
+                content=effective_body,
+                params=params,
+            )
+            resp = await upstream.client.send(req, stream=True)
+        except httpx.HTTPError as exc:
+            bus.emit(
+                RequestEnd(
+                    request_id=request_id,
+                    timestamp=time.time(),
+                    duration_ms=(time.monotonic() - start_time) * 1000.0,
+                    status_code=502,
+                    usage=None,
+                    response_text_chars=0,
+                    error=f"{type(exc).__name__}: {exc}",
+                )
+            )
+            yield json.dumps(
+                {"error": {"type": "ctxpress_upstream_error", "message": str(exc)}}
+            ).encode()
+            return
+
+        parser = SSEParser()
+        accum = UsageAccumulator(fmt_name)
+
+        try:
+            async for chunk in resp.aiter_raw():
+                yield chunk
+                try:
+                    for ev in parser.feed(chunk):
+                        accum.feed_event(ev)
+                except Exception:
+                    pass
+        finally:
+            try:
+                await resp.aclose()
+            except Exception:
+                pass
+            duration_ms = (time.monotonic() - start_time) * 1000.0
+            bus.emit(
+                RequestEnd(
+                    request_id=request_id,
+                    timestamp=time.time(),
+                    duration_ms=duration_ms,
+                    status_code=resp.status_code,
+                    usage=accum.snapshot(),
+                    response_text_chars=accum.text_chars,
+                    response_preview=accum.preview,
+                    error=(None if 200 <= resp.status_code < 400 else f"http_{resp.status_code}"),
+                )
+            )
+
+    return StreamingResponse(
+        stream_with_hold(),
+        status_code=200,
+        media_type="text/event-stream",
+    )
 
 
 # ---------------------------------------------------------------------------

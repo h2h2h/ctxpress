@@ -461,3 +461,119 @@ def test_write_ahead_delete_sessions_barrier(db_path: Path) -> None:
     ).fetchone()
     assert row[0] == 1
     verify_store.close()
+
+
+def test_write_recipe_applied(store: SqliteStore) -> None:
+    from ctxpress.recipe.model import AtomId, Level, Recipe, RecipeMetadata
+
+    recipe = Recipe(
+        recipe_id="rcp:test001",
+        request_id="req001",
+        conversation_id=None,
+        session_id="sess001",
+        base_request_id="req001",
+        block_levels={AtomId("atom:a1"): Level.L4_STUB, AtomId("atom:a2"): Level.L3_FULL},
+        metadata=RecipeMetadata(
+            source="hitl_user",
+            proposed_at=1000.0,
+            finalized_at=1001.0,
+            estimated_tokens_in=500,
+            estimated_tokens_saved=200,
+            apply_status="applied",
+        ),
+        pinned_atoms=set(),
+        operations=[],
+    )
+    store.write_recipe(recipe)
+
+    row = store._conn.execute(
+        "SELECT * FROM recipes WHERE recipe_id = ?", ("rcp:test001",)
+    ).fetchone()
+    assert row is not None
+
+    cols = [desc[0] for desc in store._conn.execute("SELECT * FROM recipes LIMIT 0").description]
+    d = dict(zip(cols, row, strict=True))
+    assert d["request_id"] == "req001"
+    assert d["source"] == "hitl_user"
+    assert d["apply_status"] == "applied"
+    assert d["estimated_tokens_in"] == 500
+    assert d["estimated_tokens_saved"] == 200
+
+    rj = json.loads(d["recipe_json"])
+    assert "atom:a1" in rj["block_levels"]
+    assert rj["block_levels"]["atom:a1"] == 4
+
+
+def test_write_recipe_fallback_transparent(store: SqliteStore) -> None:
+    from ctxpress.recipe.model import AtomId, Level, Recipe, RecipeMetadata
+
+    recipe = Recipe(
+        recipe_id="rcp:test002",
+        request_id="req002",
+        conversation_id=None,
+        session_id="sess002",
+        base_request_id="req002",
+        block_levels={AtomId("atom:b1"): Level.L3_FULL},
+        metadata=RecipeMetadata(
+            source="hitl_fallback",
+            proposed_at=2000.0,
+            finalized_at=2003.0,
+            estimated_tokens_in=1000,
+            estimated_tokens_saved=0,
+            apply_status="fallback_transparent",
+        ),
+        pinned_atoms=set(),
+        operations=[],
+    )
+    store.write_recipe(recipe)
+
+    row = store._conn.execute(
+        "SELECT apply_status, estimated_tokens_saved FROM recipes WHERE recipe_id = ?",
+        ("rcp:test002",),
+    ).fetchone()
+    assert row is not None
+    assert row[0] == "fallback_transparent"
+    assert row[1] == 0
+
+
+def test_write_recipe_upsert(store: SqliteStore) -> None:
+    import dataclasses as dc
+
+    from ctxpress.recipe.model import Recipe, RecipeMetadata
+
+    recipe = Recipe(
+        recipe_id="rcp:upsert",
+        request_id="req_upsert",
+        conversation_id=None,
+        session_id="sess_upsert",
+        base_request_id="req_upsert",
+        block_levels={},
+        metadata=RecipeMetadata(
+            source="auto",
+            proposed_at=3000.0,
+            finalized_at=None,
+            estimated_tokens_in=100,
+            estimated_tokens_saved=0,
+            apply_status="not_applied",
+        ),
+    )
+    store.write_recipe(recipe)
+
+    updated = dc.replace(
+        recipe,
+        metadata=dc.replace(
+            recipe.metadata,
+            finalized_at=3001.0,
+            apply_status="applied",
+            estimated_tokens_saved=50,
+        ),
+    )
+    store.write_recipe(updated)
+
+    row = store._conn.execute(
+        "SELECT apply_status, finalized_at, estimated_tokens_saved FROM recipes WHERE recipe_id = ?",
+        ("rcp:upsert",),
+    ).fetchone()
+    assert row[0] == "applied"
+    assert row[1] == 3001.0
+    assert row[2] == 50

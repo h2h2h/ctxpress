@@ -65,6 +65,14 @@ def used_tokens(turn: TurnRecord | None, analysis: PayloadAnalysis | None) -> in
     return 0
 
 
+def context_window_for_model(
+    model: str,
+    cfg: ContextWindowConfig | None,
+) -> int:
+    """Resolve the budget cap from a model string (no TurnRecord needed)."""
+    return _resolve_cw(model.lower(), cfg)
+
+
 def context_window(
     turn: TurnRecord | None,
     cfg: ContextWindowConfig | None,
@@ -74,8 +82,11 @@ def context_window(
     Priority: per-model override (config) → built-in model heuristic →
     config default → 200,000.
     """
-    model = (turn.model if turn else "") or ""
-    model_l = model.lower()
+    model_l = ((turn.model if turn else "") or "").lower()
+    return _resolve_cw(model_l, cfg)
+
+
+def _resolve_cw(model_l: str, cfg: ContextWindowConfig | None) -> int:
 
     # 1. User-configured per-model prefix override.
     if cfg is not None and cfg.per_model_prefix:

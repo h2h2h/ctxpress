@@ -20,7 +20,7 @@ import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from ctxpress.config import Config, ListenConfig, UpstreamConfig
+from ctxpress.config import Config, HitlConfig, ListenConfig, UpstreamConfig
 from ctxpress.observe.bus import EventBus
 from ctxpress.observe.events import RequestEnd, RequestStart
 from ctxpress.proxy.server import create_app
@@ -85,6 +85,27 @@ def _make_upstream(recorder: _Recorder) -> FastAPI:
                     "output_tokens": 7,
                     "cache_read_input_tokens": 30,
                 },
+            }
+        )
+
+    @app.post("/v1/chat/completions")
+    async def openai_chat(request: Request):
+        body = await request.body()
+        recorder.bodies.append(body)
+        recorder.headers.append(dict(request.headers))
+        return JSONResponse(
+            {
+                "id": "chatcmpl-1",
+                "object": "chat.completion",
+                "model": "gpt-4o",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "hello"},
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {"prompt_tokens": 30, "completion_tokens": 5, "total_tokens": 35},
             }
         )
 
@@ -275,3 +296,1071 @@ def test_events_emitted_for_lifecycle(proxy_with_recorder):
     # The streamed text fragments are captured into a preview so the
     # inspector can show what the assistant actually said this turn.
     assert e.response_preview == "hi"
+
+
+# ---------------------------------------------------------------------------
+# M8: HITL proxy rewrite E2E
+# ---------------------------------------------------------------------------
+
+_ANTHROPIC_BODY = {
+    "model": "claude-sonnet-4",
+    "system": "you are testing",
+    "messages": [
+        {"role": "user", "content": "hello from user"},
+        {"role": "assistant", "content": "hi from assistant"},
+        {"role": "user", "content": "the last user message"},
+    ],
+    "max_tokens": 16,
+}
+
+_OPENAI_BODY = {
+    "model": "gpt-4o",
+    "messages": [
+        {"role": "system", "content": "you are testing"},
+        {"role": "user", "content": "hello from user"},
+        {"role": "assistant", "content": "hi from assistant"},
+        {"role": "user", "content": "the last user message"},
+    ],
+    "max_tokens": 16,
+}
+
+
+@pytest.fixture
+def hitl_proxy(upstream_recorder):
+    rec, upstream_url = upstream_recorder
+    bus = EventBus()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=_free_port()),
+        upstream=UpstreamConfig(url=upstream_url),
+        hitl=HitlConfig(enabled=True, hold_timeout_seconds=3),
+    )
+    captured: list = []
+    bus.add_callback(captured.append)
+
+    app = create_app(cfg, bus)
+    server = _ServerThread(app, cfg.listen.host, cfg.listen.port)
+    server.start()
+    _wait_for_port(cfg.listen.host, cfg.listen.port)
+
+    try:
+        yield {
+            "rec": rec,
+            "upstream": upstream_url,
+            "proxy_url": f"http://{cfg.listen.host}:{cfg.listen.port}",
+            "events": captured,
+            "app": app,
+        }
+    finally:
+        server.stop()
+        server.join(timeout=5.0)
+
+
+def _anthropic_request_body(extra_messages=None):
+    body = dict(_ANTHROPIC_BODY)
+    msgs = list(body["messages"])
+    if extra_messages:
+        msgs.extend(extra_messages)
+    body["messages"] = msgs
+    return json.dumps(body).encode("utf-8")
+
+
+def _openai_request_body(extra_messages=None):
+    body = dict(_OPENAI_BODY)
+    msgs = list(body["messages"])
+    if extra_messages:
+        msgs.extend(extra_messages)
+    body["messages"] = msgs
+    return json.dumps(body).encode("utf-8")
+
+
+def _arm_latch(proxy_url):
+    r = httpx.post(proxy_url + "/_api/hitl/hold-next", timeout=5.0)
+    assert r.status_code == 200
+    assert r.json()["status"] == "armed"
+
+
+def _get_pending_request_id(proxy_url):
+    deadline = time.time() + 2.0
+    while time.time() < deadline:
+        r = httpx.get(proxy_url + "/_api/hitl/pending", timeout=5.0)
+        pending = r.json().get("pending", [])
+        if pending:
+            return pending[0]["request_id"]
+        time.sleep(0.05)
+    return None
+
+
+def test_armed_streaming_hold_release_edited_recipe(hitl_proxy):
+    ctx = hitl_proxy
+    _arm_latch(ctx["proxy_url"])
+
+    body = json.dumps(
+        {
+            "model": "claude-sonnet-4",
+            "system": "you stream",
+            "messages": [
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": "hello"},
+                {"role": "user", "content": "bye"},
+                {"role": "assistant", "content": "see ya"},
+                {"role": "user", "content": "more"},
+                {"role": "assistant", "content": "more back"},
+                {"role": "user", "content": "last user msg"},
+            ],
+            "max_tokens": 16,
+            "stream": True,
+        }
+    ).encode("utf-8")
+
+    proxy_url = ctx["proxy_url"]
+
+    t_done = threading.Event()
+
+    def _send():
+        with (
+            httpx.Client(timeout=20.0) as client,
+            client.stream(
+                "POST",
+                proxy_url + "/v1/messages",
+                content=body,
+                headers={"content-type": "application/json"},
+            ) as r,
+        ):
+            chunks = b"".join(r.iter_raw())
+            assert r.status_code == 200
+            assert b"event: ping" in chunks or b"event: message_start" in chunks
+            assert b"event: message_start" in chunks
+            assert b"event: message_stop" in chunks
+        t_done.set()
+
+    threading.Thread(target=_send, daemon=True).start()
+
+    rid = _get_pending_request_id(proxy_url)
+    assert rid is not None, "streaming request should be held"
+
+    detail = httpx.get(proxy_url + f"/_api/hitl/pending/{rid}", timeout=5.0).json()
+    unprotected = [a for a in detail["atoms"] if not a["protected"]]
+    assert len(unprotected) >= 1
+
+    target_atom = unprotected[0]
+    release_body = {
+        "block_levels": {target_atom["atom_id"]: "L4_STUB"},
+        "pinned_atoms": [],
+        "operations": [],
+    }
+
+    release_r = httpx.post(
+        proxy_url + f"/_api/hitl/{rid}/release",
+        json=release_body,
+        timeout=5.0,
+    )
+    assert release_r.status_code == 200
+    t_done.wait(timeout=10.0)
+
+    upstream_body = ctx["rec"].bodies[-1]
+    assert upstream_body != body
+    assert b"[ctxpress stub" in upstream_body
+
+
+def test_hold_next_consumed_only_once(hitl_proxy):
+    ctx = hitl_proxy
+    _arm_latch(ctx["proxy_url"])
+
+    body1 = _anthropic_request_body()
+    proxy_url = ctx["proxy_url"]
+
+    def _send(b):
+        return httpx.post(
+            proxy_url + "/v1/messages",
+            content=b,
+            headers={"content-type": "application/json"},
+            timeout=10.0,
+        )
+
+    t1_done = threading.Event()
+    t1_result = [None]
+
+    def _t1():
+        t1_result[0] = _send(body1)
+        t1_done.set()
+
+    threading.Thread(target=_t1, daemon=True).start()
+
+    rid = _get_pending_request_id(proxy_url)
+    assert rid is not None
+
+    body2 = _anthropic_request_body()
+    r2 = _send(body2)
+    assert r2.status_code == 200
+    assert ctx["rec"].bodies[-1] == body2
+
+    release_r = httpx.post(
+        proxy_url + f"/_api/hitl/{rid}/release",
+        json={"block_levels": {}, "pinned_atoms": [], "operations": []},
+        timeout=5.0,
+    )
+    assert release_r.status_code == 200
+    t1_done.wait(timeout=5.0)
+
+
+def test_hold_release_edited_recipe_upstream_receives_rewritten(hitl_proxy):
+    ctx = hitl_proxy
+    _arm_latch(ctx["proxy_url"])
+
+    body = _anthropic_request_body(
+        [
+            {"role": "assistant", "content": "mid assistant msg"},
+            {"role": "user", "content": "mid user msg"},
+            {"role": "assistant", "content": "another asst"},
+            {"role": "user", "content": "another user"},
+            {"role": "assistant", "content": "more asst"},
+            {"role": "user", "content": "more user"},
+        ]
+    )
+    proxy_url = ctx["proxy_url"]
+
+    t_done = threading.Event()
+
+    def _send():
+        r = httpx.post(
+            proxy_url + "/v1/messages",
+            content=body,
+            headers={"content-type": "application/json"},
+            timeout=10.0,
+        )
+        assert r.status_code == 200
+        t_done.set()
+
+    threading.Thread(target=_send, daemon=True).start()
+
+    rid = _get_pending_request_id(proxy_url)
+    assert rid is not None
+
+    detail = httpx.get(proxy_url + f"/_api/hitl/pending/{rid}", timeout=5.0).json()
+    unprotected = [a for a in detail["atoms"] if not a["protected"]]
+    assert len(unprotected) >= 1
+
+    target_atom = unprotected[0]
+    release_body = {
+        "block_levels": {target_atom["atom_id"]: "L4_STUB"},
+        "pinned_atoms": [],
+        "operations": [],
+    }
+
+    release_r = httpx.post(
+        proxy_url + f"/_api/hitl/{rid}/release",
+        json=release_body,
+        timeout=5.0,
+    )
+    assert release_r.status_code == 200
+    t_done.wait(timeout=5.0)
+
+    upstream_body = ctx["rec"].bodies[-1]
+    assert upstream_body != body
+    assert b"[ctxpress stub" in upstream_body
+
+
+def test_hold_use_auto_upstream_receives_proposed(hitl_proxy):
+    ctx = hitl_proxy
+    _arm_latch(ctx["proxy_url"])
+
+    body = _anthropic_request_body(
+        [
+            {"role": "assistant", "content": "padding assistant"},
+            {"role": "user", "content": "padding user"},
+        ]
+    )
+    proxy_url = ctx["proxy_url"]
+
+    t_done = threading.Event()
+
+    def _send():
+        r = httpx.post(
+            proxy_url + "/v1/messages",
+            content=body,
+            headers={"content-type": "application/json"},
+            timeout=10.0,
+        )
+        assert r.status_code == 200
+        t_done.set()
+
+    threading.Thread(target=_send, daemon=True).start()
+
+    rid = _get_pending_request_id(proxy_url)
+    assert rid is not None
+
+    use_auto_r = httpx.post(
+        proxy_url + f"/_api/hitl/{rid}/use-auto",
+        timeout=5.0,
+    )
+    assert use_auto_r.status_code == 200
+    t_done.wait(timeout=5.0)
+
+    upstream_body = ctx["rec"].bodies[-1]
+    upstream_parsed = json.loads(upstream_body)
+    assert upstream_parsed["model"] == "claude-sonnet-4"
+
+
+def test_hold_timeout_upstream_receives_fallback(hitl_proxy):
+    ctx = hitl_proxy
+    _arm_latch(ctx["proxy_url"])
+
+    body = _anthropic_request_body(
+        [
+            {"role": "assistant", "content": "padding"},
+            {"role": "user", "content": "padding"},
+        ]
+    )
+    proxy_url = ctx["proxy_url"]
+
+    t_done = threading.Event()
+
+    def _send():
+        r = httpx.post(
+            proxy_url + "/v1/messages",
+            content=body,
+            headers={"content-type": "application/json"},
+            timeout=10.0,
+        )
+        assert r.status_code == 200
+        t_done.set()
+
+    threading.Thread(target=_send, daemon=True).start()
+
+    rid = _get_pending_request_id(proxy_url)
+    assert rid is not None
+
+    t_done.wait(timeout=5.0)
+
+    assert len(ctx["rec"].bodies) >= 1
+    upstream_body = ctx["rec"].bodies[-1]
+    upstream_parsed = json.loads(upstream_body)
+    assert upstream_parsed["model"] == "claude-sonnet-4"
+
+
+def test_apply_failure_fallback_transparent(hitl_proxy):
+    ctx = hitl_proxy
+    _arm_latch(ctx["proxy_url"])
+
+    body = _anthropic_request_body(
+        [
+            {"role": "assistant", "content": "padding"},
+            {"role": "user", "content": "padding"},
+        ]
+    )
+    proxy_url = ctx["proxy_url"]
+
+    t_done = threading.Event()
+
+    def _send():
+        r = httpx.post(
+            proxy_url + "/v1/messages",
+            content=body,
+            headers={"content-type": "application/json"},
+            timeout=10.0,
+        )
+        assert r.status_code == 200
+        t_done.set()
+
+    threading.Thread(target=_send, daemon=True).start()
+
+    rid = _get_pending_request_id(proxy_url)
+    assert rid is not None
+
+    detail = httpx.get(proxy_url + f"/_api/hitl/pending/{rid}", timeout=5.0).json()
+    protected_atoms = [a for a in detail["atoms"] if a["protected"]]
+    assert len(protected_atoms) >= 1
+
+    target_atom = protected_atoms[0]
+    release_bad = httpx.post(
+        proxy_url + f"/_api/hitl/{rid}/release",
+        json={
+            "block_levels": {target_atom["atom_id"]: "L4_STUB"},
+            "pinned_atoms": [],
+            "operations": [],
+        },
+        timeout=5.0,
+    )
+    assert release_bad.status_code == 400
+    assert release_bad.json()["code"] == "protected_atom"
+
+    release_ok = httpx.post(
+        proxy_url + f"/_api/hitl/{rid}/release",
+        json={"block_levels": {}, "pinned_atoms": [], "operations": []},
+        timeout=5.0,
+    )
+    assert release_ok.status_code == 200
+    t_done.wait(timeout=5.0)
+
+    upstream_body = ctx["rec"].bodies[-1]
+    assert upstream_body == body
+
+
+def test_review_construction_failure_fallback_transparent(hitl_proxy):
+    ctx = hitl_proxy
+    _arm_latch(ctx["proxy_url"])
+
+    body = b"not json at all but with json content type"
+
+    r = httpx.post(
+        ctx["proxy_url"] + "/v1/messages",
+        content=body,
+        headers={"content-type": "text/plain"},
+        timeout=10.0,
+    )
+    assert r.status_code == 200
+    assert ctx["rec"].bodies[-1] == body
+
+    r2 = httpx.get(ctx["proxy_url"] + "/_api/hitl/hold-next", timeout=5.0)
+    assert r2.json()["status"] == "armed"
+
+
+def test_parse_failure_latch_not_consumed(hitl_proxy):
+    ctx = hitl_proxy
+    _arm_latch(ctx["proxy_url"])
+
+    r = httpx.post(
+        ctx["proxy_url"] + "/v1/messages",
+        content=b"",
+        headers={"content-type": "application/json"},
+        timeout=10.0,
+    )
+    assert r.status_code == 200
+
+    r2 = httpx.get(ctx["proxy_url"] + "/_api/hitl/hold-next", timeout=5.0)
+    assert r2.json()["status"] == "armed"
+
+
+def test_openai_synthetic_hold_release(hitl_proxy):
+    ctx = hitl_proxy
+    _arm_latch(ctx["proxy_url"])
+
+    body = _openai_request_body(
+        [
+            {"role": "assistant", "content": "padding asst"},
+            {"role": "user", "content": "padding user"},
+            {"role": "assistant", "content": "more padding"},
+            {"role": "user", "content": "more user"},
+            {"role": "assistant", "content": "even more"},
+            {"role": "user", "content": "even more user"},
+        ]
+    )
+    proxy_url = ctx["proxy_url"]
+
+    t_done = threading.Event()
+
+    def _send():
+        r = httpx.post(
+            proxy_url + "/v1/chat/completions",
+            content=body,
+            headers={"content-type": "application/json"},
+            timeout=10.0,
+        )
+        assert r.status_code == 200
+        t_done.set()
+
+    threading.Thread(target=_send, daemon=True).start()
+
+    rid = _get_pending_request_id(proxy_url)
+    assert rid is not None
+
+    detail = httpx.get(proxy_url + f"/_api/hitl/pending/{rid}", timeout=5.0).json()
+    unprotected = [a for a in detail["atoms"] if not a["protected"]]
+    assert len(unprotected) >= 1
+
+    target_atom = unprotected[0]
+    release_body = {
+        "block_levels": {target_atom["atom_id"]: "L1_PREVIEW"},
+        "pinned_atoms": [],
+        "operations": [],
+    }
+
+    release_r = httpx.post(
+        proxy_url + f"/_api/hitl/{rid}/release",
+        json=release_body,
+        timeout=5.0,
+    )
+    assert release_r.status_code == 200
+    t_done.wait(timeout=5.0)
+
+    upstream_body = ctx["rec"].bodies[-1]
+    assert upstream_body != body
+    assert b"[ctxpress preview" in upstream_body
+
+
+def test_pending_cleaned_after_release(hitl_proxy):
+    ctx = hitl_proxy
+    _arm_latch(ctx["proxy_url"])
+
+    body = _anthropic_request_body()
+    proxy_url = ctx["proxy_url"]
+
+    t_done = threading.Event()
+
+    def _send():
+        r = httpx.post(
+            proxy_url + "/v1/messages",
+            content=body,
+            headers={"content-type": "application/json"},
+            timeout=10.0,
+        )
+        assert r.status_code == 200
+        t_done.set()
+
+    threading.Thread(target=_send, daemon=True).start()
+
+    rid = _get_pending_request_id(proxy_url)
+    assert rid is not None
+
+    release_r = httpx.post(
+        proxy_url + f"/_api/hitl/{rid}/release",
+        json={"block_levels": {}, "pinned_atoms": [], "operations": []},
+        timeout=5.0,
+    )
+    assert release_r.status_code == 200
+    t_done.wait(timeout=5.0)
+
+    r = httpx.get(proxy_url + "/_api/hitl/pending", timeout=5.0)
+    assert r.json()["pending"] == []
+
+
+def test_pending_cleaned_after_timeout(hitl_proxy):
+    ctx = hitl_proxy
+    _arm_latch(ctx["proxy_url"])
+
+    body = _anthropic_request_body()
+    proxy_url = ctx["proxy_url"]
+
+    t_done = threading.Event()
+
+    def _send():
+        r = httpx.post(
+            proxy_url + "/v1/messages",
+            content=body,
+            headers={"content-type": "application/json"},
+            timeout=10.0,
+        )
+        assert r.status_code == 200
+        t_done.set()
+
+    threading.Thread(target=_send, daemon=True).start()
+
+    rid = _get_pending_request_id(proxy_url)
+    assert rid is not None
+
+    t_done.wait(timeout=5.0)
+
+    deadline = time.time() + 2.0
+    while time.time() < deadline:
+        r = httpx.get(proxy_url + "/_api/hitl/pending", timeout=5.0)
+        if not r.json()["pending"]:
+            break
+        time.sleep(0.05)
+    else:
+        r = httpx.get(proxy_url + "/_api/hitl/pending", timeout=5.0)
+        assert r.json()["pending"] == []
+
+
+def _wait_for_request_end(events, timeout=5.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if any(isinstance(e, RequestEnd) for e in events):
+            return [e for e in events if isinstance(e, RequestEnd)][-1]
+        time.sleep(0.05)
+    return None
+
+
+def test_streaming_timeout_fallback_and_cleanup(hitl_proxy):
+    ctx = hitl_proxy
+    _arm_latch(ctx["proxy_url"])
+
+    body = json.dumps(
+        {
+            "model": "claude-sonnet-4",
+            "system": "you stream",
+            "messages": [
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": "hello"},
+                {"role": "user", "content": "bye"},
+            ],
+            "max_tokens": 16,
+            "stream": True,
+        }
+    ).encode("utf-8")
+
+    proxy_url = ctx["proxy_url"]
+
+    t_done = threading.Event()
+
+    def _send():
+        with (
+            httpx.Client(timeout=20.0) as client,
+            client.stream(
+                "POST",
+                proxy_url + "/v1/messages",
+                content=body,
+                headers={"content-type": "application/json"},
+            ) as r,
+        ):
+            chunks = b"".join(r.iter_raw())
+            assert r.status_code == 200
+            assert b"event: ping" in chunks
+        t_done.set()
+
+    threading.Thread(target=_send, daemon=True).start()
+
+    rid = _get_pending_request_id(proxy_url)
+    assert rid is not None
+
+    t_done.wait(timeout=10.0)
+
+    deadline = time.time() + 2.0
+    while time.time() < deadline:
+        r = httpx.get(proxy_url + "/_api/hitl/pending", timeout=5.0)
+        if not r.json()["pending"]:
+            break
+        time.sleep(0.05)
+    else:
+        r = httpx.get(proxy_url + "/_api/hitl/pending", timeout=5.0)
+        assert r.json()["pending"] == []
+
+
+def test_held_upstream_error_returns_502(upstream_recorder):
+    rec, upstream_url = upstream_recorder
+    bus = EventBus()
+    bad_upstream_url = "http://127.0.0.1:1"
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=_free_port()),
+        upstream=UpstreamConfig(url=bad_upstream_url, timeout_s=2.0),
+        hitl=HitlConfig(enabled=True, hold_timeout_seconds=10),
+    )
+    captured: list = []
+    bus.add_callback(captured.append)
+
+    app = create_app(cfg, bus)
+    server = _ServerThread(app, cfg.listen.host, cfg.listen.port)
+    server.start()
+    _wait_for_port(cfg.listen.host, cfg.listen.port)
+    proxy_url = f"http://{cfg.listen.host}:{cfg.listen.port}"
+
+    try:
+        _arm_latch(proxy_url)
+
+        body = _anthropic_request_body()
+        t_done = threading.Event()
+
+        def _send():
+            r = httpx.post(
+                proxy_url + "/v1/messages",
+                content=body,
+                headers={"content-type": "application/json"},
+                timeout=15.0,
+            )
+            assert r.status_code == 502
+            assert "ctxpress_upstream_error" in r.text
+            t_done.set()
+
+        threading.Thread(target=_send, daemon=True).start()
+
+        rid = _get_pending_request_id(proxy_url)
+        assert rid is not None
+
+        release_r = httpx.post(
+            proxy_url + f"/_api/hitl/{rid}/release",
+            json={"block_levels": {}, "pinned_atoms": [], "operations": []},
+            timeout=5.0,
+        )
+        assert release_r.status_code == 200
+        t_done.wait(timeout=10.0)
+
+        end_event = _wait_for_request_end(captured)
+        assert end_event is not None
+        assert end_event.status_code == 502
+    finally:
+        server.stop()
+        server.join(timeout=5.0)
+
+
+def test_held_streaming_upstream_error_in_stream(upstream_recorder):
+    rec, upstream_url = upstream_recorder
+    bus = EventBus()
+    bad_upstream_url = "http://127.0.0.1:1"
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=_free_port()),
+        upstream=UpstreamConfig(url=bad_upstream_url, timeout_s=2.0),
+        hitl=HitlConfig(enabled=True, hold_timeout_seconds=10),
+    )
+    captured: list = []
+    bus.add_callback(captured.append)
+
+    app = create_app(cfg, bus)
+    server = _ServerThread(app, cfg.listen.host, cfg.listen.port)
+    server.start()
+    _wait_for_port(cfg.listen.host, cfg.listen.port)
+    proxy_url = f"http://{cfg.listen.host}:{cfg.listen.port}"
+
+    try:
+        _arm_latch(proxy_url)
+
+        body = json.dumps(
+            {
+                "model": "claude-sonnet-4",
+                "system": "you stream",
+                "messages": [
+                    {"role": "user", "content": "hi"},
+                    {"role": "assistant", "content": "hello"},
+                    {"role": "user", "content": "bye"},
+                ],
+                "max_tokens": 16,
+                "stream": True,
+            }
+        ).encode("utf-8")
+
+        t_done = threading.Event()
+
+        def _send():
+            r = httpx.post(
+                proxy_url + "/v1/messages",
+                content=body,
+                headers={"content-type": "application/json"},
+                timeout=15.0,
+            )
+            assert r.status_code == 200
+            data = r.content
+            assert b"ctxpress_upstream_error" in data
+            t_done.set()
+
+        threading.Thread(target=_send, daemon=True).start()
+
+        rid = _get_pending_request_id(proxy_url)
+        assert rid is not None
+
+        release_r = httpx.post(
+            proxy_url + f"/_api/hitl/{rid}/release",
+            json={"block_levels": {}, "pinned_atoms": [], "operations": []},
+            timeout=5.0,
+        )
+        assert release_r.status_code == 200
+        t_done.wait(timeout=10.0)
+
+        end_event = _wait_for_request_end(captured)
+        assert end_event is not None
+        assert end_event.status_code == 502
+    finally:
+        server.stop()
+        server.join(timeout=5.0)
+
+
+def test_disabled_hitl_streaming_byte_identical(proxy_with_recorder):
+    ctx = proxy_with_recorder
+    body = json.dumps(
+        {
+            "model": "claude-sonnet-4",
+            "system": "you stream",
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": 16,
+            "stream": True,
+        }
+    ).encode("utf-8")
+
+    with (
+        httpx.Client(timeout=10.0) as client,
+        client.stream(
+            "POST",
+            ctx["proxy_url"] + "/v1/messages",
+            content=body,
+            headers={"content-type": "application/json"},
+        ) as r,
+    ):
+        chunks = b"".join(r.iter_raw())
+
+    expected = (
+        b"event: message_start\n"
+        b'data: {"type":"message_start","message":{"usage":'
+        b'{"input_tokens":42,"cache_read_input_tokens":20,'
+        b'"cache_creation_input_tokens":0}}}\n\n'
+        b"event: content_block_delta\n"
+        b'data: {"type":"content_block_delta","delta":'
+        b'{"type":"text_delta","text":"hi"}}\n\n'
+        b"event: message_delta\n"
+        b'data: {"type":"message_delta","usage":'
+        b'{"output_tokens":5}}\n\n'
+        b'event: message_stop\ndata: {"type":"message_stop"}\n\n'
+    )
+    assert chunks == expected
+    assert ctx["rec"].bodies[-1] == body
+
+
+# ---------------------------------------------------------------------------
+# M8 rev2: recipe persistence + client disconnect
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def hitl_proxy_with_sqlite(upstream_recorder, tmp_path):
+    from ctxpress.store.memory import MemoryStore
+    from ctxpress.store.sqlite import SqliteStore, WriteAheadStore
+
+    rec, upstream_url = upstream_recorder
+    bus = EventBus()
+    db_path = tmp_path / "test_recipes.db"
+    mem = MemoryStore()
+    sqlite = SqliteStore(db_path)
+    was = WriteAheadStore(mem=mem, sqlite=sqlite, warmup_events=100)
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=_free_port()),
+        upstream=UpstreamConfig(url=upstream_url),
+        hitl=HitlConfig(enabled=True, hold_timeout_seconds=10),
+    )
+    captured: list = []
+    bus.add_callback(captured.append)
+
+    app = create_app(cfg, bus, store=was)
+    server = _ServerThread(app, cfg.listen.host, cfg.listen.port)
+    server.start()
+    _wait_for_port(cfg.listen.host, cfg.listen.port)
+
+    try:
+        yield {
+            "rec": rec,
+            "proxy_url": f"http://{cfg.listen.host}:{cfg.listen.port}",
+            "events": captured,
+            "db_path": db_path,
+            "sqlite": sqlite,
+        }
+    finally:
+        server.stop()
+        server.join(timeout=5.0)
+        was.close()
+
+
+def test_hold_release_records_recipe_in_sqlite(hitl_proxy_with_sqlite):
+    ctx = hitl_proxy_with_sqlite
+    _arm_latch(ctx["proxy_url"])
+
+    large_text = "x" * 2000
+    body = _anthropic_request_body(
+        [
+            {"role": "assistant", "content": large_text},
+            {"role": "user", "content": large_text},
+            {"role": "assistant", "content": large_text},
+            {"role": "user", "content": large_text},
+            {"role": "assistant", "content": large_text},
+            {"role": "user", "content": large_text},
+        ]
+    )
+    proxy_url = ctx["proxy_url"]
+
+    t_done = threading.Event()
+
+    def _send():
+        r = httpx.post(
+            proxy_url + "/v1/messages",
+            content=body,
+            headers={"content-type": "application/json"},
+            timeout=15.0,
+        )
+        assert r.status_code == 200
+        t_done.set()
+
+    threading.Thread(target=_send, daemon=True).start()
+
+    rid = _get_pending_request_id(proxy_url)
+    assert rid is not None
+
+    detail = httpx.get(proxy_url + f"/_api/hitl/pending/{rid}", timeout=5.0).json()
+    unprotected = [a for a in detail["atoms"] if not a["protected"]]
+    assert len(unprotected) >= 1
+
+    release_body = {
+        "block_levels": {a["atom_id"]: "L4_STUB" for a in unprotected},
+        "pinned_atoms": [],
+        "operations": [],
+    }
+
+    release_r = httpx.post(
+        proxy_url + f"/_api/hitl/{rid}/release",
+        json=release_body,
+        timeout=5.0,
+    )
+    assert release_r.status_code == 200
+    t_done.wait(timeout=10.0)
+
+    sqlite = ctx["sqlite"]
+    rows = sqlite._conn.execute("SELECT * FROM recipes").fetchall()
+    assert len(rows) == 1
+
+    cols = [desc[0] for desc in sqlite._conn.execute("SELECT * FROM recipes LIMIT 0").description]
+    row = dict(zip(cols, rows[0], strict=True))
+
+    assert row["request_id"] == rid
+    assert row["source"] == "hitl_user"
+    assert row["apply_status"] == "applied"
+    assert row["estimated_tokens_in"] > 0
+    assert row["estimated_tokens_saved"] > 0
+
+    original_tokens = sum(a["tokens"] for a in detail["atoms"])
+    assert row["estimated_tokens_in"] < original_tokens
+
+    recipe_json = json.loads(row["recipe_json"])
+    for key in recipe_json["block_levels"]:
+        assert key.startswith("atom:"), f"block_levels key {key!r} is not an atom_id"
+
+
+def test_hold_release_identity_records_zero_saved(hitl_proxy_with_sqlite):
+    ctx = hitl_proxy_with_sqlite
+    _arm_latch(ctx["proxy_url"])
+
+    body = _anthropic_request_body(
+        [
+            {"role": "assistant", "content": "padding"},
+            {"role": "user", "content": "padding"},
+        ]
+    )
+    proxy_url = ctx["proxy_url"]
+
+    t_done = threading.Event()
+
+    def _send():
+        r = httpx.post(
+            proxy_url + "/v1/messages",
+            content=body,
+            headers={"content-type": "application/json"},
+            timeout=15.0,
+        )
+        assert r.status_code == 200
+        t_done.set()
+
+    threading.Thread(target=_send, daemon=True).start()
+
+    rid = _get_pending_request_id(proxy_url)
+    assert rid is not None
+
+    release_r = httpx.post(
+        proxy_url + f"/_api/hitl/{rid}/release",
+        json={"block_levels": {}, "pinned_atoms": [], "operations": []},
+        timeout=5.0,
+    )
+    assert release_r.status_code == 200
+    t_done.wait(timeout=10.0)
+
+    sqlite = ctx["sqlite"]
+    rows = sqlite._conn.execute("SELECT * FROM recipes").fetchall()
+    assert len(rows) == 1
+
+    cols = [desc[0] for desc in sqlite._conn.execute("SELECT * FROM recipes LIMIT 0").description]
+    row = dict(zip(cols, rows[0], strict=True))
+
+    assert row["request_id"] == rid
+    assert row["source"] == "hitl_user"
+    assert row["apply_status"] == "applied"
+    assert row["estimated_tokens_saved"] == 0
+
+    upstream_body = ctx["rec"].bodies[-1]
+    assert upstream_body == body
+
+
+def test_streaming_client_disconnect_cleans_pending(hitl_proxy):
+    ctx = hitl_proxy
+    _arm_latch(ctx["proxy_url"])
+
+    body = json.dumps(
+        {
+            "model": "claude-sonnet-4",
+            "system": "you stream",
+            "messages": [
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": "hello"},
+                {"role": "user", "content": "bye"},
+            ],
+            "max_tokens": 16,
+            "stream": True,
+        }
+    ).encode("utf-8")
+
+    proxy_url = ctx["proxy_url"]
+    client_closed = threading.Event()
+
+    def _send():
+        with (
+            httpx.Client(timeout=20.0) as client,
+            client.stream(
+                "POST",
+                proxy_url + "/v1/messages",
+                content=body,
+                headers={"content-type": "application/json"},
+            ) as r,
+        ):
+            for _chunk in r.iter_raw():
+                break
+        client_closed.set()
+
+    threading.Thread(target=_send, daemon=True).start()
+
+    rid = _get_pending_request_id(proxy_url)
+    if rid is None:
+        client_closed.wait(timeout=5.0)
+        r = httpx.get(proxy_url + "/_api/hitl/pending", timeout=5.0)
+        assert r.json()["pending"] == [], "pending cleaned after fast disconnect"
+        return
+
+    time.sleep(1.5)
+
+    r = httpx.get(proxy_url + "/_api/hitl/pending", timeout=5.0)
+    assert r.json()["pending"] == [], "pending should be cleaned after client disconnect"
+
+
+def test_streaming_disconnect_before_pending_registered(hitl_proxy):
+    ctx = hitl_proxy
+    _arm_latch(ctx["proxy_url"])
+
+    body = json.dumps(
+        {
+            "model": "claude-sonnet-4",
+            "system": "you stream",
+            "messages": [
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": "hello"},
+                {"role": "user", "content": "bye"},
+            ],
+            "max_tokens": 16,
+            "stream": True,
+        }
+    ).encode("utf-8")
+
+    proxy_url = ctx["proxy_url"]
+    client_closed = threading.Event()
+
+    def _send():
+        try:
+            with (
+                httpx.Client(timeout=3.0) as client,
+                client.stream(
+                    "POST",
+                    proxy_url + "/v1/messages",
+                    content=body,
+                    headers={"content-type": "application/json"},
+                ) as r,
+            ):
+                for _chunk in r.iter_raw():
+                    break
+        except Exception:
+            pass
+        finally:
+            client_closed.set()
+
+    threading.Thread(target=_send, daemon=True).start()
+
+    client_closed.wait(timeout=5.0)
+
+    deadline = time.time() + 3.0
+    while time.time() < deadline:
+        r = httpx.get(proxy_url + "/_api/hitl/pending", timeout=5.0)
+        if not r.json()["pending"]:
+            break
+        time.sleep(0.1)
+    else:
+        r = httpx.get(proxy_url + "/_api/hitl/pending", timeout=5.0)
+        assert r.json()["pending"] == [], (
+            "pending cleaned even when disconnect happens before registration visible"
+        )

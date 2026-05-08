@@ -192,6 +192,37 @@ class SqliteStore:
                 pass
         return None
 
+    def write_recipe(self, recipe) -> None:
+        from ctxpress.recipe.model import Recipe
+
+        if not isinstance(recipe, Recipe):
+            return
+        md = recipe.metadata
+        recipe_json = json.dumps(dataclasses.asdict(recipe), ensure_ascii=False, default=str)
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO recipes "
+                "(recipe_id, request_id, base_request_id, session_id, conversation_id, "
+                "source, proposed_at, finalized_at, estimated_tokens_in, "
+                "estimated_tokens_saved, apply_status, recipe_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    recipe.recipe_id,
+                    recipe.request_id,
+                    recipe.base_request_id,
+                    recipe.session_id,
+                    recipe.conversation_id,
+                    md.source,
+                    md.proposed_at,
+                    md.finalized_at,
+                    md.estimated_tokens_in,
+                    md.estimated_tokens_saved,
+                    md.apply_status,
+                    recipe_json,
+                ),
+            )
+            self._conn.commit()
+
     def journal_mode(self) -> str:
         with self._lock:
             return self._conn.execute("PRAGMA journal_mode").fetchone()[0]
@@ -366,6 +397,12 @@ class WriteAheadStore:
         if raw is not None:
             return raw
         return self._sqlite.get_raw_request(turn_id)
+
+    def write_recipe(self, recipe) -> None:
+        try:
+            self._sqlite.write_recipe(recipe)
+        except Exception:
+            _log.exception("sqlite write_recipe failed for %s", getattr(recipe, "recipe_id", "?"))
 
     def clear(self) -> None:
         self._mem.clear()

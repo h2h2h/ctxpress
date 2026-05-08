@@ -91,6 +91,14 @@ class PendingReview:
     preview: dict | None = None
 
 
+@dataclass(frozen=True)
+class HoldOutcome:
+    """Result of a hold cycle with explicit status."""
+
+    recipe: Recipe
+    status: Literal["released", "timed_out", "cancelled"]
+
+
 def _validate_review(
     review: PendingReview,
     request_id: str,
@@ -125,6 +133,7 @@ class HoldCoordinator:
         self._pending: dict[str, asyncio.Future[Recipe]] = {}
         self._entries: dict[str, PendingEntry] = {}
         self._reviews: dict[str, PendingReview] = {}
+        self._outcome_status: dict[str, str] = {}
 
     async def hold(
         self,
@@ -166,6 +175,48 @@ class HoldCoordinator:
             self._entries.pop(request_id, None)
             self._reviews.pop(request_id, None)
 
+    async def hold_with_outcome(
+        self,
+        request_id: str,
+        session_id: str,
+        conversation_id: str | None,
+        proposed_recipe: Recipe,
+        timeout_s: float,
+        review: PendingReview | None = None,
+    ) -> HoldOutcome:
+        """Like hold() but returns HoldOutcome with explicit status."""
+        if request_id in self._pending:
+            raise ValueError(f"duplicate hold for request {request_id}")
+
+        if review is not None:
+            _validate_review(review, request_id, session_id, conversation_id, proposed_recipe)
+            self._reviews[request_id] = review
+
+        fut: asyncio.Future[Recipe] = asyncio.get_running_loop().create_future()
+        self._pending[request_id] = fut
+        self._entries[request_id] = PendingEntry(
+            request_id=request_id,
+            session_id=session_id,
+            conversation_id=conversation_id,
+            proposed_recipe_id=proposed_recipe.recipe_id,
+            held_at=time.time(),
+            held_at_monotonic=time.monotonic(),
+            timeout_seconds=timeout_s,
+        )
+
+        try:
+            recipe = await asyncio.wait_for(fut, timeout=timeout_s)
+            status = self._outcome_status.pop(request_id, "released")
+            return HoldOutcome(recipe=recipe, status=status)
+        except TimeoutError:
+            _log.warning("HITL timeout for %s, falling back to proposed", request_id)
+            return HoldOutcome(recipe=proposed_recipe, status="timed_out")
+        finally:
+            self._pending.pop(request_id, None)
+            self._entries.pop(request_id, None)
+            self._reviews.pop(request_id, None)
+            self._outcome_status.pop(request_id, None)
+
     def release(self, request_id: str, recipe: Recipe) -> bool:
         """Resolve a held request with *recipe*. Returns False if not pending
         or if recipe.request_id does not match the held request."""
@@ -174,6 +225,7 @@ class HoldCoordinator:
             return False
         if recipe.request_id != request_id:
             return False
+        self._outcome_status[request_id] = "released"
         fut.set_result(recipe)
         return True
 
@@ -181,6 +233,7 @@ class HoldCoordinator:
         """Client disconnect: resolve with proposed so the awaiter unblocks."""
         fut = self._pending.get(request_id)
         if fut is not None and not fut.done():
+            self._outcome_status[request_id] = "cancelled"
             fut.set_result(proposed_recipe)
 
     def snapshot(self) -> list[PendingEntry]:
@@ -219,3 +272,4 @@ class HoldCoordinator:
         self._pending.clear()
         self._entries.clear()
         self._reviews.clear()
+        self._outcome_status.clear()
