@@ -7,12 +7,31 @@ import CacheBar from "./components/CacheBar";
 import TurnTimeline from "./components/TurnTimeline";
 import InspectorDrawer from "./components/InspectorDrawer";
 import WorkspaceSection from "./components/WorkspaceSection";
+import PendingEditorPage from "./components/PendingEditorPage";
 import { useSessionsStore } from "./store/sessions";
 import { createWsClient } from "./api/ws";
 
 export type InspectorFocus = "system" | "tools" | "messages" | null;
 
+function isPendingRoute(): boolean {
+  return /^\/_ui\/pending\//.test(window.location.pathname);
+}
+
 export default function App() {
+  const [isPending, setIsPending] = useState(isPendingRoute);
+
+  if (isPending) {
+    return <PendingEditorPage />;
+  }
+
+  return <DashboardApp onRouteChange={setIsPending} />;
+}
+
+function DashboardApp({
+  onRouteChange,
+}: {
+  onRouteChange: (v: boolean) => void;
+}) {
   const init = useSessionsStore((s) => s.init);
   const refreshFromWs = useSessionsStore((s) => s.refreshFromWs);
   const inspectorTurnId = useSessionsStore((s) => s.inspectorTurnId);
@@ -29,11 +48,17 @@ export default function App() {
       onOpen: () => init(),
     });
 
+    const onPopState = () => {
+      onRouteChange(isPendingRoute());
+    };
+    window.addEventListener("popstate", onPopState);
+
     return () => {
       wsRef.current?.close();
       wsRef.current = null;
+      window.removeEventListener("popstate", onPopState);
     };
-  }, [init, refreshFromWs]);
+  }, [init, refreshFromWs, onRouteChange]);
 
   const openInspectorWithFocus = useCallback(
     (focus: InspectorFocus) => {

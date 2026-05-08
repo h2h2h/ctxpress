@@ -9,9 +9,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
+from ctxpress.blocks.model import Atom, CompactGroup
 from ctxpress.recipe.model import Recipe
 
 _log = logging.getLogger(__name__)
@@ -74,12 +75,56 @@ class PendingEntry:
     timeout_seconds: float
 
 
+@dataclass(frozen=True)
+class PendingReview:
+    """Full review detail for an active pending request. Stored only in memory,
+    cleaned on release/timeout/cancel."""
+
+    request_id: str
+    session_id: str
+    conversation_id: str | None
+    format: str
+    model: str
+    proposed_recipe: Recipe
+    atoms: list[Atom] = field(default_factory=list)
+    compact_groups: list[CompactGroup] = field(default_factory=list)
+    preview: dict | None = None
+
+
+def _validate_review(
+    review: PendingReview,
+    request_id: str,
+    session_id: str,
+    conversation_id: str | None,
+    proposed_recipe: Recipe,
+) -> None:
+    if review.request_id != request_id:
+        raise ValueError(f"review.request_id mismatch: {review.request_id!r} != {request_id!r}")
+    if review.session_id != session_id:
+        raise ValueError(f"review.session_id mismatch: {review.session_id!r} != {session_id!r}")
+    if review.conversation_id != conversation_id:
+        raise ValueError(
+            f"review.conversation_id mismatch: {review.conversation_id!r} != {conversation_id!r}"
+        )
+    if review.proposed_recipe.recipe_id != proposed_recipe.recipe_id:
+        raise ValueError(
+            f"review.proposed_recipe.recipe_id mismatch: "
+            f"{review.proposed_recipe.recipe_id!r} != {proposed_recipe.recipe_id!r}"
+        )
+    if review.proposed_recipe.request_id != request_id:
+        raise ValueError(
+            f"review.proposed_recipe.request_id mismatch: "
+            f"{review.proposed_recipe.request_id!r} != {request_id!r}"
+        )
+
+
 class HoldCoordinator:
     """Manages pending hold futures. Pure coordination — no rewrite/apply."""
 
     def __init__(self) -> None:
         self._pending: dict[str, asyncio.Future[Recipe]] = {}
         self._entries: dict[str, PendingEntry] = {}
+        self._reviews: dict[str, PendingReview] = {}
 
     async def hold(
         self,
@@ -88,11 +133,16 @@ class HoldCoordinator:
         conversation_id: str | None,
         proposed_recipe: Recipe,
         timeout_s: float,
+        review: PendingReview | None = None,
     ) -> Recipe:
         """Block until release/cancel or timeout. Returns *proposed_recipe* on
         timeout or cancel."""
         if request_id in self._pending:
             raise ValueError(f"duplicate hold for request {request_id}")
+
+        if review is not None:
+            _validate_review(review, request_id, session_id, conversation_id, proposed_recipe)
+            self._reviews[request_id] = review
 
         fut: asyncio.Future[Recipe] = asyncio.get_running_loop().create_future()
         self._pending[request_id] = fut
@@ -114,6 +164,7 @@ class HoldCoordinator:
         finally:
             self._pending.pop(request_id, None)
             self._entries.pop(request_id, None)
+            self._reviews.pop(request_id, None)
 
     def release(self, request_id: str, recipe: Recipe) -> bool:
         """Resolve a held request with *recipe*. Returns False if not pending
@@ -135,6 +186,10 @@ class HoldCoordinator:
     def snapshot(self) -> list[PendingEntry]:
         """Active pending entries for API consumption."""
         return list(self._entries.values())
+
+    def get_review(self, request_id: str) -> PendingReview | None:
+        """Return the stored review for an active pending request."""
+        return self._reviews.get(request_id)
 
     def snapshot_with_elapsed(self) -> list[dict]:
         """Active pending entries with computed elapsed_seconds."""
@@ -163,3 +218,4 @@ class HoldCoordinator:
                 fut.cancel()
         self._pending.clear()
         self._entries.clear()
+        self._reviews.clear()

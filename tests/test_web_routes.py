@@ -18,6 +18,7 @@ from ctxpress.observe.events import (
     RequestStart,
     TokenUsage,
 )
+from ctxpress.proxy.hold import PendingReview
 from ctxpress.proxy.server import create_app
 from ctxpress.recipe.model import AtomId, Level, Recipe, RecipeMetadata
 from ctxpress.store.memory import MemoryStore
@@ -1917,3 +1918,690 @@ async def test_pending_cleared_after_timeout(hitl_client):
 
         r = await ac.get("/_api/hitl/pending")
         assert r.json()["pending"] == []
+
+
+# ---------------------------------------------------------------------------
+# M7 HITL detail / release / use-auto route tests
+# ---------------------------------------------------------------------------
+
+
+def _review_for_hold(
+    request_id: str,
+    session_id: str = "s1",
+    conversation_id: str | None = None,
+) -> PendingReview:
+    proposed = Recipe(
+        recipe_id=f"recipe:auto:{request_id}:test",
+        request_id=request_id,
+        conversation_id=conversation_id,
+        session_id=session_id,
+        base_request_id=request_id,
+        block_levels={
+            AtomId("a_prot"): Level.L3_FULL,
+            AtomId("a_free"): Level.L3_FULL,
+        },
+        metadata=RecipeMetadata(
+            source="auto",
+            proposed_at=0.0,
+            finalized_at=None,
+            estimated_tokens_in=200,
+            estimated_tokens_saved=0,
+            apply_status="not_applied",
+        ),
+    )
+    from ctxpress.blocks.model import Atom, AtomKind, CompactGroup, RawRequestRef
+
+    atoms = [
+        Atom(
+            atom_id=AtomId("a_prot"),
+            content_hash="ch_prot",
+            request_id=request_id,
+            conversation_id=conversation_id,
+            session_id=session_id,
+            position=0,
+            raw_ref=RawRequestRef(request_id=request_id, json_paths=("/system",)),
+            json_paths=("/system",),
+            kind=AtomKind.SYSTEM_PROMPT,
+            tokens=100,
+            summary_l1="protected atom",
+            protected=True,
+        ),
+        Atom(
+            atom_id=AtomId("a_free"),
+            content_hash="ch_free",
+            request_id=request_id,
+            conversation_id=conversation_id,
+            session_id=session_id,
+            position=1,
+            raw_ref=RawRequestRef(request_id=request_id, json_paths=("/messages/0",)),
+            json_paths=("/messages/0",),
+            kind=AtomKind.ASSISTANT_MSG,
+            tokens=100,
+            summary_l1="free atom",
+            protected=False,
+        ),
+    ]
+    return PendingReview(
+        request_id=request_id,
+        session_id=session_id,
+        conversation_id=conversation_id,
+        format="anthropic",
+        model="claude-3-opus",
+        proposed_recipe=proposed,
+        atoms=atoms,
+        compact_groups=[
+            CompactGroup(
+                group_id="cg:m7",
+                kind=AtomKind.SYSTEM_PROMPT,
+                position=0,
+                atom_ids=(AtomId("a_prot"),),
+                tokens=100,
+                summary_l1="prot group",
+                protected=True,
+            ),
+            CompactGroup(
+                group_id="cg:m7b",
+                kind=AtomKind.ASSISTANT_MSG,
+                position=1,
+                atom_ids=(AtomId("a_free"),),
+                tokens=100,
+                summary_l1="free group",
+                protected=False,
+            ),
+        ],
+        preview={
+            "total_original_tokens": 200,
+            "total_rewritten_tokens": 150,
+            "estimated_tokens_saved": 50,
+            "per_atom_diff": [],
+        },
+    )
+
+
+@pytest.mark.asyncio
+async def test_pending_detail_success(hitl_client):
+    import httpx
+
+    c, bus, store, app = hitl_client
+    coordinator = app.state.coordinator
+    review = _review_for_hold("d1")
+    proposed = review.proposed_recipe
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as ac:
+        hold_task = asyncio.ensure_future(
+            coordinator.hold("d1", "s1", None, proposed, timeout_s=5.0, review=review)
+        )
+        await asyncio.sleep(0.05)
+
+        r = await ac.get("/_api/hitl/pending/d1")
+        assert r.status_code == 200
+        data = r.json()
+        assert data["request_id"] == "d1"
+        assert data["format"] == "anthropic"
+        assert data["model"] == "claude-3-opus"
+        assert len(data["atoms"]) == 2
+        assert len(data["compact_groups"]) == 2
+        assert data["proposed_recipe"]["recipe_id"] == proposed.recipe_id
+        assert data["preview"]["total_original_tokens"] == 200
+
+        coordinator.cancel("d1", proposed)
+        await hold_task
+
+
+@pytest.mark.asyncio
+async def test_pending_detail_404(hitl_client):
+    import httpx
+
+    c, bus, store, app = hitl_client
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as ac:
+        r = await ac.get("/_api/hitl/pending/nonexistent")
+        assert r.status_code == 404
+        assert r.json()["code"] == "not_pending"
+
+
+@pytest.mark.asyncio
+async def test_release_success(hitl_client):
+    import httpx
+
+    c, bus, store, app = hitl_client
+    coordinator = app.state.coordinator
+    review = _review_for_hold("rel1")
+    proposed = review.proposed_recipe
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as ac:
+        hold_task = asyncio.ensure_future(
+            coordinator.hold("rel1", "s1", None, proposed, timeout_s=5.0, review=review)
+        )
+        await asyncio.sleep(0.05)
+
+        r = await ac.post(
+            "/_api/hitl/rel1/release",
+            json={
+                "block_levels": {"a_free": "L1_PREVIEW"},
+                "pinned_atoms": [],
+                "operations": [],
+            },
+        )
+        assert r.status_code == 200
+        data = r.json()
+        assert data["status"] == "released"
+        assert data["request_id"] == "rel1"
+        assert "recipe:hitl_user:" in data["recipe_id"]
+
+        result = await hold_task
+        assert result.metadata.source == "hitl_user"
+        assert result.request_id == "rel1"
+
+
+@pytest.mark.asyncio
+async def test_release_use_auto(hitl_client):
+    import httpx
+
+    c, bus, store, app = hitl_client
+    coordinator = app.state.coordinator
+    review = _review_for_hold("ua1")
+    proposed = review.proposed_recipe
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as ac:
+        hold_task = asyncio.ensure_future(
+            coordinator.hold("ua1", "s1", None, proposed, timeout_s=5.0, review=review)
+        )
+        await asyncio.sleep(0.05)
+
+        r = await ac.post("/_api/hitl/ua1/use-auto")
+        assert r.status_code == 200
+        data = r.json()
+        assert data["status"] == "released"
+        assert data["action"] == "use_auto"
+        assert data["recipe_id"] == proposed.recipe_id
+
+        result = await hold_task
+        assert result.metadata.source == "auto"
+
+
+@pytest.mark.asyncio
+async def test_release_unknown_atom(hitl_client):
+    import httpx
+
+    c, bus, store, app = hitl_client
+    coordinator = app.state.coordinator
+    review = _review_for_hold("err_ua")
+    proposed = review.proposed_recipe
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as ac:
+        hold_task = asyncio.ensure_future(
+            coordinator.hold("err_ua", "s1", None, proposed, timeout_s=5.0, review=review)
+        )
+        await asyncio.sleep(0.05)
+
+        r = await ac.post(
+            "/_api/hitl/err_ua/release",
+            json={
+                "block_levels": {"atom:nonexistent": "L1_PREVIEW"},
+                "pinned_atoms": [],
+                "operations": [],
+            },
+        )
+        assert r.status_code == 400
+        assert r.json()["code"] == "unknown_atom"
+
+        coordinator.cancel("err_ua", proposed)
+        await hold_task
+
+
+@pytest.mark.asyncio
+async def test_release_protected_downgrade(hitl_client):
+    import httpx
+
+    c, bus, store, app = hitl_client
+    coordinator = app.state.coordinator
+    review = _review_for_hold("err_prot")
+    proposed = review.proposed_recipe
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as ac:
+        hold_task = asyncio.ensure_future(
+            coordinator.hold("err_prot", "s1", None, proposed, timeout_s=5.0, review=review)
+        )
+        await asyncio.sleep(0.05)
+
+        r = await ac.post(
+            "/_api/hitl/err_prot/release",
+            json={
+                "block_levels": {"a_prot": "L1_PREVIEW"},
+                "pinned_atoms": [],
+                "operations": [],
+            },
+        )
+        assert r.status_code == 400
+        assert r.json()["code"] == "protected_atom"
+
+        coordinator.cancel("err_prot", proposed)
+        await hold_task
+
+
+@pytest.mark.asyncio
+async def test_release_unsupported_op(hitl_client):
+    import httpx
+
+    c, bus, store, app = hitl_client
+    coordinator = app.state.coordinator
+    review = _review_for_hold("err_op")
+    proposed = review.proposed_recipe
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as ac:
+        hold_task = asyncio.ensure_future(
+            coordinator.hold("err_op", "s1", None, proposed, timeout_s=5.0, review=review)
+        )
+        await asyncio.sleep(0.05)
+
+        r = await ac.post(
+            "/_api/hitl/err_op/release",
+            json={
+                "block_levels": {},
+                "pinned_atoms": [],
+                "operations": [{"op": "REORDER", "atom_id": "a_free", "args": {}}],
+            },
+        )
+        assert r.status_code == 400
+        assert r.json()["code"] == "unsupported_operation"
+
+        coordinator.cancel("err_op", proposed)
+        await hold_task
+
+
+@pytest.mark.asyncio
+async def test_release_unsupported_op_without_atom_id(hitl_client):
+    import httpx
+
+    c, bus, store, app = hitl_client
+    coordinator = app.state.coordinator
+    review = _review_for_hold("err_op_no_atom")
+    proposed = review.proposed_recipe
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as ac:
+        hold_task = asyncio.ensure_future(
+            coordinator.hold("err_op_no_atom", "s1", None, proposed, timeout_s=5.0, review=review)
+        )
+        await asyncio.sleep(0.05)
+
+        r = await ac.post(
+            "/_api/hitl/err_op_no_atom/release",
+            json={
+                "block_levels": {},
+                "pinned_atoms": [],
+                "operations": [{"op": "REORDER", "args": {}}],
+            },
+        )
+        assert r.status_code == 400
+        assert r.json()["code"] == "unsupported_operation"
+
+        coordinator.cancel("err_op_no_atom", proposed)
+        await hold_task
+
+
+@pytest.mark.asyncio
+async def test_release_not_pending(hitl_client):
+    import httpx
+
+    c, bus, store, app = hitl_client
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as ac:
+        r = await ac.post(
+            "/_api/hitl/nonexistent/release",
+            json={
+                "block_levels": {},
+                "pinned_atoms": [],
+                "operations": [],
+            },
+        )
+        assert r.status_code == 404
+        assert r.json()["code"] == "not_pending"
+
+
+@pytest.mark.asyncio
+async def test_release_clears_pending_list(hitl_client):
+    import httpx
+
+    c, bus, store, app = hitl_client
+    coordinator = app.state.coordinator
+    review = _review_for_hold("clr1")
+    proposed = review.proposed_recipe
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as ac:
+        hold_task = asyncio.ensure_future(
+            coordinator.hold("clr1", "s1", None, proposed, timeout_s=5.0, review=review)
+        )
+        await asyncio.sleep(0.05)
+
+        r = await ac.post(
+            "/_api/hitl/clr1/release",
+            json={
+                "block_levels": {},
+                "pinned_atoms": [],
+                "operations": [],
+            },
+        )
+        assert r.status_code == 200
+        await hold_task
+
+        r = await ac.get("/_api/hitl/pending")
+        assert r.json()["pending"] == []
+
+
+@pytest.mark.asyncio
+async def test_release_hitl_disabled(hitl_disabled_client):
+    import httpx
+
+    app = hitl_disabled_client.app
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as ac:
+        r = await ac.post(
+            "/_api/hitl/any/release",
+            json={
+                "block_levels": {},
+                "pinned_atoms": [],
+                "operations": [],
+            },
+        )
+        assert r.status_code == 403
+        assert r.json()["code"] == "hitl_disabled"
+
+
+@pytest.mark.asyncio
+async def test_release_requires_hitl_enabled_but_not_manual_hold_next():
+    import httpx
+
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+        hitl=HitlConfig(
+            enabled=True,
+            trigger=HitlTriggerConfig(manual_hold_next=False),
+        ),
+    )
+    app = create_app(cfg, bus, store)
+    coordinator = app.state.coordinator
+    review = _review_for_hold("no_manual")
+    proposed = review.proposed_recipe
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as ac:
+        hold_task = asyncio.ensure_future(
+            coordinator.hold("no_manual", "s1", None, proposed, timeout_s=5.0, review=review)
+        )
+        await asyncio.sleep(0.05)
+
+        r = await ac.post(
+            "/_api/hitl/no_manual/release",
+            json={
+                "block_levels": {},
+                "pinned_atoms": [],
+                "operations": [],
+            },
+        )
+        assert r.status_code == 200
+        await hold_task
+
+
+@pytest.mark.asyncio
+async def test_release_pinned_unknown_atom(hitl_client):
+    import httpx
+
+    c, bus, store, app = hitl_client
+    coordinator = app.state.coordinator
+    review = _review_for_hold("pin_unk")
+    proposed = review.proposed_recipe
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as ac:
+        hold_task = asyncio.ensure_future(
+            coordinator.hold("pin_unk", "s1", None, proposed, timeout_s=5.0, review=review)
+        )
+        await asyncio.sleep(0.05)
+
+        r = await ac.post(
+            "/_api/hitl/pin_unk/release",
+            json={
+                "block_levels": {},
+                "pinned_atoms": ["atom:nonexistent"],
+                "operations": [],
+            },
+        )
+        assert r.status_code == 400
+        assert r.json()["code"] == "unknown_atom"
+
+        coordinator.cancel("pin_unk", proposed)
+        await hold_task
+
+
+@pytest.mark.asyncio
+async def test_release_pinned_atom_forces_l3(hitl_client):
+    import httpx
+
+    c, bus, store, app = hitl_client
+    coordinator = app.state.coordinator
+    review = _review_for_hold("pin_l3")
+    proposed = review.proposed_recipe
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as ac:
+        hold_task = asyncio.ensure_future(
+            coordinator.hold("pin_l3", "s1", None, proposed, timeout_s=5.0, review=review)
+        )
+        await asyncio.sleep(0.05)
+
+        r = await ac.post(
+            "/_api/hitl/pin_l3/release",
+            json={
+                "block_levels": {"a_free": "L1_PREVIEW"},
+                "pinned_atoms": ["a_free"],
+                "operations": [],
+            },
+        )
+        assert r.status_code == 200
+
+        result = await hold_task
+        assert result.block_levels[AtomId("a_free")] == Level.L3_FULL
+
+
+@pytest.mark.asyncio
+async def test_release_l2_unsupported(hitl_client):
+    import httpx
+
+    c, bus, store, app = hitl_client
+    coordinator = app.state.coordinator
+    review = _review_for_hold("l2_err")
+    proposed = review.proposed_recipe
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as ac:
+        hold_task = asyncio.ensure_future(
+            coordinator.hold("l2_err", "s1", None, proposed, timeout_s=5.0, review=review)
+        )
+        await asyncio.sleep(0.05)
+
+        r = await ac.post(
+            "/_api/hitl/l2_err/release",
+            json={
+                "block_levels": {"a_free": "L2_SUMMARY"},
+                "pinned_atoms": [],
+                "operations": [],
+            },
+        )
+        assert r.status_code == 400
+        assert r.json()["code"] == "unsupported_level"
+
+        coordinator.cancel("l2_err", proposed)
+        await hold_task
+
+
+@pytest.mark.asyncio
+async def test_release_operation_unknown_atom(hitl_client):
+    import httpx
+
+    c, bus, store, app = hitl_client
+    coordinator = app.state.coordinator
+    review = _review_for_hold("op_unk")
+    proposed = review.proposed_recipe
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as ac:
+        hold_task = asyncio.ensure_future(
+            coordinator.hold("op_unk", "s1", None, proposed, timeout_s=5.0, review=review)
+        )
+        await asyncio.sleep(0.05)
+
+        r = await ac.post(
+            "/_api/hitl/op_unk/release",
+            json={
+                "block_levels": {},
+                "pinned_atoms": [],
+                "operations": [
+                    {"op": "SET_LEVEL", "atom_id": "missing", "args": {"level": "L1_PREVIEW"}}
+                ],
+            },
+        )
+        assert r.status_code == 400
+        assert r.json()["code"] == "unknown_atom"
+
+        coordinator.cancel("op_unk", proposed)
+        await hold_task
+
+
+@pytest.mark.asyncio
+async def test_release_operation_missing_atom_id(hitl_client):
+    import httpx
+
+    c, bus, store, app = hitl_client
+    coordinator = app.state.coordinator
+    review = _review_for_hold("op_miss")
+    proposed = review.proposed_recipe
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as ac:
+        hold_task = asyncio.ensure_future(
+            coordinator.hold("op_miss", "s1", None, proposed, timeout_s=5.0, review=review)
+        )
+        await asyncio.sleep(0.05)
+
+        r = await ac.post(
+            "/_api/hitl/op_miss/release",
+            json={
+                "block_levels": {},
+                "pinned_atoms": [],
+                "operations": [{"op": "SET_LEVEL", "args": {"level": "L1_PREVIEW"}}],
+            },
+        )
+        assert r.status_code == 400
+        assert r.json()["code"] == "unknown_atom"
+
+        coordinator.cancel("op_miss", proposed)
+        await hold_task
+
+
+@pytest.mark.asyncio
+async def test_use_auto_preserves_auto_source(hitl_client):
+    import httpx
+
+    c, bus, store, app = hitl_client
+    coordinator = app.state.coordinator
+    review = _review_for_hold("ua_src")
+    proposed = review.proposed_recipe
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as ac:
+        hold_task = asyncio.ensure_future(
+            coordinator.hold("ua_src", "s1", None, proposed, timeout_s=5.0, review=review)
+        )
+        await asyncio.sleep(0.05)
+
+        r = await ac.post("/_api/hitl/ua_src/use-auto")
+        assert r.status_code == 200
+
+        result = await hold_task
+        assert result.metadata.source == "auto"
+        assert result.recipe_id == proposed.recipe_id
+
+
+@pytest.mark.asyncio
+async def test_use_auto_not_pending(hitl_client):
+    import httpx
+
+    c, bus, store, app = hitl_client
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as ac:
+        r = await ac.post("/_api/hitl/nonexistent/use-auto")
+        assert r.status_code == 404
+        assert r.json()["code"] == "not_pending"
+
+
+@pytest.mark.asyncio
+async def test_use_auto_hitl_disabled(hitl_disabled_client):
+    import httpx
+
+    app = hitl_disabled_client.app
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as ac:
+        r = await ac.post("/_api/hitl/any/use-auto")
+        assert r.status_code == 403
+        assert r.json()["code"] == "hitl_disabled"
+
+
+@pytest.mark.asyncio
+async def test_pending_detail_no_review(hitl_client):
+    import httpx
+
+    c, bus, store, app = hitl_client
+    coordinator = app.state.coordinator
+    proposed = _recipe_for_hold("d_nr")
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as ac:
+        hold_task = asyncio.ensure_future(
+            coordinator.hold("d_nr", "s1", None, proposed, timeout_s=5.0)
+        )
+        await asyncio.sleep(0.05)
+
+        r = await ac.get("/_api/hitl/pending/d_nr")
+        assert r.status_code == 404
+        assert r.json()["code"] == "not_pending"
+
+        coordinator.cancel("d_nr", proposed)
+        await hold_task

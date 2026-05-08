@@ -280,3 +280,51 @@ export interface PreviewResponse {
   per_atom_diff: ProposalDiffEntry[];
   rewritten_request: Record<string, unknown>;
 }
+
+export interface PendingEntry {
+  request_id: string;
+  session_id: string;
+  conversation_id: string | null;
+  proposed_recipe_id: string;
+  held_at: number;
+  timeout_seconds: number;
+  elapsed_seconds: number;
+}
+
+export interface PendingDetailResponse {
+  request_id: string;
+  session_id: string;
+  conversation_id: string | null;
+  format: string;
+  model: string;
+  held_at: number;
+  elapsed_seconds: number;
+  timeout_seconds: number;
+  proposed_recipe: {
+    recipe_id: string;
+    block_levels: Record<string, LevelName>;
+    metadata: {
+      source: string;
+      proposed_at: number;
+      finalized_at: number | null;
+      estimated_tokens_in: number;
+      estimated_tokens_saved: number;
+      apply_status: string;
+    };
+  };
+  atoms: AtomEntry[];
+  compact_groups: CompactGroupEntry[];
+  preview: {
+    total_original_tokens: number;
+    total_rewritten_tokens: number;
+    estimated_tokens_saved: number;
+    per_atom_diff: ProposalDiffEntry[];
+  } | null;
+}
+
+export interface ReleaseResponse {
+  status: "released";
+  request_id: string;
+  recipe_id: string;
+  action?: string;
+}

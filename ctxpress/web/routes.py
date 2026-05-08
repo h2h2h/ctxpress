@@ -636,6 +636,18 @@ def _build_messages(turn, raw: dict | None) -> tuple[list[dict], int]:
     return messages, current_idx
 
 
+def _serialize_compact_group(g) -> dict:
+    return {
+        "group_id": g.group_id,
+        "kind": g.kind,
+        "position": g.position,
+        "atom_ids": list(g.atom_ids),
+        "tokens": g.tokens,
+        "summary_l1": g.summary_l1,
+        "protected": g.protected,
+    }
+
+
 def register_hitl_routes(app, config: Config, coordinator, latch) -> None:
     @app.get("/_api/hitl/hold-next")
     async def hold_next_status() -> dict:
@@ -671,6 +683,189 @@ def register_hitl_routes(app, config: Config, coordinator, latch) -> None:
     @app.get("/_api/hitl/pending")
     async def pending_list() -> dict:
         return {"pending": coordinator.snapshot_with_elapsed()}
+
+    @app.get("/_api/hitl/pending/{request_id}")
+    async def pending_detail(request_id: str) -> dict:
+        review = coordinator.get_review(request_id)
+        if review is None:
+            return JSONResponse({"error": "request not pending", "code": "not_pending"}, 404)
+        elapsed = coordinator.snapshot_with_elapsed()
+        elapsed_entry = next((e for e in elapsed if e["request_id"] == request_id), None)
+        return {
+            "request_id": review.request_id,
+            "session_id": review.session_id,
+            "conversation_id": review.conversation_id,
+            "format": review.format,
+            "model": review.model,
+            "held_at": elapsed_entry["held_at"] if elapsed_entry else 0.0,
+            "elapsed_seconds": elapsed_entry["elapsed_seconds"] if elapsed_entry else 0.0,
+            "timeout_seconds": elapsed_entry["timeout_seconds"] if elapsed_entry else 0.0,
+            "proposed_recipe": {
+                "recipe_id": review.proposed_recipe.recipe_id,
+                "block_levels": {
+                    str(aid): lev.name for aid, lev in review.proposed_recipe.block_levels.items()
+                },
+                "metadata": {
+                    "source": review.proposed_recipe.metadata.source,
+                    "proposed_at": review.proposed_recipe.metadata.proposed_at,
+                    "finalized_at": review.proposed_recipe.metadata.finalized_at,
+                    "estimated_tokens_in": review.proposed_recipe.metadata.estimated_tokens_in,
+                    "estimated_tokens_saved": review.proposed_recipe.metadata.estimated_tokens_saved,
+                    "apply_status": review.proposed_recipe.metadata.apply_status,
+                },
+            },
+            "atoms": [_serialize_atom(a) for a in review.atoms],
+            "compact_groups": [_serialize_compact_group(g) for g in review.compact_groups],
+            "preview": review.preview,
+        }
+
+    @app.post("/_api/hitl/{request_id}/release")
+    async def hitl_release(request_id: str, body: dict) -> JSONResponse:
+        if not config.hitl.enabled:
+            return JSONResponse(
+                {"error": "HITL is not enabled. Set hitl.enabled=true.", "code": "hitl_disabled"},
+                403,
+            )
+
+        review = coordinator.get_review(request_id)
+        if review is None:
+            return JSONResponse({"error": "request not pending", "code": "not_pending"}, 404)
+
+        from ctxpress.recipe.apply import RecipeApplyError, validate_operations
+        from ctxpress.recipe.model import AtomId, Level, Recipe, RecipeMetadata
+
+        known_atoms = {a.atom_id for a in review.atoms}
+        proposed_levels = dict(review.proposed_recipe.block_levels)
+
+        raw_levels = body.get("block_levels", {})
+        for aid_str, lev_str in raw_levels.items():
+            aid = AtomId(aid_str)
+            if aid not in known_atoms:
+                return JSONResponse(
+                    {"error": f"unknown atom {aid_str}", "code": "unknown_atom"}, 400
+                )
+            try:
+                proposed_levels[aid] = Level[lev_str]
+            except (KeyError, ValueError):
+                return JSONResponse(
+                    {"error": f"invalid level '{lev_str}'", "code": "invalid_recipe"}, 400
+                )
+
+        pinned_raw = body.get("pinned_atoms", [])
+        pinned_set: set[AtomId] = set()
+        for p in pinned_raw:
+            aid = AtomId(p)
+            if aid not in known_atoms:
+                return JSONResponse(
+                    {"error": f"unknown pinned atom {p}", "code": "unknown_atom"}, 400
+                )
+            pinned_set.add(aid)
+
+        operations = body.get("operations", [])
+        for op in operations:
+            if op.get("op") != "SET_LEVEL":
+                continue
+            op_aid = op.get("atom_id", "")
+            if not op_aid or AtomId(op_aid) not in known_atoms:
+                return JSONResponse(
+                    {"error": f"unknown atom {op_aid}", "code": "unknown_atom"}, 400
+                )
+        try:
+            effective = validate_operations(operations, proposed_levels)
+        except RecipeApplyError as e:
+            return JSONResponse({"error": e.message, "code": e.code}, 400)
+
+        for aid in pinned_set:
+            effective[aid] = Level.L3_FULL
+
+        for aid, lev in effective.items():
+            if lev == Level.L2_SUMMARY:
+                return JSONResponse(
+                    {
+                        "error": f"L2_SUMMARY is not supported for atom {aid}",
+                        "code": "unsupported_level",
+                    },
+                    400,
+                )
+
+        atom_map = {a.atom_id: a for a in review.atoms}
+        for aid, lev in effective.items():
+            atom = atom_map.get(aid)
+            if atom and atom.protected and lev != Level.L3_FULL:
+                return JSONResponse(
+                    {
+                        "error": f"atom {aid} ({atom.kind}) is protected and cannot be downgraded",
+                        "code": "protected_atom",
+                    },
+                    400,
+                )
+
+        preview = review.preview
+        est_in = (
+            preview["total_original_tokens"]
+            if preview and "total_original_tokens" in preview
+            else sum(a.tokens for a in review.atoms)
+        )
+        est_saved = (
+            preview["estimated_tokens_saved"]
+            if preview and "estimated_tokens_saved" in preview
+            else 0
+        )
+
+        levels_str = "".join(f"{k}:{v.name}" for k, v in sorted(effective.items()))
+        levels_hash = hashlib.sha256(levels_str.encode()).hexdigest()[:12]
+        recipe_id = f"recipe:hitl_user:{request_id}:{levels_hash}"
+
+        recipe = Recipe(
+            recipe_id=recipe_id,
+            request_id=request_id,
+            conversation_id=review.conversation_id,
+            session_id=review.session_id,
+            base_request_id=request_id,
+            block_levels=effective,
+            metadata=RecipeMetadata(
+                source="hitl_user",
+                proposed_at=review.proposed_recipe.metadata.proposed_at,
+                finalized_at=time.time(),
+                estimated_tokens_in=est_in,
+                estimated_tokens_saved=est_saved,
+                apply_status="not_applied",
+            ),
+            pinned_atoms=pinned_set,
+            operations=[],
+        )
+
+        ok = coordinator.release(request_id, recipe)
+        if not ok:
+            return JSONResponse({"error": "request not pending", "code": "not_pending"}, 404)
+        return JSONResponse(
+            {"status": "released", "request_id": request_id, "recipe_id": recipe_id}, 200
+        )
+
+    @app.post("/_api/hitl/{request_id}/use-auto")
+    async def hitl_use_auto(request_id: str) -> JSONResponse:
+        if not config.hitl.enabled:
+            return JSONResponse(
+                {"error": "HITL is not enabled. Set hitl.enabled=true.", "code": "hitl_disabled"},
+                403,
+            )
+
+        review = coordinator.get_review(request_id)
+        if review is None:
+            return JSONResponse({"error": "request not pending", "code": "not_pending"}, 404)
+
+        ok = coordinator.release(request_id, review.proposed_recipe)
+        if not ok:
+            return JSONResponse({"error": "request not pending", "code": "not_pending"}, 404)
+        return JSONResponse(
+            {
+                "status": "released",
+                "request_id": request_id,
+                "recipe_id": review.proposed_recipe.recipe_id,
+                "action": "use_auto",
+            },
+            200,
+        )
 
 
 def mount_ui(app) -> None:
