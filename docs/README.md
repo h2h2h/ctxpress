@@ -23,6 +23,7 @@
 | [`01-architecture.md`](01-architecture.md) | 整体架构、模块划分、`context recipe` pipeline、关键技术决策 |
 | [`roadmap.md`](roadmap.md) | 路线图（Phase 1 ✅ → Phase 1.5 → 2 → 3 → 4 → 5）+ 永不做清单 |
 | [`phase2-beta-release-notes.md`](phase2-beta-release-notes.md) | Phase 2 v0.2.0 beta 交付说明、边界、真实客户端 smoke 状态与手动验证清单 |
+| [`hitl-rewrite-visibility-fix-plan.md`](hitl-rewrite-visibility-fix-plan.md) | HITL release 后 Original / Rewritten context 可视化缺口的修复方案 |
 | [`phase1.5-retro-release-checklist.md`](phase1.5-retro-release-checklist.md) | Phase 1.5 收官复盘、当前能力、启动体验路径、release checklist |
 | [`phase1.5-polish-plan.md`](phase1.5-polish-plan.md) | Phase 1.5 收尾 M9-M14：token 准确性、完整 Inspector、UI 地基、session 修复、UI polish、conversation grouping、subagent lineage 与删除 conversation |
 

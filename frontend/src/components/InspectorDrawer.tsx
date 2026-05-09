@@ -7,6 +7,8 @@ import type {
   InspectorSystemBlock,
   InspectorTool,
   AtomEntry,
+  AppliedRecipeRef,
+  InspectorMessageDiff,
 } from "../api/types";
 
 const PREVIEW_LEN = 150;
@@ -77,8 +79,21 @@ function ContentBlockRow({ block }: { block: InspectorContentBlock }) {
   );
 }
 
-function MessageRow({ msg, isCurrent }: { msg: InspectorMessage; isCurrent: boolean }) {
+type ContextViewMode = "original" | "rewritten";
+
+function MessageRow({
+  msg,
+  isCurrent,
+  diff,
+  viewMode,
+}: {
+  msg: InspectorMessage;
+  isCurrent: boolean;
+  diff?: InspectorMessageDiff;
+  viewMode: ContextViewMode;
+}) {
   const [expanded, setExpanded] = useState(false);
+  const changed = diff?.changed === true;
 
   return (
     <div className="border-b border-border py-1.5">
@@ -97,6 +112,16 @@ function MessageRow({ msg, isCurrent }: { msg: InspectorMessage; isCurrent: bool
           {expanded ? null : msg.preview || "(empty)"}
         </span>
         <span className="flex shrink-0 items-center gap-1 text-[10px]">
+          {diff && changed && (
+            <span className="font-mono-display uppercase text-composition-current">
+              {diff.level}
+            </span>
+          )}
+          {diff && changed && (
+            <span className="font-mono-display tabular-nums text-text-quaternary">
+              {diff.original_tokens.toLocaleString()}t → {diff.rewritten_tokens.toLocaleString()}t
+            </span>
+          )}
           {msg.cache_control && (
             <span className="font-mono-display uppercase text-cache-hit">cached</span>
           )}
@@ -107,6 +132,13 @@ function MessageRow({ msg, isCurrent }: { msg: InspectorMessage; isCurrent: bool
       </button>
       {expanded && (
         <div className="mt-1 space-y-1 pl-6">
+          {diff && changed && (
+            <div className="font-mono-display text-[10px] uppercase tracking-wider text-composition-current">
+              {viewMode === "rewritten"
+                ? `Rewritten upstream as ${diff.level}`
+                : `Applied as ${diff.level} in upstream request`}
+            </div>
+          )}
           {msg.tokens > 0 && (
             <div className="font-mono-display text-[10px] tabular-nums text-text-quaternary">
               {msg.tokens.toLocaleString()} tokens
@@ -294,6 +326,14 @@ const FOCUS_SECTION_MAP: Record<string, string> = {
   messages: "inspector-messages",
 };
 
+function recipeStatusLabel(recipe: AppliedRecipeRef): string {
+  if (recipe.apply_status === "fallback_transparent") return "fallback original";
+  if (recipe.apply_status === "applied" && recipe.source === "hitl_user") return "HITL applied";
+  if (recipe.apply_status === "applied" && recipe.source === "hitl_fallback") return "timeout auto";
+  if (recipe.apply_status === "applied" && recipe.source === "auto") return "auto applied";
+  return `${recipe.source} · ${recipe.apply_status}`;
+}
+
 export default function InspectorDrawer({
   focus,
   onFocusDone,
@@ -311,11 +351,27 @@ export default function InspectorDrawer({
   } = useSessionsStore();
 
   const [tab, setTab] = useState<Tab>("structured");
+  const [contextView, setContextView] = useState<ContextViewMode>("original");
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setTab("structured");
+    setContextView("original");
   }, [inspectorTurnId]);
+
+  useEffect(() => {
+    if (!inspectorMessages) return;
+    const canDefaultToRewritten =
+      inspectorMessages.applied_recipe?.apply_status === "applied" &&
+      Boolean(inspectorMessages.rewritten_request) &&
+      Boolean(inspectorMessages.rewritten_view);
+    setContextView(canDefaultToRewritten ? "rewritten" : "original");
+  }, [
+    inspectorMessages?.turn_id,
+    inspectorMessages?.applied_recipe?.recipe_id,
+    inspectorMessages?.applied_recipe?.apply_status,
+    inspectorMessages?.rewritten_request,
+  ]);
 
   useEffect(() => {
     if (!focus || !inspectorMessages) return;
@@ -345,7 +401,22 @@ export default function InspectorDrawer({
   if (!inspectorTurnId) return null;
 
   const metadata = inspectorMessages?.metadata;
-  const rawReq = inspectorMessages?.raw_request;
+  const canShowRewritten =
+    inspectorMessages?.applied_recipe?.apply_status === "applied" &&
+    Boolean(inspectorMessages.rewritten_request) &&
+    Boolean(inspectorMessages.rewritten_view);
+  const activeContext =
+    contextView === "rewritten" && canShowRewritten && inspectorMessages?.rewritten_view
+      ? inspectorMessages.rewritten_view
+      : inspectorMessages;
+  const activeViewMode: ContextViewMode =
+    contextView === "rewritten" && canShowRewritten ? "rewritten" : "original";
+  const rawReq = activeContext?.raw_request;
+  const messageDiffByIndex = new Map(
+    (inspectorMessages?.message_diffs ?? []).map((d) => [d.message_index, d]),
+  );
+  const appliedRecipe = inspectorMessages?.applied_recipe;
+  const rewriteDiff = inspectorMessages?.rewrite_diff;
 
   const requestFields: { label: string; value: string }[] = [];
   if (metadata) {
@@ -413,6 +484,69 @@ export default function InspectorDrawer({
           {inspectorError && <p className="text-xs text-cache-fresh">{inspectorError}</p>}
           {inspectorMessages && (
             <>
+              {appliedRecipe && (
+                <section className="mb-3 border border-border bg-surface px-2 py-2 text-xs">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-mono-display text-[10px] uppercase tracking-widest text-text-tertiary">
+                        {recipeStatusLabel(appliedRecipe)}
+                      </div>
+                      {appliedRecipe.apply_status === "fallback_transparent" ? (
+                        <p className="mt-1 text-text-secondary">
+                          Upstream received the original request. No rewritten payload was sent.
+                        </p>
+                      ) : rewriteDiff ? (
+                        <p className="mt-1 text-text-secondary">
+                          {appliedRecipe.changed_atoms.length.toLocaleString()} atoms changed ·{" "}
+                          {rewriteDiff.original_tokens.toLocaleString()}t →{" "}
+                          {rewriteDiff.rewritten_tokens.toLocaleString()}t (-
+                          {rewriteDiff.estimated_tokens_saved.toLocaleString()}t)
+                        </p>
+                      ) : (
+                        <p className="mt-1 text-text-secondary">
+                          Recipe was applied, but the rewritten view could not be rebuilt.
+                        </p>
+                      )}
+                      {inspectorMessages.rewrite_error && (
+                        <p className="mt-1 text-cache-fresh">
+                          {inspectorMessages.rewrite_error.message}
+                        </p>
+                      )}
+                      <p className="mt-1 truncate font-mono-display text-[10px] text-text-quaternary">
+                        {appliedRecipe.recipe_id} · {appliedRecipe.source} ·{" "}
+                        {appliedRecipe.apply_status}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 border border-border text-[10px]">
+                      <button
+                        type="button"
+                        onClick={() => setContextView("original")}
+                        className={`px-2 py-0.5 font-mono-display uppercase tracking-wider ${
+                          activeViewMode === "original"
+                            ? "bg-surface-hover text-text-primary"
+                            : "text-text-quaternary"
+                        }`}
+                      >
+                        Original
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => canShowRewritten && setContextView("rewritten")}
+                        disabled={!canShowRewritten}
+                        className={`px-2 py-0.5 font-mono-display uppercase tracking-wider ${
+                          activeViewMode === "rewritten"
+                            ? "bg-surface-hover text-text-primary"
+                            : canShowRewritten
+                              ? "text-text-quaternary"
+                              : "cursor-not-allowed text-text-quaternary opacity-50"
+                        }`}
+                      >
+                        Rewritten
+                      </button>
+                    </div>
+                  </div>
+                </section>
+              )}
               {tab === "structured" && (
                 <>
                   <section id="inspector-request" className="mb-4">
@@ -431,53 +565,56 @@ export default function InspectorDrawer({
                     </div>
                   </section>
 
-                  {inspectorMessages.system.tokens > 0 &&
-                    inspectorMessages.system.blocks.length > 0 && (
+                  {activeContext &&
+                    activeContext.system.tokens > 0 &&
+                    activeContext.system.blocks.length > 0 && (
                       <section id="inspector-system" className="mb-4">
                         <div className="font-mono-display text-[10px] uppercase tracking-widest text-text-quaternary">
-                          System ({inspectorMessages.system.tokens.toLocaleString()} tok)
+                          System ({activeContext.system.tokens.toLocaleString()} tok)
                         </div>
                         <div className="mt-1">
-                          {inspectorMessages.system.blocks.map((b) => (
+                          {activeContext.system.blocks.map((b) => (
                             <SystemBlockRow key={`${inspectorTurnId}-sys-${b.index}`} block={b} />
                           ))}
                         </div>
                       </section>
                     )}
 
-                  {inspectorMessages.tools.length > 0 && (
+                  {activeContext && activeContext.tools.length > 0 && (
                     <section id="inspector-tools" className="mb-4">
                       <div className="font-mono-display text-[10px] uppercase tracking-widest text-text-quaternary">
-                        Tools ({inspectorMessages.tools.length})
+                        Tools ({activeContext.tools.length})
                       </div>
                       <div className="mt-1">
-                        {inspectorMessages.tools.map((t) => (
+                        {activeContext.tools.map((t) => (
                           <ToolRow key={`${inspectorTurnId}-tool-${t.name}`} tool={t} />
                         ))}
                       </div>
                     </section>
                   )}
 
-                  <section id="inspector-messages">
+                  {activeContext && <section id="inspector-messages">
                     <div className="font-mono-display text-[10px] uppercase tracking-widest text-text-quaternary">
-                      Messages ({inspectorMessages.messages.length})
+                      Messages ({activeContext.messages.length})
                     </div>
-                    {inspectorMessages.messages.length === 0 ? (
+                    {activeContext.messages.length === 0 ? (
                       <p className="py-2 font-mono-display text-[10px] uppercase text-text-quaternary">
                         No messages
                       </p>
                     ) : (
                       <div className="mt-1">
-                        {inspectorMessages.messages.map((m) => (
+                        {activeContext.messages.map((m) => (
                           <MessageRow
                             key={`${inspectorTurnId}-msg-${m.index}`}
                             msg={m}
-                            isCurrent={m.index === inspectorMessages.current_message_index}
+                            isCurrent={m.index === activeContext.current_message_index}
+                            diff={messageDiffByIndex.get(m.index)}
+                            viewMode={activeViewMode}
                           />
                         ))}
                       </div>
                     )}
-                  </section>
+                  </section>}
 
                   {inspectorAtoms && inspectorAtoms.atoms.length > 0 && (
                     <section id="inspector-atoms" className="mt-4">
@@ -494,11 +631,16 @@ export default function InspectorDrawer({
                 </>
               )}
               {tab === "raw" && (
-                <pre className="max-h-[70vh] overflow-auto text-xs text-text-tertiary">
-                  {inspectorMessages.raw_request
-                    ? JSON.stringify(inspectorMessages.raw_request, null, 2)
+                <>
+                  <div className="mb-1 font-mono-display text-[10px] uppercase tracking-widest text-text-quaternary">
+                    {activeViewMode === "rewritten" ? "Rewritten request JSON" : "Original request JSON"}
+                  </div>
+                  <pre className="max-h-[70vh] overflow-auto text-xs text-text-tertiary">
+                    {rawReq
+                    ? JSON.stringify(rawReq, null, 2)
                     : "(no raw request available)"}
-                </pre>
+                  </pre>
+                </>
               )}
             </>
           )}

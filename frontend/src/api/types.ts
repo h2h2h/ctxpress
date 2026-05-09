@@ -154,6 +154,42 @@ export interface InspectorMessage {
   raw: Record<string, unknown>;
 }
 
+export interface AppliedRecipeRef {
+  recipe_id: string;
+  source: string;
+  apply_status: "applied" | "fallback_transparent" | "not_applied" | string;
+  estimated_tokens_in: number;
+  estimated_tokens_saved: number;
+  changed_atoms: string[];
+}
+
+export interface RewriteDiff {
+  original_tokens: number;
+  rewritten_tokens: number;
+  estimated_tokens_saved: number;
+  per_atom_diff: ProposalDiffEntry[];
+}
+
+export interface InspectorMessageDiff {
+  message_index: number;
+  atom_id: string;
+  level: LevelName;
+  changed: boolean;
+  original_tokens: number;
+  rewritten_tokens: number;
+}
+
+export interface InspectorContextView {
+  system: {
+    tokens: number;
+    blocks: InspectorSystemBlock[];
+  };
+  tools: InspectorTool[];
+  messages: InspectorMessage[];
+  current_message_index: number;
+  raw_request: Record<string, unknown> | null;
+}
+
 export interface TurnMessagesResponse {
   turn_id: string;
   metadata: {
@@ -171,6 +207,15 @@ export interface TurnMessagesResponse {
   messages: InspectorMessage[];
   current_message_index: number;
   raw_request: Record<string, unknown> | null;
+  applied_recipe?: AppliedRecipeRef;
+  rewrite_diff?: RewriteDiff | null;
+  message_diffs?: InspectorMessageDiff[];
+  rewritten_request?: Record<string, unknown> | null;
+  rewritten_view?: InspectorContextView | null;
+  rewrite_error?: {
+    code: string;
+    message: string;
+  };
 }
 
 export interface AtomEntry {

@@ -155,17 +155,19 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
     @app.get("/_api/turns/{turn_id}/messages")
     async def get_turn_messages(turn_id: str) -> dict:
         turn = None
+        session_id = ""
         for sess in store.list_sessions():
             for t in sess.turns:
                 if t.request_id == turn_id:
                     turn = t
+                    session_id = sess.session_id
                     break
             if turn:
                 break
         if turn is None:
             return JSONResponse({"error": "turn not found", "code": "not_found"}, 404)
         raw = _get_raw_request(store, turn_id)
-        return _build_inspector_response(turn, raw)
+        return _build_inspector_response(turn, raw, store, config, session_id)
 
     @app.get("/_api/turns/{turn_id}/atoms")
     async def get_turn_atoms(turn_id: str) -> dict:
@@ -503,14 +505,15 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
         }
 
 
-def _build_inspector_response(turn, raw: dict | None) -> dict:
-    is_openai = turn.format == "openai-chat"
-
-    system_blocks = _build_system_blocks(turn, raw, is_openai)
-    tools = _build_tools(turn, raw)
-    messages, current_idx = _build_messages(turn, raw)
-
-    return {
+def _build_inspector_response(
+    turn,
+    raw: dict | None,
+    store=None,
+    config: Config | None = None,
+    session_id: str = "",
+) -> dict:
+    context = _build_inspector_context(turn, raw)
+    response = {
         "turn_id": turn.request_id,
         "metadata": {
             "format": turn.format,
@@ -519,8 +522,23 @@ def _build_inspector_response(turn, raw: dict | None) -> dict:
             "request_id": turn.request_id,
             "timestamp": turn.timestamp,
         },
+        **context,
+    }
+    response.update(_build_rewrite_visibility(turn, raw, store, config, session_id))
+    return response
+
+
+def _build_inspector_context(turn, raw: dict | None, analysis=None) -> dict:
+    analysis = analysis or turn.analysis
+    is_openai = turn.format == "openai-chat"
+
+    system_blocks = _build_system_blocks(analysis, raw, is_openai)
+    tools = _build_tools(analysis, raw)
+    messages, current_idx = _build_messages(turn.format, analysis, raw)
+
+    return {
         "system": {
-            "tokens": turn.analysis.system_tokens,
+            "tokens": analysis.system_tokens,
             "blocks": system_blocks,
         },
         "tools": tools,
@@ -530,7 +548,213 @@ def _build_inspector_response(turn, raw: dict | None) -> dict:
     }
 
 
-def _build_system_blocks(turn, raw: dict | None, is_openai: bool) -> list[dict]:
+def _build_rewrite_visibility(
+    turn,
+    raw: dict | None,
+    store,
+    config: Config | None,
+    session_id: str,
+) -> dict:
+    recipe = _get_recipe_for_request(store, turn.request_id)
+    if recipe is None:
+        return {}
+
+    changed_atoms = _changed_atoms_from_recipe(recipe)
+    applied_recipe = _serialize_applied_recipe(recipe, changed_atoms)
+    status = recipe.metadata.apply_status
+    if status != "applied":
+        return {
+            "applied_recipe": _serialize_applied_recipe(recipe, []),
+            "rewrite_diff": None,
+            "message_diffs": [],
+            "rewritten_request": None,
+            "rewritten_view": None,
+        }
+
+    if raw is None or config is None:
+        return {
+            "applied_recipe": applied_recipe,
+            "rewrite_diff": None,
+            "message_diffs": [],
+            "rewritten_request": None,
+            "rewritten_view": None,
+            "rewrite_error": {
+                "code": "no_raw_request",
+                "message": "Layer 0 raw request is unavailable, so rewritten view cannot be rebuilt.",
+            },
+        }
+
+    from ctxpress.blocks.grouper import group_atoms
+    from ctxpress.observe.analyzer import PayloadAnalyzer
+    from ctxpress.observe.tokens import build_counter
+    from ctxpress.proxy.formats.detector import get_format
+    from ctxpress.recipe.apply import RecipeApplyError, apply_recipe
+
+    counter = build_counter(config.token_counter.type)
+    atoms = group_atoms(
+        raw,
+        turn.format,
+        turn.request_id,
+        session_id or recipe.session_id,
+        counter,
+        conversation_id=recipe.conversation_id,
+    )
+    try:
+        result = apply_recipe(
+            raw,
+            turn.format,
+            atoms,
+            recipe.block_levels,
+            recipe.pinned_atoms,
+            counter,
+        )
+    except RecipeApplyError as exc:
+        return {
+            "applied_recipe": applied_recipe,
+            "rewrite_diff": None,
+            "message_diffs": [],
+            "rewritten_request": None,
+            "rewritten_view": None,
+            "rewrite_error": {"code": exc.code, "message": exc.message},
+        }
+
+    fmt = get_format(turn.format)
+    if fmt is None:
+        return {
+            "applied_recipe": applied_recipe,
+            "rewrite_diff": None,
+            "message_diffs": [],
+            "rewritten_request": None,
+            "rewritten_view": None,
+            "rewrite_error": {
+                "code": "schema_uncertain",
+                "message": f"unsupported format for rewritten inspector view: {turn.format}",
+            },
+        }
+
+    rewritten_analysis = PayloadAnalyzer(counter).analyze(result.rewritten, fmt)
+    rewritten_message_tokens = _message_tokens_by_index(
+        turn.format,
+        result.rewritten,
+        rewritten_analysis,
+    )
+    applied_recipe = _serialize_applied_recipe(recipe, [str(a) for a in result.changed_atoms])
+    message_diffs = _build_message_diffs(
+        atoms,
+        result.per_atom_diff,
+        rewritten_message_tokens=rewritten_message_tokens,
+    )
+    return {
+        "applied_recipe": applied_recipe,
+        "rewrite_diff": {
+            "original_tokens": result.original_tokens,
+            "rewritten_tokens": result.rewritten_tokens,
+            "estimated_tokens_saved": result.estimated_tokens_saved,
+            "per_atom_diff": [
+                {
+                    "atom_id": d.atom_id,
+                    "level": d.level.name,
+                    "original_tokens": d.original_tokens,
+                    "rewritten_tokens": d.rewritten_tokens,
+                    "changed": d.changed,
+                }
+                for d in result.per_atom_diff
+            ],
+        },
+        "message_diffs": message_diffs,
+        "rewritten_request": result.rewritten,
+        "rewritten_view": _build_inspector_context(turn, result.rewritten, rewritten_analysis),
+    }
+
+
+def _get_recipe_for_request(store, request_id: str):
+    if store is not None and hasattr(store, "get_recipe_for_request"):
+        return store.get_recipe_for_request(request_id)
+    return None
+
+
+def _changed_atoms_from_recipe(recipe) -> list[str]:
+    from ctxpress.recipe.model import Level
+
+    return [
+        str(aid)
+        for aid, level in recipe.block_levels.items()
+        if level != Level.L3_FULL and aid not in recipe.pinned_atoms
+    ]
+
+
+def _serialize_applied_recipe(recipe, changed_atoms: list[str]) -> dict:
+    md = recipe.metadata
+    return {
+        "recipe_id": recipe.recipe_id,
+        "source": md.source,
+        "apply_status": md.apply_status,
+        "estimated_tokens_in": md.estimated_tokens_in,
+        "estimated_tokens_saved": md.estimated_tokens_saved,
+        "changed_atoms": changed_atoms,
+    }
+
+
+def _build_message_diffs(
+    atoms, per_atom_diff, rewritten_message_tokens: dict[int, int]
+) -> list[dict]:
+    diff_by_atom = {d.atom_id: d for d in per_atom_diff if d.changed}
+    result: list[dict] = []
+    for atom in atoms:
+        diff = diff_by_atom.get(atom.atom_id)
+        if diff is None:
+            continue
+        for path in atom.json_paths:
+            msg_idx = _message_index_from_path(path)
+            if msg_idx is None:
+                continue
+            result.append(
+                {
+                    "message_index": msg_idx,
+                    "atom_id": diff.atom_id,
+                    "level": diff.level.name,
+                    "changed": diff.changed,
+                    "original_tokens": diff.original_tokens,
+                    "rewritten_tokens": rewritten_message_tokens.get(
+                        msg_idx,
+                        diff.rewritten_tokens,
+                    ),
+                }
+            )
+    return result
+
+
+def _message_tokens_by_index(fmt_name: str, raw: dict | None, analysis) -> dict[int, int]:
+    if not raw:
+        return {}
+    sys_role = "system" if fmt_name == "openai-chat" else None
+    raw_msgs = raw.get("messages", [])
+    per_msg_idx = 0
+    tokens: dict[int, int] = {}
+    for i, msg in enumerate(raw_msgs):
+        if not isinstance(msg, dict):
+            continue
+        if sys_role and msg.get("role", "") == sys_role:
+            continue
+        if per_msg_idx < len(analysis.per_message):
+            tokens[i] = analysis.per_message[per_msg_idx].tokens
+        per_msg_idx += 1
+    return tokens
+
+
+def _message_index_from_path(path: str) -> int | None:
+    prefix = "/messages/"
+    if not path.startswith(prefix):
+        return None
+    rest = path[len(prefix) :]
+    if "/" in rest:
+        rest = rest.split("/", 1)[0]
+    if not rest.isdigit():
+        return None
+    return int(rest)
+
+
+def _build_system_blocks(analysis, raw: dict | None, is_openai: bool) -> list[dict]:
     if is_openai and raw:
         sys_msgs = [
             m for m in raw.get("messages", []) if isinstance(m, dict) and m.get("role") == "system"
@@ -549,8 +773,8 @@ def _build_system_blocks(turn, raw: dict | None, is_openai: bool) -> list[dict]:
                     {
                         "index": idx,
                         "text": text or "",
-                        "tokens": turn.analysis.system_blocks[idx].tokens
-                        if idx < len(turn.analysis.system_blocks)
+                        "tokens": analysis.system_blocks[idx].tokens
+                        if idx < len(analysis.system_blocks)
                         else 0,
                         "cache_control": False,
                         "raw": m,
@@ -558,7 +782,7 @@ def _build_system_blocks(turn, raw: dict | None, is_openai: bool) -> list[dict]:
                 )
             return blocks
     blocks = []
-    for sb in turn.analysis.system_blocks:
+    for sb in analysis.system_blocks:
         block = {
             "index": sb.index,
             "text": sb.preview,
@@ -579,9 +803,9 @@ def _build_system_blocks(turn, raw: dict | None, is_openai: bool) -> list[dict]:
     return blocks
 
 
-def _build_tools(turn, raw: dict | None) -> list[dict]:
+def _build_tools(analysis, raw: dict | None) -> list[dict]:
     tools = []
-    for tb in turn.analysis.tools:
+    for tb in analysis.tools:
         entry: dict = {
             "name": tb.name,
             "tokens": tb.tokens,
@@ -599,11 +823,11 @@ def _build_tools(turn, raw: dict | None) -> list[dict]:
     return tools
 
 
-def _build_messages(turn, raw: dict | None) -> tuple[list[dict], int]:
+def _build_messages(fmt_name: str, analysis, raw: dict | None) -> tuple[list[dict], int]:
     if not raw:
         return [], 0
-    sys_role = "system" if turn.format == "openai-chat" else None
-    per_msg = turn.analysis.per_message
+    sys_role = "system" if fmt_name == "openai-chat" else None
+    per_msg = analysis.per_message
     per_msg_idx = 0
     raw_msgs = raw.get("messages", [])
     messages = []

@@ -173,12 +173,140 @@ def test_turn_messages(client):
     assert "tools" in data
     assert "messages" in data
     assert "raw_request" in data
+    assert "applied_recipe" not in data
+    assert "rewritten_request" not in data
 
 
 def test_turn_messages_not_found(client):
     c, bus, store = client
     r = c.get("/_api/turns/nonexistent/messages")
     assert r.status_code == 404
+
+
+def _inspector_rewrite_raw() -> dict:
+    return {
+        "model": "claude-sonnet-4",
+        "max_tokens": 1024,
+        "system": "You are helpful.",
+        "messages": [
+            {"role": "user", "content": "older question"},
+            {"role": "assistant", "content": "A" * 1200},
+            {"role": "user", "content": "another older question"},
+            {"role": "assistant", "content": "B" * 1200},
+            {"role": "user", "content": "current request"},
+        ],
+    }
+
+
+def _recipe_for_inspector(raw: dict, request_id: str, session_id: str, apply_status: str) -> Recipe:
+    from ctxpress.blocks.grouper import group_atoms
+    from ctxpress.observe.tokens import build_counter
+    from ctxpress.recipe.apply import apply_recipe
+
+    counter = build_counter("estimate")
+    atoms = group_atoms(raw, "anthropic", request_id, session_id, counter)
+    targets = [a for a in atoms if "/messages/1" in a.json_paths or "/messages/3" in a.json_paths]
+    assert len(targets) == 2
+
+    levels = {a.atom_id: Level.L0_METADATA for a in targets}
+    result = apply_recipe(raw, "anthropic", atoms, levels, set(), counter)
+    return Recipe(
+        recipe_id=f"recipe:hitl_user:{request_id}:test",
+        request_id=request_id,
+        conversation_id=None,
+        session_id=session_id,
+        base_request_id=request_id,
+        block_levels=levels,
+        metadata=RecipeMetadata(
+            source="hitl_user",
+            proposed_at=100.0,
+            finalized_at=101.0,
+            estimated_tokens_in=result.rewritten_tokens,
+            estimated_tokens_saved=result.estimated_tokens_saved,
+            apply_status=apply_status,
+        ),
+        pinned_atoms=set(),
+        operations=[],
+    )
+
+
+def test_turn_messages_includes_applied_recipe_and_rewritten_request():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+        token_counter={"type": "estimate"},
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    raw = _inspector_rewrite_raw()
+    request_id = "inspect_applied"
+    session_id = "sess_inspect"
+    _emit_turn_with_raw(
+        store, request_id, session_id, raw, fmt="anthropic", model="claude-sonnet-4"
+    )
+    recipe = _recipe_for_inspector(raw, request_id, session_id, "applied")
+    store.get_recipe_for_request = lambda rid: recipe if rid == request_id else None
+
+    r = c.get(f"/_api/turns/{request_id}/messages")
+    assert r.status_code == 200
+    data = r.json()
+
+    applied = data["applied_recipe"]
+    assert applied["recipe_id"] == recipe.recipe_id
+    assert applied["source"] == "hitl_user"
+    assert applied["apply_status"] == "applied"
+    assert len(applied["changed_atoms"]) == 2
+    assert applied["estimated_tokens_saved"] > 0
+
+    assert data["raw_request"]["messages"][1]["content"] == "A" * 1200
+    assert data["rewritten_request"]["messages"][1]["content"].startswith("[ctxpress metadata:")
+    assert data["rewritten_request"]["messages"][3]["content"].startswith("[ctxpress metadata:")
+    assert data["rewritten_view"]["messages"][1]["content"].startswith("[ctxpress metadata:")
+
+    diff_by_message = {d["message_index"]: d for d in data["message_diffs"]}
+    rewritten_messages = {m["index"]: m for m in data["rewritten_view"]["messages"]}
+    assert diff_by_message[1]["level"] == "L0_METADATA"
+    assert diff_by_message[1]["changed"] is True
+    assert rewritten_messages[1]["tokens"] == diff_by_message[1]["rewritten_tokens"]
+    assert rewritten_messages[1]["tokens"] < diff_by_message[1]["original_tokens"]
+    assert diff_by_message[3]["level"] == "L0_METADATA"
+    assert data["rewrite_diff"]["estimated_tokens_saved"] > 0
+
+
+def test_turn_messages_fallback_transparent_does_not_claim_rewritten_sent():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+        token_counter={"type": "estimate"},
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    raw = _inspector_rewrite_raw()
+    request_id = "inspect_fallback"
+    session_id = "sess_fallback"
+    _emit_turn_with_raw(
+        store, request_id, session_id, raw, fmt="anthropic", model="claude-sonnet-4"
+    )
+    recipe = _recipe_for_inspector(raw, request_id, session_id, "fallback_transparent")
+    store.get_recipe_for_request = lambda rid: recipe if rid == request_id else None
+
+    r = c.get(f"/_api/turns/{request_id}/messages")
+    assert r.status_code == 200
+    data = r.json()
+
+    assert data["applied_recipe"]["apply_status"] == "fallback_transparent"
+    assert data["applied_recipe"]["changed_atoms"] == []
+    assert data["rewritten_request"] is None
+    assert data["rewritten_view"] is None
+    assert data["rewrite_diff"] is None
+    assert data["message_diffs"] == []
+    assert data["raw_request"]["messages"][1]["content"] == "A" * 1200
 
 
 def test_full_inspector_memory_store():

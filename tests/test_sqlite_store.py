@@ -577,3 +577,67 @@ def test_write_recipe_upsert(store: SqliteStore) -> None:
     assert row[0] == "applied"
     assert row[1] == 3001.0
     assert row[2] == 50
+
+
+def test_get_recipe_for_request_latest_finalized(store: SqliteStore) -> None:
+    from ctxpress.recipe.model import AtomId, Level, Recipe, RecipeMetadata
+
+    draft = Recipe(
+        recipe_id="rcp:latest:draft",
+        request_id="req_latest",
+        conversation_id=None,
+        session_id="sess_latest",
+        base_request_id="req_latest",
+        block_levels={AtomId("atom:draft"): Level.L4_STUB},
+        metadata=RecipeMetadata(
+            source="auto",
+            proposed_at=10.0,
+            finalized_at=None,
+            estimated_tokens_in=100,
+            estimated_tokens_saved=0,
+            apply_status="not_applied",
+        ),
+    )
+    applied = Recipe(
+        recipe_id="rcp:latest:applied",
+        request_id="req_latest",
+        conversation_id=None,
+        session_id="sess_latest",
+        base_request_id="req_latest",
+        block_levels={AtomId("atom:applied"): Level.L0_METADATA},
+        metadata=RecipeMetadata(
+            source="hitl_user",
+            proposed_at=11.0,
+            finalized_at=12.0,
+            estimated_tokens_in=80,
+            estimated_tokens_saved=20,
+            apply_status="applied",
+        ),
+    )
+    fallback = Recipe(
+        recipe_id="rcp:latest:fallback",
+        request_id="req_latest",
+        conversation_id=None,
+        session_id="sess_latest",
+        base_request_id="req_latest",
+        block_levels={AtomId("atom:fallback"): Level.L1_PREVIEW},
+        metadata=RecipeMetadata(
+            source="hitl_fallback",
+            proposed_at=13.0,
+            finalized_at=14.0,
+            estimated_tokens_in=100,
+            estimated_tokens_saved=0,
+            apply_status="fallback_transparent",
+        ),
+    )
+
+    store.write_recipe(draft)
+    store.write_recipe(applied)
+    store.write_recipe(fallback)
+
+    recipe = store.get_recipe_for_request("req_latest")
+
+    assert recipe is not None
+    assert recipe.recipe_id == "rcp:latest:fallback"
+    assert recipe.metadata.apply_status == "fallback_transparent"
+    assert recipe.block_levels[AtomId("atom:fallback")] == Level.L1_PREVIEW

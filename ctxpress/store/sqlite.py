@@ -9,6 +9,7 @@ Phase 1.5 — M1 deliverable.  Refs: RFC 0002 § 4.2, § 6 / M1.
 
 from __future__ import annotations
 
+import ast
 import dataclasses
 import json
 import logging
@@ -223,6 +224,70 @@ class SqliteStore:
             )
             self._conn.commit()
 
+    def get_recipe_for_request(self, request_id: str):
+        from ctxpress.recipe.model import AtomId, Level, Recipe, RecipeMetadata
+
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT recipe_id, request_id, base_request_id, session_id, conversation_id, "
+                "source, proposed_at, finalized_at, estimated_tokens_in, "
+                "estimated_tokens_saved, apply_status, recipe_json "
+                "FROM recipes "
+                "WHERE request_id = ? AND apply_status IN ('applied', 'fallback_transparent') "
+                "ORDER BY COALESCE(finalized_at, proposed_at) DESC, proposed_at DESC "
+                "LIMIT 1",
+                (request_id,),
+            ).fetchone()
+        if row is None:
+            return None
+
+        (
+            recipe_id,
+            row_request_id,
+            base_request_id,
+            session_id,
+            conversation_id,
+            source,
+            proposed_at,
+            finalized_at,
+            estimated_tokens_in,
+            estimated_tokens_saved,
+            apply_status,
+            recipe_json,
+        ) = row
+        payload = json.loads(recipe_json)
+        block_levels: dict[AtomId, Level] = {}
+        for aid, raw_level in (payload.get("block_levels") or {}).items():
+            if isinstance(raw_level, str):
+                level = Level[raw_level] if raw_level.startswith("L") else Level(int(raw_level))
+            else:
+                level = Level(int(raw_level))
+            block_levels[AtomId(str(aid))] = level
+
+        pinned_atoms = _decode_atom_id_set(payload.get("pinned_atoms"))
+        operations = (
+            payload.get("operations") if isinstance(payload.get("operations"), list) else []
+        )
+
+        return Recipe(
+            recipe_id=recipe_id,
+            request_id=row_request_id,
+            conversation_id=conversation_id,
+            session_id=session_id,
+            base_request_id=base_request_id,
+            block_levels=block_levels,
+            metadata=RecipeMetadata(
+                source=source,
+                proposed_at=proposed_at,
+                finalized_at=finalized_at,
+                estimated_tokens_in=estimated_tokens_in,
+                estimated_tokens_saved=estimated_tokens_saved,
+                apply_status=apply_status,
+            ),
+            pinned_atoms=pinned_atoms,
+            operations=operations,
+        )
+
     def journal_mode(self) -> str:
         with self._lock:
             return self._conn.execute("PRAGMA journal_mode").fetchone()[0]
@@ -404,6 +469,9 @@ class WriteAheadStore:
         except Exception:
             _log.exception("sqlite write_recipe failed for %s", getattr(recipe, "recipe_id", "?"))
 
+    def get_recipe_for_request(self, request_id: str):
+        return self._sqlite.get_recipe_for_request(request_id)
+
     def clear(self) -> None:
         self._mem.clear()
 
@@ -450,6 +518,27 @@ def _now() -> float:
     import time
 
     return time.time()
+
+
+def _decode_atom_id_set(raw) -> set:
+    from ctxpress.recipe.model import AtomId
+
+    if raw is None:
+        return set()
+    if isinstance(raw, (list, tuple, set)):
+        return {AtomId(str(a)) for a in raw}
+    if isinstance(raw, str):
+        if raw in ("", "set()"):
+            return set()
+        try:
+            parsed = ast.literal_eval(raw)
+        except (SyntaxError, ValueError):
+            return {AtomId(raw)}
+        if isinstance(parsed, (list, tuple, set)):
+            return {AtomId(str(a)) for a in parsed}
+        if isinstance(parsed, str):
+            return {AtomId(parsed)}
+    return set()
 
 
 def _serialize_event(event: Event) -> str:
