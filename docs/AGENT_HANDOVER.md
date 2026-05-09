@@ -21,8 +21,9 @@
 **当前状态**（请去 `git log` 和 `docs/roadmap.md` 验证）：
 - Phase 1 v0.1.0 ✅ 已交付（~2.8K LOC）
 - Phase 1.5 v0.1.5 ✅ M9-M14 与 release verification 已完成
-- Phase 2 RFC 0003 已在 Phase 1.5 release verification 后细化，且关键前置
-  决策已锁定；**等用户明确启动 Phase 2 M1 后再施工**——不要自己跨阶段。
+- Phase 2 v0.2.0 ✅ beta foundation 已完成：recipe、atoms/compact view、
+  HITL hold/release、streaming rewrite、persistence 与 beta docs 已落地。
+- Phase 3 v0.3.0 📐 outline 已锁定；**等用户明确启动 Phase 3 后再施工**。
 
 Phase 2 关键前置决策（不要重新争论）：
 - HITL / auto rewrite 缺 SQLite persistence 时启动时报错；
@@ -44,11 +45,13 @@ Phase 2 关键前置决策（不要重新争论）：
 5. **`docs/phase1.5-retro-release-checklist.md`** —— Phase 1.5 收官复盘与 release verification 记录
 6. **`docs/phase1.5-polish-plan.md`** —— M9-M14 收尾规格
 7. **`docs/rfc/0002-phase1.5-web-ui-transition.md`** —— Phase 1.5 RFC 与 M9-M14 完成定义
-8. **`docs/rfc/0003-phase2-context-recipe-foundation.md`** —— Phase 2 refined draft；用户启动 Phase 2 时必读
-9. **`docs/rfc/0001-phase1-proxy-monitor.md`** —— Phase 1 已交付参考（不用再实施）
-10. **`ctxpress/proxy/`、`ctxpress/observe/`、`ctxpress/store/memory.py`** —— Phase 1 已有代码风格
+8. **`docs/rfc/0003-phase2-context-recipe-foundation.md`** —— Phase 2 已落地 beta 的设计与边界
+9. **`docs/phase2-beta-release-notes.md`** —— v0.2.0 release notes、smoke 状态与已知边界
+10. **`docs/rfc/0001-phase1-proxy-monitor.md`** —— Phase 1 已交付参考（不用再实施）
+11. **`ctxpress/proxy/`、`ctxpress/observe/`、`ctxpress/store/memory.py`** —— 已有代码风格
 
-Phase 3+ 的 RFC（`0004` 等）先不读；它们是 outline，等用户启动对应阶段再说。
+Phase 3 启动时再读 `rfc/0004-phase3-multilevel-hitl-ga.md`；Phase 4+ 等用户
+启动对应阶段再说。
 
 ---
 
@@ -69,17 +72,18 @@ Phase 3+ 的 RFC（`0004` 等）先不读；它们是 outline，等用户启动�
 6. **可恢复**——压缩 / stub / 摘要后，原始内容必须能从 SQLite Layer 0
    恢复（Phase 1.5 就是要把这条地基铺好）。
 
-### Phase 2 当前硬约束
+### Rewrite / HITL 硬约束（Phase 2+）
 
-- **M1 不改 proxy hot path**——只做 config / schema / model skeleton；
 - **默认 transparent 必须 byte-identical**——任何 auto / HITL / rewrite 都是 opt-in；
 - **rewrite 模式必须要求 SQLite persistence**——缺 `observe.persist.enabled=true`
   时启动报错，不做 warn 后降级；
-- **Phase 2 不引入 LLM 调用**——L2 摘要与 LLM segments 留给 Phase 3；
+- **Phase 2 不引入 LLM 调用**——L2 摘要与 LLM segments 从 Phase 3 开始；
 - **M6 第一版 hold-next 是 global one-shot，但不要写死**——保留 `HoldTarget`
   抽象以便后续 conversation-scoped；
 - **M7 先用 level toggles 跑通 HITL 闭环，但保持拖拽可演进**——Atom /
   CompactGroup 必须有稳定 id 与清晰操作接口；
+- **Phase 2 代码量已由用户明确暂缓约束**——功能完整性优先；Phase 3 开工前
+  再回看核心 Python LOC 与可裁剪点；
 - **不能要求用户安装 Node**——前端预构建静态文件随 wheel 发布
   （详见 RFC 0002 § 4.4.5）；
 - **不能破坏已有测试**——`pytest` 必须全绿。
@@ -90,8 +94,7 @@ Phase 3+ 的 RFC（`0004` 等）先不读；它们是 outline，等用户启动�
 
 ### 3.1 开始 Milestone 之前
 
-1. 在 `docs/rfc/0003-phase2-context-recipe-foundation.md` § 8 找到该 milestone 的
-   "完成定义"——这是你的验收标准；
+1. 在当前 phase 对应 RFC 中找到该 milestone 的"完成定义"——这是你的验收标准；
 2. 如果该 milestone 的 RFC 描述有歧义 / 缺失关键决策，**升级给用户**
    （见 § 4），不要自己拍；
 3. 切 feature 分支：`git checkout -b feat/p2-m{N}-{short-slug}`

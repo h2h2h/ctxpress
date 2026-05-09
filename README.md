@@ -23,17 +23,30 @@
 
 ## 项目状态
 
-🚧 **Pre-alpha (v0.1.5)**。Phase 1.5 已完成——透明代理 + Web UI 监控 + SQLite 持久化（opt-in）。
-不做任何上下文修改。
+🚧 **Beta foundation (v0.2.0)**。Phase 2 已完成最小 HITL 闭环：
+透明代理 + Web UI 监控 + SQLite Layer 0 持久化 + `context recipe` +
+规则版 atom/compact view + opt-in HITL/auto rewrite。
+
+重要边界：
+
+- 默认仍是 **transparent**，不修改 request / response payload。
+- `auto` / `hitl` rewrite 必须显式开启，并且要求
+  `observe.persist.enabled=true`。
+- persistent mode 会把原始对话 payload 存到 SQLite；共享机器上请谨慎开启。
+- v0.2.0 是小上下文 beta。没有 L2 LLM summary 和真正的 LLM segments，
+  不适合把 100K+ 大上下文 HITL 当作正式生产体验。
 
 详细路线图见 [`docs/roadmap.md`](docs/roadmap.md)。
 
-## Phase 1.5 功能
+## 当前功能
 
 - **Web UI 监控**：浏览器实时查看 sessions、turns、budget bar、composition、cache 命中率
 - **Inspector**：点击任意 turn 查看逐条消息展开/折叠
-- **透明代理**：拦截请求但不修改任何 payload，客户端体验完全不变
-- **SQLite 持久化**（opt-in）：启用后进程重启可恢复历史数据
+- **透明代理**：默认拦截请求但不修改任何 payload，客户端体验完全不变
+- **SQLite 持久化**（opt-in）：启用后进程重启可恢复历史数据，并为 rewrite 提供 Layer 0 原文
+- **规则版 atoms / compact view**：把请求上下文拆成可审阅的稳定 atom 与视觉折叠组
+- **Recipe preview / auto proposal**：不调用 LLM 的最小 token 降级建议
+- **HITL beta**：Web UI hold-next → pending editor → release/use-auto → proxy rewrite → upstream
 - **预构建 SPA**：wheel 内含前端产物，用户无需安装 Node
 
 ## 快速开始
@@ -55,6 +68,61 @@ OPENAI_BASE_URL=http://127.0.0.1:5757 opencode
 ```
 
 浏览器打开 `http://127.0.0.1:5757/_ui/` 即可看到实时监控。
+
+## HITL beta 快速体验
+
+HITL 会暂停下一条经过 ctxpress 的 LLM 请求，等待你在 Web UI 里调整
+atom level 后再放行。它是 opt-in 功能。
+
+1. 创建 `ctxpress.yaml`：
+
+```yaml
+observe:
+  persist:
+    enabled: true
+    path: ~/.ctxpress/store.db
+    scrub_secrets: true
+
+hitl:
+  enabled: true
+  trigger:
+    manual_hold_next: true
+  hold_timeout_seconds: 180
+  ping_interval_seconds: 30
+```
+
+2. 启动 ctxpress：
+
+```bash
+ctxpress -c ctxpress.yaml
+```
+
+3. 打开 `http://127.0.0.1:5757/_ui/`，点击 **hold next**。
+
+4. 另开终端，让客户端走代理：
+
+```bash
+ANTHROPIC_BASE_URL=http://127.0.0.1:5757 claude
+# 或
+OPENAI_BASE_URL=http://127.0.0.1:5757 opencode
+```
+
+命中后 Web UI 会出现 pending editor。你可以用 level controls 调整 atom，
+然后选择 release 或 use-auto。若超时未操作，ctxpress 会使用 auto proposal
+继续放行。
+
+Auto rewrite 也需要 persistence：
+
+```yaml
+observe:
+  persist:
+    enabled: true
+
+auto:
+  enabled: true
+```
+
+`auto` / `hitl` 缺 persistence 时会拒绝启动，而不是静默降级。
 
 ## CLI 命令
 
@@ -92,6 +160,13 @@ observe:
   persist:
     enabled: true
     path: ~/.ctxpress/store.db
+
+# HITL / auto rewrite 是 opt-in；默认不启用。
+hitl:
+  enabled: false
+
+auto:
+  enabled: false
 ```
 
 ## 开发
@@ -117,6 +192,8 @@ hatch build
 - [`docs/01-architecture.md`](docs/01-architecture.md) — 整体架构
 - [`docs/rfc/0001-phase1-proxy-monitor.md`](docs/rfc/0001-phase1-proxy-monitor.md) — Phase 1 RFC
 - [`docs/rfc/0002-phase1.5-web-ui-transition.md`](docs/rfc/0002-phase1.5-web-ui-transition.md) — Phase 1.5 RFC
+- [`docs/rfc/0003-phase2-context-recipe-foundation.md`](docs/rfc/0003-phase2-context-recipe-foundation.md) — Phase 2 RFC
+- [`docs/phase2-beta-release-notes.md`](docs/phase2-beta-release-notes.md) — v0.2.0 beta release notes
 - [`docs/roadmap.md`](docs/roadmap.md) — 路线图
 - [`docs/migrations/v0.1-to-v0.1.5.md`](docs/migrations/v0.1-to-v0.1.5.md) — v0.1 → v0.1.5 迁移指南
 
@@ -131,9 +208,9 @@ hatch build
 |---|---|---|---|
 | 形态 | HTTP Proxy | SDK | **HTTP Proxy（一行 base_url）** |
 | 接入成本 | 改 base_url | 改代码 | **改 base_url** |
-| 代码量目标 | ~70K 行 | n/a | **< 5K 行（核心 < 3K）** |
+| 代码量目标 | ~70K 行 | n/a | **轻量单进程 Python，避免重依赖** |
 | 必装依赖 | 14 个（含 torch） | 多个云服务 | **< 8 个，纯 Python** |
-| Phase 1 焦点 | 完整 OS 虚拟内存 | 记忆提取 | **拦截 + 可视化** |
+| 当前焦点 | 完整 OS 虚拟内存 | 记忆提取 | **拦截 + 可视化 + HITL beta** |
 
 ## License
 

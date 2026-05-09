@@ -33,7 +33,7 @@
 
 ---
 
-## Phase 1.5 · v0.1.5 ✅ Core Delivered / Final Polish Pending — TUI → Web UI 切换 + SQLite 持久化
+## Phase 1.5 · v0.1.5 ✅ Delivered — TUI → Web UI 切换 + SQLite 持久化
 
 **主题**：把可视化基座从 TUI 换成 Web UI，**不引入新功能**。
 
@@ -81,18 +81,26 @@ delete conversation 已落地；release-grade verification 已完成。Phase 2 �
   `task` / subagent 派生关系，把 child sessions 归入 parent conversation；
   同时提供删除本地 conversation 观测记录的能力，避免测试数据长期堆积。
 
-详见 [`phase1.5-polish-plan.md`](phase1.5-polish-plan.md)。Phase 2 不应在
-release verification 与 checklist 签收前开工。
+详见 [`phase1.5-polish-plan.md`](phase1.5-polish-plan.md)。Phase 1.5 已完成
+release verification 与 checklist 签收，并作为 Phase 2 的持久化地基。
 
 ---
 
-## Phase 2 · v0.2.0 — Context Recipe 抽象 + 语义块分组 + HITL beta
+## Phase 2 · v0.2.0 ✅ Beta Delivered — Context Recipe 抽象 + 语义块分组 + HITL beta
 
 **主题**：把"recipe"作为核心抽象立起来，HITL 模式跑通最小闭环。
 
 > **重要警告**：v0.2.0 是工程地基版本，**不要**对外宣发"HITL 上线"——
 > 没有 LLM 摘要（L2）支持，HITL 在 100K+ 大上下文下不可用。真正的
 > 产品发布会在 Phase 3 v0.3.0。v0.2.0 的目标受众是早期反馈用户。
+
+**交付状态（2026-05-09）**：M1-M9 已完成，当前作为 v0.2.0 beta foundation。
+本阶段完成了 recipe/atom/compact view、preview/apply/auto proposal、HITL
+hold-next/editor/release、buffered + streaming rewrite E2E、recipe persistence、
+timeout/fallback/upstream error/client disconnect cleanup 与 beta release notes。
+Codex 已完成本地非消耗式客户端检测；真实 OpenCode/DeepSeek 与 Claude Code
+付费 API smoke 需要用户显式授权后手动执行。详见
+[`phase2-beta-release-notes.md`](phase2-beta-release-notes.md)。
 
 ### 核心交付
 
@@ -136,7 +144,8 @@ release verification 与 checklist 签收前开工。
 - M7 先用 level toggles / segmented controls 跑通 HITL 闭环，但
   Atom/CompactGroup 数据模型与组件边界必须支持后续拖拽式“搭积木”交互。
 
-**预计代码量**：净增 ~1.2K LOC Python + ~2K LOC TypeScript。
+**代码量记录**：Phase 2 施工中用户已明确“以完成完整功能为主，暂且先不考虑
+代码数量”。LOC budget 作为 Phase 3 开工前的整理债务保留，不阻塞 v0.2.0 beta。
 
 ### Phase 2 不做的事
 
@@ -239,13 +248,13 @@ release verification 与 checklist 签收前开工。
 1 ✅ ──→ 1.5 ──→ 2 ──→ 3 ──→ 4 ──→ 5
                   │     ↑
                   │     │
-                  └─ recipe 抽象在 2 立起来，3 把 L2 / cache 加上才完整
+                  └─ recipe 抽象已在 2 立起来，3 把 L2 / cache 加上才完整
 ```
 
 **关键依赖**：
 - Phase 1.5 的 SQLite + Layer 0 持久化能力是 Phase 2 HITL 的**硬前置**。
-  v0.1.5 中它是 opt-in；Phase 2 开工前需要明确 HITL 是否要求用户启用
-  持久化，或者提供更强的启动提示；
+  v0.2.0 已锁定并实现：`auto` / `hitl` rewrite 缺
+  `observe.persist.enabled=true` 时拒绝启动，不做 warn 降级；
 - Phase 3 的 L2 摘要是 HITL 在大上下文下的**硬前置**——v0.2.0 ↔ v0.3.0
   之间有"已发布但不可用"的间隙，是已知风险，需要在 README 中明确标注
   v0.2.0 的适用范围。

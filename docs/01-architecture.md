@@ -5,7 +5,7 @@
 > **2026-05-04 修订**：反映 Web UI 转正、`context recipe` 核心抽象、
 > 双模式（auto + HITL）、多 level 块、Layer 0 持久化等结构性调整。
 > 原 Phase 1 架构已交付（见 [`rfc/0001-phase1-proxy-monitor.md`](rfc/0001-phase1-proxy-monitor.md)），
-> 本文同时描述当前状态和 Phase 1.5 → Phase 3 的目标状态。
+> 本文同时描述当前 v0.2.0 beta 状态和 Phase 3 的目标状态。
 
 ---
 
@@ -283,7 +283,7 @@ CC ─POST /v1/messages─▶ Proxy
                           └─ emit RequestEnd → EventBus → Web UI
 ```
 
-### 4.2 HITL 模式的请求生命周期（Phase 2+ 目标）
+### 4.2 HITL 模式的请求生命周期（Phase 2+ 已落地，Phase 3 继续增强）
 
 ```mermaid
 sequenceDiagram
@@ -423,10 +423,10 @@ token_counter:
 observe:
   max_requests_in_memory: 1000
   persist:
-    enabled: false           # v0.1.5 opt-in
+    enabled: false           # 默认 opt-in；auto/hitl rewrite 要求启用
     path: ~/.ctxpress/store.db
 
-# v0.1.5 中 Web UI 随 proxy 一起服务；尚无 web: 配置和 --no-web flag。
+# Web UI 随 proxy 一起服务；尚无 web: 配置和 --no-web flag。
 
 # Phase 2+
 mode:

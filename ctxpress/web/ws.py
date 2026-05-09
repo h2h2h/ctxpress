@@ -7,6 +7,7 @@ import logging
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from ctxpress.observe.bus import EventBus
+from ctxpress.version import __version__
 from ctxpress.web.notify import WebSocketBroadcaster
 
 _log = logging.getLogger(__name__)
@@ -20,7 +21,7 @@ def register_ws_routes(app, bus: EventBus, broadcaster: WebSocketBroadcaster) ->
         await ws.accept()
         sub_id, q = broadcaster.subscribe()
         try:
-            hello = broadcaster.make_hello(sub_id, "0.1.5")
+            hello = broadcaster.make_hello(sub_id, __version__)
             await ws.send_json(hello)
             await broadcaster.client_loop(sub_id, q, ws.send_json)
         except WebSocketDisconnect:

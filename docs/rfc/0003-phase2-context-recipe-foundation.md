@@ -2,16 +2,16 @@
 
 | 字段 | 值 |
 |---|---|
-| 状态 | Refined Draft（Phase 1.5 RC 后修订） |
+| 状态 | Implemented Beta（v0.2.0，2026-05-09） |
 | 作者 | ctxpress contributors |
 | 创建日期 | 2026-05-04 |
 | 目标里程碑 | v0.2.0 |
 | 关联文档 | [00-vision](../00-vision.md), [01-architecture](../01-architecture.md), [roadmap](../roadmap.md), [RFC 0002](0002-phase1.5-web-ui-transition.md) |
 
-> 本 RFC 已在 Phase 1.5 M14 / release verification 后重新审视。核心方向仍然
-> 成立，但 Phase 2 必须基于当前的 conversation-first Web UI、完整 Inspector、
-> SQLite Layer 0 与 conversation lineage，而不是早期 RFC 中的裸 session/TUI
-> 假设。
+> 本 RFC 已在 Phase 1.5 M14 / release verification 后重新审视，并在
+> Phase 2 M1-M9 中作为 v0.2.0 beta foundation 落地。真实付费客户端 smoke
+> 尚需用户显式触发；非消耗式客户端检测与完整 synthetic suite 已纳入
+> [`../phase2-beta-release-notes.md`](../phase2-beta-release-notes.md)。
 
 ---
 
@@ -593,6 +593,13 @@ Phase 1.5 的 `scrub_secrets` 必须在 Phase 2 强化为：
 | M7 | HITL editor beta：pending drawer/page、CompactGroup 展开、level toggles、release/use-auto 按钮；先用 click/segmented controls 跑通闭环，但 Atom/CompactGroup 组件必须暴露稳定 id 与操作接口，保证后续可改为 dnd-kit 拖拽式“搭积木”交互 |
 | M8 | Proxy rewrite E2E：manual hold → release recipe → apply → upstream；OpenAI/Anthropic synthetic streaming + timeout fallback + apply failure fallback |
 | M9 | Real client smoke + docs：OpenCode/DeepSeek、Claude Code（如可用）验证；beta release notes 强调 persistence、opt-in rewrite、小上下文限制 |
+
+**M9 收口（2026-05-09）**：本地已检测到 OpenCode `1.14.41` 与 Claude Code
+`2.1.128`，但当前 Codex 进程没有 `ANTHROPIC_API_KEY`、`OPENAI_API_KEY` 或
+`DEEPSEEK_API_KEY`，且真实 smoke 会消耗用户 API token，因此没有擅自发起
+付费请求。synthetic E2E 覆盖 Anthropic/OpenAI buffered + streaming 的 release、
+timeout、fallback、recipe persistence、upstream 502 与 streaming disconnect cleanup。
+完整记录见 [`../phase2-beta-release-notes.md`](../phase2-beta-release-notes.md)。
 
 ### Phase 2 第一个 PR 的边界
 

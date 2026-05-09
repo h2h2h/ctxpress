@@ -87,7 +87,7 @@ export default function Header(props?: { pendingCount?: number }) {
           </span>
         )}
         <span className="font-mono-display text-[10px] text-text-quaternary">
-          v0.1.5
+          v{health?.version ?? "0.2.0"}
         </span>
       </div>
     </header>

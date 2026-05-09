@@ -21,6 +21,8 @@ observe:
   max_requests_in_memory: 1000
   # SQLite persistence (opt-in, off by default).
   # When enabled, turn data survives process restarts.
+  # Required for auto/hitl rewrite modes because raw Layer 0 payloads must be recoverable.
+  # Warning: this stores raw conversation content on disk; review before use on shared machines.
   persist:
     enabled: false
     path: ~/.ctxpress/store.db

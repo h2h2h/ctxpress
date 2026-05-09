@@ -22,6 +22,7 @@
 | [`00-vision.md`](00-vision.md) | 项目愿景、定位、设计哲学、双模式产品形态、不变量 |
 | [`01-architecture.md`](01-architecture.md) | 整体架构、模块划分、`context recipe` pipeline、关键技术决策 |
 | [`roadmap.md`](roadmap.md) | 路线图（Phase 1 ✅ → Phase 1.5 → 2 → 3 → 4 → 5）+ 永不做清单 |
+| [`phase2-beta-release-notes.md`](phase2-beta-release-notes.md) | Phase 2 v0.2.0 beta 交付说明、边界、真实客户端 smoke 状态与手动验证清单 |
 | [`phase1.5-retro-release-checklist.md`](phase1.5-retro-release-checklist.md) | Phase 1.5 收官复盘、当前能力、启动体验路径、release checklist |
 | [`phase1.5-polish-plan.md`](phase1.5-polish-plan.md) | Phase 1.5 收尾 M9-M14：token 准确性、完整 Inspector、UI 地基、session 修复、UI polish、conversation grouping、subagent lineage 与删除 conversation |
 
@@ -31,7 +32,7 @@
 |---|---|---|
 | [`rfc/0001-phase1-proxy-monitor.md`](rfc/0001-phase1-proxy-monitor.md) | ✅ 已交付 | Phase 1：proxy 拦截 + TUI 监控 |
 | [`rfc/0002-phase1.5-web-ui-transition.md`](rfc/0002-phase1.5-web-ui-transition.md) | ✅ 已交付 | Phase 1.5：TUI → Web UI + SQLite 持久化 |
-| [`rfc/0003-phase2-context-recipe-foundation.md`](rfc/0003-phase2-context-recipe-foundation.md) | 📝 Refined draft | Phase 2：recipe 抽象 + 块分组 + HITL beta |
+| [`rfc/0003-phase2-context-recipe-foundation.md`](rfc/0003-phase2-context-recipe-foundation.md) | ✅ Beta delivered | Phase 2：recipe 抽象 + 块分组 + HITL beta |
 | [`rfc/0004-phase3-multilevel-hitl-ga.md`](rfc/0004-phase3-multilevel-hitl-ga.md) | 📝 Draft outline | Phase 3：多 level + LLM 摘要 + cache 可视化（**产品发布版**）|
 
 ### 调研笔记
@@ -52,21 +53,21 @@
 1. `00-vision.md` — 这个项目想解决什么问题、为什么是 Proxy + 双模式
 2. `roadmap.md` — 整体节奏；当前在哪一阶段
 3. `01-architecture.md` — 全局架构与模块边界
-4. `phase1.5-retro-release-checklist.md` — 当前 v0.1.5 能做到什么、如何启动体验
-5. `phase1.5-polish-plan.md` — 进入 Phase 2 前还要补齐的观测、session 归属与 UI 基座
-6. `rfc/0002-phase1.5-web-ui-transition.md` — Web UI 切换设计细节与 M9-M14 收尾里程碑
-7. （按需）`rfc/0001-phase1-proxy-monitor.md` — 已交付 Phase 1 的细节
+4. `phase2-beta-release-notes.md` — 当前 v0.2.0 能做到什么、哪些真实 smoke 尚需手动触发
+5. `phase1.5-retro-release-checklist.md` — v0.1.5 收官复盘与迁移背景
+6. `rfc/0003-phase2-context-recipe-foundation.md` — Phase 2 设计与已落地边界
+7. （按需）`rfc/0002-phase1.5-web-ui-transition.md` — Web UI 切换设计细节与 M9-M14 收尾里程碑
 
 ### 实施 agent 第一次读
 
 1. `AGENT_HANDOVER.md` — 角色定位、铁律、工作流（**必读，跳过会出事**）
 2. `00-vision.md` § 三、§ 六 — 项目级铁律与不变量
 3. `roadmap.md` — 当前阶段
-4. `phase1.5-retro-release-checklist.md` — 当前 release 状态与 Phase 2 开工前置条件
-5. `phase1.5-polish-plan.md` — M9-M14 的工作范围、数据语义、UI 方向、session 修复、conversation grouping、subagent lineage 与删除 conversation
-6. `rfc/0002-phase1.5-web-ui-transition.md` — Phase 1.5 RFC（含 M9-M14 收尾 milestone 的"完成定义"）
+4. `phase2-beta-release-notes.md` — 当前 release 状态、边界与 smoke 记录
+5. `rfc/0003-phase2-context-recipe-foundation.md` — Phase 2 已落地设计与剩余边界
+6. `phase1.5-retro-release-checklist.md` — v0.1.5 收官复盘与迁移背景
 7. `01-architecture.md` — 模块边界
-8. 按 `AGENT_HANDOVER.md` 的工作流推进，不要自动跨入 Phase 2
+8. 按 `AGENT_HANDOVER.md` 的工作流推进，不要自动跨入 Phase 3
 
 ### 想理解 HITL 差异化点
 
@@ -93,5 +94,5 @@
 
 - **Phase 1 v0.1.0** ✅ 已交付（~2.8K LOC，9 commits，Phase 1 RFC 全部成功标准达成）
 - **Phase 1.5 v0.1.5** ✅ M9-M14 与 release verification 已完成——TUI 移除、Web UI 接入、SQLite 持久化（opt-in）、token/Inspector/UI polish、session 串台修复、conversation grouping、subagent lineage 与删除 conversation
-- **Phase 2 v0.2.0** 📐 refined draft 已更新——recipe 抽象 + HITL beta（尚未开始）
+- **Phase 2 v0.2.0** ✅ beta delivered——recipe 抽象、atoms/compact view、HITL hold/release、streaming keepalive、rewrite persistence 与 release docs 已完成；真实付费客户端 smoke 需用户显式触发
 - **Phase 3 v0.3.0** 📐 outline 已锁定——产品发布版（尚未开始）

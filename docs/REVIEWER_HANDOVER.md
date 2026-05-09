@@ -4,7 +4,7 @@
 > Opus（claude-opus-4-7）继续担任 ctxpress 项目的设计审阅与方向把控者。
 > 与 `AGENT_HANDOVER.md`（给实施 agent Sonnet 的）平行。
 >
-> **更新日期**：2026-05-07，Phase 1.5 release verification 完成，Phase 2 M1 开工前。
+> **更新日期**：2026-05-09，Phase 2 v0.2.0 beta foundation 完成，Phase 3 开工前。
 
 ---
 
@@ -135,7 +135,7 @@ class Recipe:
 
 ---
 
-## 3. 当前进度（2026-05-06）
+## 3. 当前进度（2026-05-09）
 
 ### 3.1 已交付
 
@@ -151,51 +151,44 @@ class Recipe:
 | Phase 1.5 M12 | — | ✅ Inspector polish、tooltip、session start time、latest-turn sync |
 | Phase 1.5 M13 | — | ✅ conversation-first rail，把 main + title/meta auxiliary sessions 归组 |
 | Phase 1.5 M14 | — | ✅ task/subagent lineage union + delete conversation |
+| Phase 2 M1-M9 | v0.2.0 beta | ✅ recipe/atom/compact foundation、preview/apply、auto proposal、HITL editor、streaming rewrite E2E、recipe persistence 与 beta docs |
 
-### 3.2 main 上当前总量
+### 3.2 main 上当前状态
 
-- **Python tests**：M14 后 151 项通过（以最新验证为准）
+- **Python tests**：Phase 2 M8 后 422 项通过（以最新验证为准）
 - **Frontend**：React + TypeScript + Vite + Tailwind + Zustand；`npm run typecheck`
-  与 `npm run build` 在 M13 后通过
+  与 `npm run build` 需在每次 release 前重跑
 - **TUI/Textual**：已移除；`ctxpress proxy --status` 保留轻量 ANSI 状态行
 - **Web UI**：conversation-first rail + subagent lineage grouping + delete
-  conversation + context overview + Inspector drawer
+  conversation + context overview + Inspector drawer + atom workspace + HITL pending editor
+- **真实客户端 smoke**：本地已检测到 OpenCode `1.14.41` 与 Claude Code
+  `2.1.128`；未擅自执行付费 API 请求。详见
+  `docs/phase2-beta-release-notes.md`。
 
 ### 3.3 下一步
 
-**Phase 2 M1 开工准备**（下一步）。
+**Phase 3 开工准备**（下一步）。
 
-Phase 1.5 release verification 已完成。RFC 0003 已重新细化为 Phase 1.5 RC
-后的 refined draft。Phase 2 的三个关键产品/工程选择已由用户锁定：
-
-- rewrite 模式缺 SQLite persistence 时启动时报错，不做 warn 后降级 transparent；
-- Phase 2 第一版 hold-next 接受 global one-shot，但实现必须保留后续
-  conversation-scoped 的抽象；
-- HITL beta 先用 level toggles / segmented controls 跑通闭环，但数据模型与
-  组件边界必须支持后续拖拽式“搭积木”交互。
-
-当前状态已写入：
-
-- `docs/rfc/0003-phase2-context-recipe-foundation.md`
-- `docs/roadmap.md` § Phase 1.5
-- `docs/phase1.5-retro-release-checklist.md` § Phase 2 开工条件
+Phase 2 v0.2.0 beta foundation 已完成，但不是产品发布版。Phase 3 要补的是
+HITL 真正适配大上下文所需的 L2 LLM summary、LLM semantic segments、cache
+breakpoint/cost visibility 与 GA UX polish。开工前先重读
+`docs/rfc/0004-phase3-multilevel-hitl-ga.md`，并回看 Phase 2 代码量债务。
 
 ### 3.4 Phase 2 milestone 顺序
 
 | Milestone | 范围 |
 |---|---|
-| M1 | Config + SQLite schema v2 + recipe/block model skeleton；不改 proxy hot path |
-| M2 | Read-only atomization + `GET /_api/turns/{turn_id}/atoms` |
-| M3 | Compact view + conversation workspace endpoint / UI read-only 展示 |
-| M4 | Recipe dry-run + pure `apply()` + preview API；不接 proxy rewrite |
-| M5 | Auto proposal read-only，UI 预览 level 变化但不放行请求 |
-| M6 | Hold backend + global one-shot hold-next + keepalive synthetic tests |
-| M7 | HITL editor beta：level toggles 先跑通；组件保持拖拽可演进 |
-| M8 | Proxy rewrite E2E：manual hold → release recipe → apply → upstream |
-| M9 | Real client smoke + beta docs |
+| M1 | ✅ Config + SQLite schema v2 + recipe/block model skeleton；不改 proxy hot path |
+| M2 | ✅ Read-only atomization + `GET /_api/turns/{turn_id}/atoms` |
+| M3 | ✅ Compact view + conversation workspace endpoint / UI read-only 展示 |
+| M4 | ✅ Recipe dry-run + pure `apply()` + preview API；不接 proxy rewrite |
+| M5 | ✅ Auto proposal read-only，UI 预览 level 变化但不放行请求 |
+| M6 | ✅ Hold backend + global one-shot hold-next + keepalive synthetic tests |
+| M7 | ✅ HITL editor beta：level toggles 先跑通；组件保持拖拽可演进 |
+| M8 | ✅ Proxy rewrite E2E：manual hold → release recipe → apply → upstream |
+| M9 | ✅ Real client detection + beta docs；真实付费 smoke 需用户授权 |
 
-下一步是给 Sonnet Phase 2 M1 开工 prompt。M1 只做 config/schema/model
-skeleton，不允许直接做 hold-and-release、UI 拖拽或 payload rewrite。
+下一步不是继续堆 Phase 2 feature，而是决定 Phase 3 M1 的最小切口。
 
 ### 3.5 工作树状态（一定要注意）
 
