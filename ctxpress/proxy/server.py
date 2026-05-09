@@ -235,18 +235,20 @@ async def _dispatch(
     )
 
     # ---- HITL hold check (M8) ---------------------------------------------
-    should_hold = (
-        config is not None
-        and config.hitl.enabled
-        and parsed is not None
-        and fmt is not None
-        and latch is not None
-        and latch.consume() is not None
-    )
-
-    if should_hold:
+    should_hold = False
+    context_window = 0
+    if config is not None and config.hitl.enabled and parsed is not None and fmt is not None:
         from ctxpress.budget import context_window_for_model
 
+        context_window = context_window_for_model(model, config.context_window)
+        manual_hold = latch is not None and latch.consume() is not None
+        threshold_hold = False
+        if context_window > 0:
+            usage_ratio = analysis.total_tokens / context_window
+            threshold_hold = usage_ratio >= config.hitl.trigger.threshold
+        should_hold = manual_hold or threshold_hold
+
+    if should_hold:
         return await _hold_and_forward(
             request_id=request_id,
             session_id=session_id,
@@ -267,7 +269,7 @@ async def _dispatch(
             config=config,
             coordinator=coordinator,
             store=store,
-            context_window=context_window_for_model(model, config.context_window),
+            context_window=context_window,
         )
 
     # ---- Forward to upstream ----------------------------------------------

@@ -13,6 +13,8 @@ interface PendingInfo {
   firstRequestId: string | null;
 }
 
+type HoldNextStatus = "armed" | "disarmed" | "unknown";
+
 export default function Header(props?: { pendingCount?: number }) {
   const pendingCount = props?.pendingCount;
   const health = useSessionsStore((s) => s.health);
@@ -20,18 +22,34 @@ export default function Header(props?: { pendingCount?: number }) {
     count: pendingCount ?? 0,
     firstRequestId: null,
   });
+  const [holdStatus, setHoldStatus] = useState<HoldNextStatus>("unknown");
+  const [holdBusy, setHoldBusy] = useState(false);
+  const [holdError, setHoldError] = useState<string | null>(null);
   const pollRef = useRef(false);
+
+  async function refreshHoldStatus() {
+    try {
+      const res = await fetch("/_api/hitl/hold-next");
+      if (!res.ok) return;
+      const data = await res.json();
+      setHoldStatus(data.status === "armed" ? "armed" : "disarmed");
+      setHoldError(null);
+    } catch {
+      // ignore
+    }
+  }
 
   useEffect(() => {
     if (pendingCount !== undefined) {
       setPending({ count: pendingCount, firstRequestId: null });
-      return;
     }
 
     pollRef.current = true;
     let timer: ReturnType<typeof setInterval>;
 
     async function poll() {
+      await refreshHoldStatus();
+      if (pendingCount !== undefined) return;
       try {
         const res = await fetch("/_api/hitl/pending");
         if (!res.ok) return;
@@ -56,6 +74,26 @@ export default function Header(props?: { pendingCount?: number }) {
     };
   }, [pendingCount]);
 
+  async function toggleHoldNext() {
+    setHoldBusy(true);
+    setHoldError(null);
+    try {
+      const res = await fetch("/_api/hitl/hold-next", {
+        method: holdStatus === "armed" ? "DELETE" : "POST",
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setHoldError(data?.code === "hitl_disabled" ? "hitl off" : "hold failed");
+        return;
+      }
+      setHoldStatus(data.status === "armed" ? "armed" : "disarmed");
+    } catch {
+      setHoldError("hold failed");
+    } finally {
+      setHoldBusy(false);
+    }
+  }
+
   const uptime =
     health && health.uptime_seconds > 0
       ? formatUptime(health.uptime_seconds)
@@ -67,6 +105,23 @@ export default function Header(props?: { pendingCount?: number }) {
         ctxpress
       </a>
       <div className="flex items-center gap-3">
+        <button
+          type="button"
+          onClick={toggleHoldNext}
+          disabled={holdBusy}
+          className={`font-mono-display text-[10px] uppercase ${
+            holdStatus === "armed"
+              ? "text-cache-fresh hover:text-text-secondary"
+              : "text-text-tertiary hover:text-text-secondary"
+          } disabled:text-text-quaternary`}
+        >
+          {holdBusy ? "..." : holdStatus === "armed" ? "armed" : "hold next"}
+        </button>
+        {holdError && (
+          <span className="font-mono-display text-[10px] uppercase text-composition-current">
+            {holdError}
+          </span>
+        )}
         {pending.count > 0 && (
           pending.firstRequestId ? (
             <a

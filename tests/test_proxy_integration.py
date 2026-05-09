@@ -20,7 +20,7 @@ import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from ctxpress.config import Config, HitlConfig, ListenConfig, UpstreamConfig
+from ctxpress.config import Config, ContextWindowConfig, HitlConfig, ListenConfig, UpstreamConfig
 from ctxpress.observe.bus import EventBus
 from ctxpress.observe.events import RequestEnd, RequestStart
 from ctxpress.proxy.server import create_app
@@ -501,6 +501,61 @@ def test_hold_next_consumed_only_once(hitl_proxy):
     )
     assert release_r.status_code == 200
     t1_done.wait(timeout=5.0)
+
+
+def test_threshold_trigger_holds_without_manual_latch(upstream_recorder):
+    rec, upstream_url = upstream_recorder
+    bus = EventBus()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=_free_port()),
+        upstream=UpstreamConfig(url=upstream_url),
+        context_window=ContextWindowConfig(
+            default=10,
+            per_model_prefix={"claude-sonnet-4": 10},
+        ),
+        hitl=HitlConfig(enabled=True, hold_timeout_seconds=3),
+    )
+    app = create_app(cfg, bus)
+    server = _ServerThread(app, cfg.listen.host, cfg.listen.port)
+    server.start()
+    _wait_for_port(cfg.listen.host, cfg.listen.port)
+
+    try:
+        proxy_url = f"http://{cfg.listen.host}:{cfg.listen.port}"
+        body = _anthropic_request_body(
+            [
+                {"role": "assistant", "content": "older assistant context " * 20},
+                {"role": "user", "content": "older user context " * 20},
+            ]
+        )
+
+        t_done = threading.Event()
+
+        def _send():
+            r = httpx.post(
+                proxy_url + "/v1/messages",
+                content=body,
+                headers={"content-type": "application/json"},
+                timeout=10.0,
+            )
+            assert r.status_code == 200
+            t_done.set()
+
+        threading.Thread(target=_send, daemon=True).start()
+
+        rid = _get_pending_request_id(proxy_url)
+        assert rid is not None, "threshold should hold without manual latch"
+
+        release_r = httpx.post(
+            proxy_url + f"/_api/hitl/{rid}/use-auto",
+            timeout=5.0,
+        )
+        assert release_r.status_code == 200
+        t_done.wait(timeout=5.0)
+        assert rec.bodies, "request should resume after threshold-triggered hold"
+    finally:
+        server.stop()
+        server.join(timeout=5.0)
 
 
 def test_hold_release_edited_recipe_upstream_receives_rewritten(hitl_proxy):
