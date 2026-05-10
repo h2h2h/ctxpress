@@ -1,0 +1,218 @@
+"""Configuration loading & validation.
+
+YAML file is optional — every field has a sensible default. CLI flags can
+override individual values; environment variables are not read directly here
+(the CLI handles those).
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, Field, field_validator
+
+
+class ListenConfig(BaseModel):
+    host: str = "127.0.0.1"
+    port: int = 5757
+
+    @field_validator("port")
+    @classmethod
+    def _port_range(cls, v: int) -> int:
+        if not (1 <= v <= 65535):
+            raise ValueError(f"invalid port: {v}")
+        return v
+
+
+class UpstreamConfig(BaseModel):
+    url: str = "https://api.anthropic.com"
+    timeout_s: float = 600.0
+
+    @field_validator("url")
+    @classmethod
+    def _strip_trailing(cls, v: str) -> str:
+        return v.rstrip("/")
+
+
+class TokenCounterConfig(BaseModel):
+    type: Literal["tiktoken", "estimate"] = "tiktoken"
+    fallback: Literal["estimate"] = "estimate"
+
+
+class PersistConfig(BaseModel):
+    enabled: bool = False
+    path: str = "~/.ctxpress/store.db"
+    scrub_secrets: bool = True
+    warmup_events: int = 1000
+
+
+class ObserveConfig(BaseModel):
+    max_requests_in_memory: int = 1000
+    persist: PersistConfig = Field(default_factory=PersistConfig)
+
+
+class ContextWindowConfig(BaseModel):
+    """How many tokens to treat as the model's context window for the budget bar.
+
+    `default` is the fallback; `per_model_prefix` lets users override per
+    model id (matched by case-insensitive prefix).
+    """
+
+    default: int = 200_000
+    per_model_prefix: dict[str, int] = Field(default_factory=dict)
+
+
+class SummaryConfig(BaseModel):
+    enabled: bool = False
+    provider: Literal["static", "anthropic", "openai-compatible", "deepseek"] = "static"
+    model: str = "static-summary-v1"
+    api_key_env: str | None = None
+    base_url: str | None = None
+    eager_threshold: float = 0.50
+    max_concurrent: int = 3
+    protected_recent_atoms: int = 6
+    cache_scope: Literal["store"] = "store"
+    daily_budget_usd: float = 1.0
+    timeout_s: float = 30.0
+
+    @field_validator("base_url")
+    @classmethod
+    def _strip_base_url(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        stripped = v.rstrip("/")
+        if not stripped:
+            raise ValueError("base_url must not be empty")
+        return stripped
+
+    @field_validator("eager_threshold")
+    @classmethod
+    def _threshold_range(cls, v: float) -> float:
+        if not (0.0 < v <= 1.0):
+            raise ValueError(f"threshold must be in (0, 1], got {v}")
+        return v
+
+    @field_validator("max_concurrent")
+    @classmethod
+    def _positive_concurrency(cls, v: int) -> int:
+        if v <= 0:
+            raise ValueError(f"max_concurrent must be positive, got {v}")
+        return v
+
+    @field_validator("protected_recent_atoms")
+    @classmethod
+    def _non_negative_recent_atoms(cls, v: int) -> int:
+        if v < 0:
+            raise ValueError(f"protected_recent_atoms must be non-negative, got {v}")
+        return v
+
+    @field_validator("daily_budget_usd")
+    @classmethod
+    def _non_negative_budget(cls, v: float) -> float:
+        if v < 0.0:
+            raise ValueError(f"daily_budget_usd must be non-negative, got {v}")
+        return v
+
+    @field_validator("timeout_s")
+    @classmethod
+    def _positive_timeout(cls, v: float) -> float:
+        if v <= 0.0:
+            raise ValueError(f"timeout_s must be positive, got {v}")
+        return v
+
+
+class BlocksConfig(BaseModel):
+    summarizer: SummaryConfig = Field(default_factory=SummaryConfig)
+
+
+class ModeConfig(BaseModel):
+    default: Literal["transparent", "auto", "hitl"] = "transparent"
+
+
+class AutoConfig(BaseModel):
+    enabled: bool = False
+    threshold_soft: float = 0.70
+    threshold_hard: float = 0.85
+    allow_l2_summary: bool = False
+    l2_timeout_s: float = 3.0
+    # Backward-compatible spelling from early Phase 3 architecture notes.
+    use_llm_summary: bool = False
+
+    @field_validator("threshold_soft", "threshold_hard")
+    @classmethod
+    def _threshold_range(cls, v: float) -> float:
+        if not (0.0 < v <= 1.0):
+            raise ValueError(f"threshold must be in (0, 1], got {v}")
+        return v
+
+    @field_validator("l2_timeout_s")
+    @classmethod
+    def _positive_l2_timeout(cls, v: float) -> float:
+        if v <= 0.0:
+            raise ValueError(f"l2_timeout_s must be positive, got {v}")
+        return v
+
+
+class HitlTriggerConfig(BaseModel):
+    threshold: float = 0.70
+    manual_hold_next: bool = True
+
+    @field_validator("threshold")
+    @classmethod
+    def _threshold_range(cls, v: float) -> float:
+        if not (0.0 < v <= 1.0):
+            raise ValueError(f"threshold must be in (0, 1], got {v}")
+        return v
+
+
+class HitlConfig(BaseModel):
+    enabled: bool = False
+    trigger: HitlTriggerConfig = Field(default_factory=HitlTriggerConfig)
+    hold_timeout_seconds: int = 180
+    ping_interval_seconds: int = 30
+
+    @field_validator("hold_timeout_seconds", "ping_interval_seconds")
+    @classmethod
+    def _positive_int(cls, v: int) -> int:
+        if v <= 0:
+            raise ValueError(f"must be a positive integer, got {v}")
+        return v
+
+
+class Config(BaseModel):
+    model_config = {"extra": "ignore"}
+
+    listen: ListenConfig = Field(default_factory=ListenConfig)
+    upstream: UpstreamConfig = Field(default_factory=UpstreamConfig)
+    token_counter: TokenCounterConfig = Field(default_factory=TokenCounterConfig)
+    observe: ObserveConfig = Field(default_factory=ObserveConfig)
+    context_window: ContextWindowConfig = Field(default_factory=ContextWindowConfig)
+    blocks: BlocksConfig = Field(default_factory=BlocksConfig)
+    mode: ModeConfig = Field(default_factory=ModeConfig)
+    auto: AutoConfig = Field(default_factory=AutoConfig)
+    hitl: HitlConfig = Field(default_factory=HitlConfig)
+    log_level: str = "INFO"
+
+
+def validate_persistence_gate(cfg: Config) -> None:
+    needs_persist = cfg.mode.default in ("auto", "hitl") or cfg.auto.enabled or cfg.hitl.enabled
+    if needs_persist and not cfg.observe.persist.enabled:
+        raise ValueError(
+            "auto/hitl requires observe.persist.enabled=true so original "
+            "Layer 0 payloads remain recoverable. "
+            "Set observe.persist.enabled=true or use transparent mode."
+        )
+
+
+def load_config(path: str | Path | None) -> Config:
+    if path is None:
+        return Config()
+    p = Path(path)
+    if not p.exists():
+        raise FileNotFoundError(f"config file not found: {p}")
+    raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    if not isinstance(raw, dict):
+        raise ValueError(f"config root must be a mapping, got {type(raw).__name__}")
+    return Config(**raw)
