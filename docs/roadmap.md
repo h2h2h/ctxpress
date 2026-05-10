@@ -164,6 +164,11 @@ Codex 已完成本地非消耗式客户端检测；真实 OpenCode/DeepSeek 与 
 **主题**：让 HITL 在真实 100K+ 大会话下"好用"——这是 ctxpress 的产品
 发布会版本，HackerNews / Reddit 公开宣发以此为锚。
 
+**当前状态（2026-05-10）**：Phase 3 kickoff review 已完成，方向未跑偏；
+RFC0004 已从 outline 收口为 M0-M12 施工计划。第一步不是直接接真实 LLM，
+而是 M0/M1：锁定 schema/config/fallback contract，并先实现零网络的
+summary cache/domain model。
+
 ### 核心交付
 
 - **L2 摘要（LLM）**：在用户提供的 API key 上做语义摘要；策略 = **eager
@@ -178,7 +183,7 @@ Codex 已完成本地非消耗式客户端检测；真实 OpenCode/DeepSeek 与 
   编辑器按 segment 折叠展示，逐 atom 调 level；
 - **Cache 经济学可视化**：**只标"会破坏 cache 的操作"**——把 recipe
   操作分为前缀保留型（safe）和前缀破坏型（warning）；前者无视觉提示，
-  后者在拖拽时实时显示"这一拖会 bust 142K cache，预估增加 $0.42"；
+  后者在切换 level 时实时显示"这一改会 bust 142K cache，预估增加 $0.42"；
   recipe 提议算法默认仅采用前缀保留型操作；
 - **Auto 模式完整版**：双阈值触发（70% soft 异步预压 / 85% hard 同步
   阻塞），可配置是否使用 L2 摘要；
@@ -186,6 +191,8 @@ Codex 已完成本地非消耗式客户端检测；真实 OpenCode/DeepSeek 与 
   无障碍。
 
 **详见** [`rfc/0004-phase3-multilevel-hitl-ga.md`](rfc/0004-phase3-multilevel-hitl-ga.md)。
+开工审阅与 milestone 细节见
+[`phase3-kickoff-review.md`](phase3-kickoff-review.md)。
 
 **预计代码量**：净增 ~1K LOC Python + ~1.5K LOC TypeScript。
 此时 Python 总量预估 ~4.6K LOC，**逼近 5K 红线**——Phase 4+ 任何新功能

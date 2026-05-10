@@ -2,14 +2,15 @@
 
 | 字段 | 值 |
 |---|---|
-| 状态 | Draft（outline） |
+| 状态 | Ready for Phase 3 M0/M1 implementation planning |
 | 作者 | ctxpress contributors |
 | 创建日期 | 2026-05-04 |
 | 目标里程碑 | v0.3.0 — **公开宣发 / HackerNews / Reddit 锚定版本** |
 | 关联文档 | [00-vision](../00-vision.md), [01-architecture](../01-architecture.md), [roadmap](../roadmap.md), [RFC 0003](0003-phase2-context-recipe-foundation.md) |
 
-> 本 RFC 是 outline，关键设计已锁定。具体实施细节在 Phase 2 落地后基于
-> 真实 HITL 使用数据进一步细化。
+> 本 RFC 已在 Phase 2 v0.2.0 beta foundation 落地后重新细化。Phase 3
+> 施工时同时参考 [`phase3-kickoff-review.md`](../phase3-kickoff-review.md)。
+> 若本文与 kickoff review 冲突，以 kickoff review 的 M0 收口决定为准。
 
 ---
 
@@ -34,14 +35,17 @@ Phase 2 的"工程地基"+ Phase 3 的"用户价值"= 完整故事。
 
 - ✅ 一次完整的 100K+ 上下文 CC 会话能通过 HITL 编辑组装出有意义的
   recipe 并完成请求；
-- ✅ L2 摘要默认开启时，用户开 HITL 编辑器后 < 2s 内每个 atom 都已有可读摘要；
+- ✅ L2 摘要默认开启时，已 warm 的 atom 在用户打开 HITL 编辑器后 < 2s 内
+  有可读摘要；未 warm 的 atom 有明确 queued/loading/error 状态，用户仍可
+  release；
 - ✅ LLM segments 默认开启时，HITL 编辑器按 segment 折叠展示（替换
   Phase 2 compact view），50 轮会话产出 ~5–15 个有标签的语义段；
 - ✅ LLM 不可用 / API key 未配置时，UI 优雅退化为 Phase 2 compact view
   （recipe 编辑功能完全不受影响）；
 - ✅ Cache 破坏型操作在 UI 中实时高亮 + $ 估算；前缀保留型操作无视觉提示；
 - ✅ Auto 模式可选启用 L2 摘要替代 L4 stub；
-- ✅ Python 核心代码总量 < 5K LOC（接近红线，触发"砍东西"硬刹车）；
+- ✅ Phase 3 release 前完成 code size review；当前 Phase 2 已因功能完整性
+  临时越过历史 5K LOC 红线，Phase 3 不再无限扩张；
 - ✅ HITL 编辑器有 undo/redo、键盘快捷键、基础无障碍。
 
 ---
@@ -80,6 +84,10 @@ CREATE TABLE summary_cache (
 **缓存命中条件**：完全相同的块内容（同一文件多次 read 的同一结果）会
 命中已有摘要，不再调 LLM。这在长会话里能省 30–60% 的摘要成本。
 
+**存储位置收口**：Phase 3 M1 默认把 `summary_cache` 建在现有
+`~/.ctxpress/store.db` 中，随 SQLite store schema v3 迁移。单独的
+`summaries.db` 作为 Phase 4+ 的跨项目共享候选，不作为 Phase 3 默认路径。
+
 ### 2.3 Provider 抽象
 
 ```python
@@ -99,6 +107,11 @@ class AnthropicSummaryProvider:
         # 一个 8K 块 ≈ $0.002 + $0.000125 ≈ ¥0.015
 ```
 
+**Provider 范围收口（2026-05-10）**：Phase 3 第一版真实 summarizer provider
+必须同时支持 Anthropic 与 OpenAI-compatible/DeepSeek。实现保持
+provider-agnostic protocol，真实 HTTP 走已有 `httpx`，不引入官方 SDK；测试使用
+mock transport，不打真实网络。
+
 **配置**：
 
 ```yaml
@@ -109,8 +122,8 @@ blocks:
     api_key_env: ANTHROPIC_API_KEY
     eager_threshold: 0.50
     max_concurrent: 3        # 并发上限，防止突发烧钱
-    cache_path: ~/.ctxpress/summaries.db
-    daily_budget_usd: 1.0    # 软上限，超了 warn 不阻塞
+    cache_scope: store       # 默认写入 observe.persist.path 指向的 SQLite
+    daily_budget_usd: 1.0    # eager 软预算；超限后停止 eager，允许手动触发
 ```
 
 ### 2.4 摘要 Prompt 模板
@@ -405,15 +418,14 @@ class OpKind(Enum):
 | 操作 | 分类 |
 |---|---|
 | 把后段（受保护窗口外）某块从 L3 → L4/L2/L1/L0 | **safe**（前缀不变）|
-| 把后段块 reorder | **breaking**（中插改变后续 hash）|
-| 删除一个早期块 | **breaking** |
-| 在早期块之间插入新块 | **breaking** |
-| 在最末尾追加 | **safe** |
-| 修改 system prompt / tools | **breaking**（最严重）|
+| 把已处于 provider cache 前缀内的早期块从 L3 → L4/L2/L1/L0 | **breaking** |
+| 修改 system prompt / tools | **breaking**（最严重，Phase 3 UI 不暴露）|
+| reorder / drop / insert | **Phase 4 范围**；模型预留但 Phase 3 不启用 |
 
 > 实际上 Phase 3 的 HITL 编辑器**只暴露 SET_LEVEL 一种操作**，所以
 > Phase 3 内 cache 警告只在"把已 cache 的早期块 SET_LEVEL"时触发——
-> 这是 cache 模型的边缘情况但仍要标注。
+> 这是 cache 模型的边缘情况但仍要标注。`RecipeOp.REORDER` / `DROP`
+> 继续作为模型预留，不进入 Phase 3 auto 或 UI。
 
 ### 5.2 UI 表现
 
@@ -421,7 +433,7 @@ class OpKind(Enum):
 
 - **safe 操作**：无视觉额外提示。块平滑切换 level，token 数更新；
 - **breaking 操作**：
-  - 拖动时块边框变橙；
+  - 切换 level 时块边框变橙；
   - 顶部出现一条 banner：`⚠ This change will invalidate 142,000 cached
     tokens (~$0.42 extra on next request)`；
   - banner 上有 `Acknowledge` 按钮——点了之后操作完成，banner 关闭；
@@ -443,13 +455,24 @@ cost_breaking = invalidated_cached_tokens × cache_creation_unit_price
 需要一个 `model_registry.py` 维护各模型的 cache 价格——这是新增的
 轻量数据文件。
 
+**Provider 范围收口（2026-05-10）**：cache warning 第一版同时覆盖
+Anthropic 与 OpenAI-compatible/DeepSeek。
+
+- Anthropic：基于 `cache_control` / cache breakpoint 做高置信度提示；
+- OpenAI-compatible/DeepSeek：基于 provider usage cache fields、同
+  conversation 最近 cache-hit 记录和 atom token position 做 best-effort
+  提示；
+- UI 必须显示 confidence（`high | medium | low | unknown`），不能把
+  heuristic 伪装成确定事实。
+
 ### 5.4 Auto 提议算法升级
 
 Phase 2 的提议算法保留"前缀保留型"约束，**Phase 3 不放松**——auto
 模式永远不主动做 breaking 操作。这保证启用 auto 的用户绝不被静默
 扣 cache 钱。
 
-如果用户希望 auto 更激进（含 reorder / drop），需要显式 opt-in：
+如果未来用户希望 auto 更激进（含 reorder / drop），需要显式 opt-in；
+Phase 3 不实现该能力，只保留配置命名空间：
 
 ```yaml
 auto:
@@ -472,7 +495,7 @@ auto:
 
 ### 6.2 无障碍
 
-- 所有拖拽操作有键盘等价；
+- 所有 level / pin / release / cancel 操作有键盘等价；
 - 块面板有合理的 ARIA labels；
 - 警告 banner 用 `role="alert"`；
 - 颜色提示永远配合形状/文字（色盲友好）。
@@ -502,10 +525,11 @@ auto:
 
 ### 7.1 为什么 Phase 3 才暴露 cache 经济学
 
-Phase 2 只支持 SET_LEVEL，cache 影响有限；Phase 3 把 reorder / drop
-开放给 auto 模式（虽然默认关闭），cache 影响突然变重要。把可视化在
-Phase 3 一起上线，用户初次接触时直接看到完整故事，不需要"先学旧版
-没 cache 提示，再学新版有 cache 提示"。
+Phase 2 只支持 SET_LEVEL，且没有 L2 摘要，用户对 cache 影响的主动操作
+很少。Phase 3 仍不启用 reorder/drop，但 L2 会让用户更频繁地对历史块做
+SET_LEVEL；如果这些块位于 provider cache 前缀内，就可能把本来可复用的
+cache 变成 cache_creation。把 cache 经济学在 Phase 3 一起上线，可以让用户
+第一次真正使用 HITL GA 时就看到完整成本反馈。
 
 ### 7.2 LLM 摘要质量监控
 
@@ -515,13 +539,15 @@ Eager 摘要可能生成质量差的内容（尤其是规模大、内容杂乱�
   事件计入"摘要不满意"指标；
 - Phase 4 可以基于这个指标自动重生成或换 prompt。
 
-### 7.3 5K LOC 红线
+### 7.3 Code Size Review
 
-Phase 3 完成后预估 ~4.6K LOC（Phase 1 ~2.8K + 1.5 +600 + 2 +1.2K +
-3 +1K）。逼近红线。新功能进入前必须先看哪里能砍：
+Phase 2 为了功能完整性已经临时越过历史 5K Python LOC 红线。Phase 3
+不因此停工，但每个 milestone 都要控制新增面，并在 v0.3.0 release 前做
+一次 code size review。优先检查：
 - `formats/` 的 OpenAI Responses API 不在路线，可不加；
-- 老 TUI 已删除，无可压榨；
-- `observe/analyzer.py` 是旁路统计，可考虑挪部分到前端做。
+- `web/routes.py`、`proxy/server.py`、`store/sqlite.py` 是否需要按职责拆分；
+- LLM provider 只用已有 `httpx`，不新增 SDK 依赖；
+- Segment 是导出视图，不为它引入复杂状态机。
 
 如果 Phase 4 的跨会话检索撞红线，会启动"砍 50 行才能加 50 行"的强
 约束。
@@ -532,41 +558,48 @@ Phase 3 完成后预估 ~4.6K LOC（Phase 1 ~2.8K + 1.5 +600 + 2 +1.2K +
 
 | Milestone | 内容 |
 |---|---|
-| M1 | `blocks/summarizer.py` + provider 协议 + Anthropic provider |
-| M2 | summary_cache 表 + content hash 计算 + 单测 |
-| M3 | Eager 后台调度器：监听 RequestEnd → 触发 L2 预生成 |
-| M4 | `blocks/segmenter.py`：全量 + 增量分段 + 失败回退 + 单测 |
-| M5 | `segments` / `segment_atoms` 表 + Segmenter ↔ store 集成 |
-| M6 | `recipe/cache.py`：cache breakpoint 分析器 + 单测（关键！）|
-| M7 | Web UI 多 level 控制（每 atom 5 档切换器）|
-| M8 | Web UI segment 折叠展示（替换 Phase 2 CompactGroup），含 LLM 不可用时退化 |
-| M9 | Web UI cache 警告 banner + 估算 |
-| M10 | Auto 模式接入 L2 摘要（opt-in） |
-| M11 | UX 打磨：undo/redo、快捷键、草稿保存 |
-| M12 | Benchmark：相同会话 transparent vs auto vs HITL 对照 |
-| M13 | 公开发布：博客文章、HackerNews 提交、demo 视频 |
+| M0 | Contract lock：schema/config/fallback 语义收口，更新 roadmap / handover；不写 runtime feature |
+| M1 | Summary cache schema v3 + domain model + fake provider；零网络、零 hot path 改动 |
+| M2 | Real summary providers：Anthropic + OpenAI-compatible/DeepSeek；budget/concurrency/timeout guard；mock transport 单测，不打真实网络 |
+| M3 | Eager + on-demand summary scheduler：RequestEnd 后排队，HITL 打开时补齐，release 不等待 |
+| M4 | L2 apply + preview API：`apply_recipe()` 支持 L2，缺 summary 行为固定并测试 |
+| M5 | Segment schema + deterministic fallback segments：API 先返回 compact-derived segment view |
+| M6 | LLM Segmenter：full + incremental segmentation，失败退化为 compact |
+| M7 | HITL editor segment view + five-level controls：L2 loading/disabled/error，segment unavailable banner |
+| M8 | Cache frontier analyzer + model price registry：Anthropic high-confidence + OpenAI-compatible best-effort；分类 safe/breaking/unknown + confidence，先无 UI |
+| M9 | Cache warning UI：对 breaking SET_LEVEL 显示 cost banner、confidence label + acknowledge |
+| M10 | Auto mode with L2：`allow_l2_summary` opt-in，缺 summary/timeout 回到 Phase 2 行为 |
+| M11 | HITL GA polish：undo/redo、快捷键、draft autosave、reset to proposed、基础无障碍 |
+| M12 | Real client smoke + release docs：100K+ synthetic benchmark、OpenCode/Claude Code checklist、v0.3.0 notes |
+
+每个 milestone 的详细验收见
+[`phase3-kickoff-review.md` § 4](../phase3-kickoff-review.md#4-milestone-切分)。
 
 ---
 
 ## 9. 开放问题
 
-1. **OpenAI cache 模型**：OpenAI Chat Completions 没有显式 prompt
-   cache（与 Anthropic 不同）。是否对 OpenAI 端禁用 cache 警告？
-   倾向：是；只在 Anthropic 端启用。
-2. **L2 摘要的 fallback**：用户没配 API key 时怎么办？倾向：
+1. **OpenAI cache 模型**：已决定第一版也做提示。OpenAI-compatible/DeepSeek
+   使用 best-effort heuristic，并在 UI 标注 confidence；无 cache 信号时返回
+   unknown，不乱报高置信度 warning。
+2. **第一版真实 summarizer provider**：已决定 Anthropic 与
+   OpenAI-compatible/DeepSeek 都支持。接口保持 provider-agnostic，M2 用 mock
+   transport 覆盖两类协议。
+3. **L2 摘要的 fallback**：用户没配 API key 时怎么办？倾向：
    `available_levels` 不含 L2，UI 上 L2 选项灰掉，hover 提示
    "需要在配置中设置 summarizer.api_key_env"。
-3. **Daily budget 触发后行为**：超 $1 默认预算时 warn 还是停？倾向：
-   warn + 在 UI 上显著提示，不停（用户可能确实需要）。
-4. **跨 ctxpress 实例的 summary cache 共享**：默认是用户主目录单一
-   `summaries.db`，多用户场景需要拆开吗？倾向：默认全局共享，配置
-   可换路径。
-5. **HITL 编辑器在小屏（笔记本）上的布局**：左右两栏可能挤。倾向
+4. **L2 release 时缺 summary 的语义**：倾向：UI 禁用缺 summary 的 L2；
+   后端收到非法 L2 时返回 validation error，不静默降级。
+5. **Daily budget 触发后行为**：已决定停止 eager，但允许用户在 HITL 中显式
+   on-demand 触发。
+6. **跨 ctxpress 实例的 summary cache 共享**：Phase 3 默认写同一个
+   `store.db`；全局 `summaries.db` 留给 Phase 4+。
+7. **HITL 编辑器在小屏（笔记本）上的布局**：左右两栏可能挤。倾向
    响应式布局：< 1280px 时改为上下分栏。
-6. **LLM segment 标签的稳定性**：增量分段时同一 segment 的 label 应保持
+8. **LLM segment 标签的稳定性**：增量分段时同一 segment 的 label 应保持
    不变还是允许 LLM 修订？倾向：保持不变（用 existing label 作为 prompt
    输入），避免用户每次刷新看到标签漂移。
-7. **Segmentation 失败时的 UI 提示**：是否显示"LLM 暂时不可用，已退化为
+9. **Segmentation 失败时的 UI 提示**：是否显示"LLM 暂时不可用，已退化为
    规则视图"的明确提示？倾向：在编辑器顶部显示一行轻量 info banner，
    不阻塞操作。
 
@@ -578,8 +611,8 @@ v0.3.0 是**公开发布锚点**，需要配套：
 
 - 一篇博客文章："Why we built ctxpress: human-in-the-loop context for
   LLM agents"；
-- 一个 90 秒 demo 视频：CC 会话满到 70% → ctxpress 暂停 → 用户拖拽
-  → 节省 $0.42 cache 失效；
+- 一个 90 秒 demo 视频：CC 会话满到 70% → ctxpress 暂停 → 用户按 segment
+  调 level → 节省上下文且看到 cache 风险提示；
 - HackerNews / Reddit `r/LocalLLaMA` / Twitter 同步发；
 - 与 mem0、virtual-context 的对照表（强调差异化点不挑衅）；
 - 至少 3 个真实用户案例（Phase 2 beta 期收集）。

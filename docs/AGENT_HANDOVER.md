@@ -23,7 +23,8 @@
 - Phase 1.5 v0.1.5 ✅ M9-M14 与 release verification 已完成
 - Phase 2 v0.2.0 ✅ beta foundation 已完成：recipe、atoms/compact view、
   HITL hold/release、streaming rewrite、persistence 与 beta docs 已落地。
-- Phase 3 v0.3.0 📐 outline 已锁定；**等用户明确启动 Phase 3 后再施工**。
+- Phase 3 v0.3.0 📐 kickoff planning 已启动；M0/M1 施工前先读
+  `docs/phase3-kickoff-review.md` 与 `docs/rfc/0004-phase3-multilevel-hitl-ga.md`。
 
 Phase 2 关键前置决策（不要重新争论）：
 - HITL / auto rewrite 缺 SQLite persistence 时启动时报错；
@@ -50,8 +51,8 @@ Phase 2 关键前置决策（不要重新争论）：
 10. **`docs/rfc/0001-phase1-proxy-monitor.md`** —— Phase 1 已交付参考（不用再实施）
 11. **`ctxpress/proxy/`、`ctxpress/observe/`、`ctxpress/store/memory.py`** —— 已有代码风格
 
-Phase 3 启动时再读 `rfc/0004-phase3-multilevel-hitl-ga.md`；Phase 4+ 等用户
-启动对应阶段再说。
+Phase 3 施工时再读 `phase3-kickoff-review.md` 与
+`rfc/0004-phase3-multilevel-hitl-ga.md`；Phase 4+ 等用户启动对应阶段再说。
 
 ---
 

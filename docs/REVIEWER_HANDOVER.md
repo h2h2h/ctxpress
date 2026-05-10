@@ -167,11 +167,12 @@ class Recipe:
 
 ### 3.3 下一步
 
-**Phase 3 开工准备**（下一步）。
+**Phase 3 M0/M1 开工准备**（下一步）。
 
 Phase 2 v0.2.0 beta foundation 已完成，但不是产品发布版。Phase 3 要补的是
 HITL 真正适配大上下文所需的 L2 LLM summary、LLM semantic segments、cache
-breakpoint/cost visibility 与 GA UX polish。开工前先重读
+breakpoint/cost visibility 与 GA UX polish。开工前先读
+`docs/phase3-kickoff-review.md` 与
 `docs/rfc/0004-phase3-multilevel-hitl-ga.md`，并回看 Phase 2 代码量债务。
 
 ### 3.4 Phase 2 milestone 顺序
@@ -188,7 +189,8 @@ breakpoint/cost visibility 与 GA UX polish。开工前先重读
 | M8 | ✅ Proxy rewrite E2E：manual hold → release recipe → apply → upstream |
 | M9 | ✅ Real client detection + beta docs；真实付费 smoke 需用户授权 |
 
-下一步不是继续堆 Phase 2 feature，而是决定 Phase 3 M1 的最小切口。
+下一步不是继续堆 Phase 2 feature，而是按 Phase 3 M0/M1 的最小切口推进：
+先锁 schema/config/fallback contract，再做零网络 summary cache/domain model。
 
 ### 3.5 工作树状态（一定要注意）
 

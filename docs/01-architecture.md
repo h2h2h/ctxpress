@@ -313,7 +313,7 @@ sequenceDiagram
         Note over Px,CC: hold 期间每 30s 发 SSE event: ping<br/>防止 SDK 读超时
 
         alt 用户在 180s 内提交
-            Note over Web: 用户拖拽块 / 切 level
+            Note over Web: 用户按 segment/atom 切 level（拖拽式编辑留给后续）
             Web->>Px: POST /_api/hitl/{id}/release {recipe}
             Px->>Hd: coordinator.release(req_id, recipe)
             Hd-->>Px: recipe = user_recipe
@@ -453,7 +453,7 @@ blocks:
     model: claude-haiku-4-5
     api_key_env: ANTHROPIC_API_KEY
     eager_threshold: 0.50    # window > 50% 时后台预生成
-    cache_path: .ctxpress/summaries.db
+    cache_scope: store       # Phase 3 默认写入 observe.persist.path 指向的 SQLite
 ```
 
 Phase 2 约束：`auto.enabled=true`、`hitl.enabled=true` 或
