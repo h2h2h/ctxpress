@@ -299,6 +299,61 @@ class TestL4Stub:
         target = _resolve(result.rewritten, unprotected[0].json_paths[0])
         assert "[ctxpress stub:" in target.get("content", "")
 
+    def test_openai_user_text_parts_l4(self, counter):
+        body = _openai_body_with_history()
+        body["messages"][1]["content"] = [{"type": "text", "text": "first question"}]
+        atoms = group_atoms(body, "openai-chat", "req1", "sess1", counter)
+        user_atoms = [a for a in atoms if not a.protected and a.kind == AtomKind.USER_MSG]
+        target_atom = user_atoms[0]
+
+        result = apply_recipe(
+            body, "openai-chat", atoms, {target_atom.atom_id: Level.L4_STUB}, set(), counter
+        )
+
+        target = _resolve(result.rewritten, target_atom.json_paths[0])
+        content = target.get("content")
+        assert isinstance(content, list)
+        assert content == [{"type": "text", "text": _replacement_text(target_atom, Level.L4_STUB)}]
+
+    def test_openai_user_input_text_parts_l1(self, counter):
+        body = _openai_body_with_history()
+        body["messages"][1]["content"] = [{"type": "input_text", "text": "first question"}]
+        atoms = group_atoms(body, "openai-chat", "req1", "sess1", counter)
+        user_atoms = [a for a in atoms if not a.protected and a.kind == AtomKind.USER_MSG]
+        target_atom = user_atoms[0]
+
+        result = apply_recipe(
+            body, "openai-chat", atoms, {target_atom.atom_id: Level.L1_PREVIEW}, set(), counter
+        )
+
+        target = _resolve(result.rewritten, target_atom.json_paths[0])
+        content = target.get("content")
+        assert isinstance(content, list)
+        assert content[0]["type"] == "input_text"
+        assert "[ctxpress preview:" in content[0]["text"]
+
+    def test_openai_user_mixed_content_parts_rejected(self, counter):
+        body = _openai_body_with_history()
+        body["messages"][1]["content"] = [
+            {"type": "text", "text": "first question"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,abc"}},
+        ]
+        atoms = group_atoms(body, "openai-chat", "req1", "sess1", counter)
+        user_atoms = [a for a in atoms if not a.protected and a.kind == AtomKind.USER_MSG]
+        target_atom = user_atoms[0]
+
+        with pytest.raises(RecipeApplyError) as exc_info:
+            apply_recipe(
+                body,
+                "openai-chat",
+                atoms,
+                {target_atom.atom_id: Level.L4_STUB},
+                set(),
+                counter,
+            )
+
+        assert exc_info.value.code == "schema_uncertain"
+
 
 class TestL1Preview:
     def test_l1_preview_text(self, counter):

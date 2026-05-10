@@ -2509,6 +2509,56 @@ async def test_pending_preview_reflects_current_edit(hitl_client):
 
 
 @pytest.mark.asyncio
+async def test_pending_preview_l2_uses_runtime_ready_summary(hitl_client):
+    import httpx
+
+    c, bus, store, app = hitl_client
+    coordinator = app.state.coordinator
+    review = _review_for_hold("d_preview_l2")
+    proposed = review.proposed_recipe
+
+    class FakeSummaryScheduler:
+        def status_for_atoms(self, atoms):
+            return {
+                str(atom.atom_id): {
+                    "atom_id": str(atom.atom_id),
+                    "status": "ready" if atom.atom_id == AtomId("a_free") else "missing",
+                    "summary_text": "Runtime ready summary."
+                    if atom.atom_id == AtomId("a_free")
+                    else None,
+                }
+                for atom in atoms
+            }
+
+    app.state.summary_scheduler = FakeSummaryScheduler()
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as ac:
+        hold_task = asyncio.ensure_future(
+            coordinator.hold("d_preview_l2", "s1", None, proposed, timeout_s=5.0, review=review)
+        )
+        await asyncio.sleep(0.05)
+
+        r = await ac.post(
+            "/_api/hitl/d_preview_l2/preview",
+            json={
+                "block_levels": {"a_free": "L2_SUMMARY"},
+                "pinned_atoms": [],
+                "operations": [],
+            },
+        )
+        assert r.status_code == 200
+        data = r.json()
+        diff = next(d for d in data["per_atom_diff"] if d["atom_id"] == "a_free")
+        assert diff["level"] == "L2_SUMMARY"
+        assert "Runtime ready summary." in data["rewritten_request"]["messages"][0]["content"]
+
+        coordinator.cancel("d_preview_l2", proposed)
+        await hold_task
+
+
+@pytest.mark.asyncio
 async def test_pending_detail_triggers_segmenter_and_returns_segment_view(hitl_client):
     import httpx
 
@@ -3109,6 +3159,52 @@ async def test_release_l2_with_cached_summary(hitl_client):
 
         r = await ac.post(
             "/_api/hitl/l2_ok/release",
+            json={
+                "block_levels": {"a_free": "L2_SUMMARY"},
+                "pinned_atoms": [],
+                "operations": [],
+            },
+        )
+        assert r.status_code == 200
+
+        result = await hold_task
+        assert result.block_levels[AtomId("a_free")] == Level.L2_SUMMARY
+
+
+@pytest.mark.asyncio
+async def test_release_l2_uses_runtime_ready_summary(hitl_client):
+    import httpx
+
+    c, bus, store, app = hitl_client
+    coordinator = app.state.coordinator
+    review = _review_for_hold("l2_runtime")
+    proposed = review.proposed_recipe
+
+    class FakeSummaryScheduler:
+        def status_for_atoms(self, atoms):
+            return {
+                str(atom.atom_id): {
+                    "atom_id": str(atom.atom_id),
+                    "status": "ready" if atom.atom_id == AtomId("a_free") else "missing",
+                    "summary_text": "Release runtime summary."
+                    if atom.atom_id == AtomId("a_free")
+                    else None,
+                }
+                for atom in atoms
+            }
+
+    app.state.summary_scheduler = FakeSummaryScheduler()
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as ac:
+        hold_task = asyncio.ensure_future(
+            coordinator.hold("l2_runtime", "s1", None, proposed, timeout_s=5.0, review=review)
+        )
+        await asyncio.sleep(0.05)
+
+        r = await ac.post(
+            "/_api/hitl/l2_runtime/release",
             json={
                 "block_levels": {"a_free": "L2_SUMMARY"},
                 "pinned_atoms": [],

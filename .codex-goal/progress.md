@@ -2,6 +2,18 @@
 
 ## Completed
 
+- Completed read-only project review on 2026-05-10:
+  - reread required `.codex-goal/*` continuation ledger files
+  - reviewed Phase 3 contract/release docs, architecture, roadmap, README,
+    product guide, backend modules, frontend HITL editor, current uncommitted
+    diff, and validation surface
+  - confirmed current codebase still matches the main Phase 3 invariants:
+    default transparent path, SQLite gate for rewrite modes, atom-keyed
+    recipes, derived segments, explicit L2 missing-summary behavior, and
+    no heavy new dependencies
+  - identified post-release maintenance concerns for future work:
+    large route/proxy/store/editor files, small docs wording drift, and a
+    pending-detail summary merge edge case to consider if continuing polish
 - Read required continuation files:
   - `AGENTS.md`
   - `.codex-goal/checklist.md`

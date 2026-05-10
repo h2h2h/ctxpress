@@ -164,6 +164,8 @@ def _rewrite_openai_msg(
     summary_text: str | None = None,
 ) -> None:
     role = msg.get("role", "")
+    content = msg.get("content")
+    replacement = _replacement_text(atom, level, summary_text)
 
     if role == "assistant" and isinstance(msg.get("tool_calls"), list):
         for tc in msg["tool_calls"]:
@@ -175,22 +177,54 @@ def _rewrite_openai_msg(
             fn["arguments"] = json.dumps(
                 _tool_metadata_dict(atom, level, summary_text), ensure_ascii=False
             )
-        if isinstance(msg.get("content"), str):
-            msg["content"] = _replacement_text(atom, level, summary_text)
+        if isinstance(content, str):
+            msg["content"] = replacement
+        elif isinstance(content, list):
+            msg["content"] = _rewrite_openai_text_parts(content, replacement)
         return
 
     if role == "tool":
-        msg["content"] = _replacement_text(atom, level, summary_text)
+        msg["content"] = replacement
         return
 
-    if isinstance(msg.get("content"), str):
-        msg["content"] = _replacement_text(atom, level, summary_text)
+    if isinstance(content, str):
+        msg["content"] = replacement
         return
 
-    if msg.get("content") is None and role == "assistant":
+    if isinstance(content, list):
+        msg["content"] = _rewrite_openai_text_parts(content, replacement)
+        return
+
+    if content is None and role == "assistant":
         return
 
     raise RecipeApplyError("schema_uncertain", f"cannot rewrite openai message with role={role}")
+
+
+def _rewrite_openai_text_parts(content: list, replacement: str) -> list[dict]:
+    text_types = {"text", "input_text", "output_text"}
+    first_type = "text"
+    saw_text = False
+    for part in content:
+        if isinstance(part, str):
+            saw_text = True
+            continue
+        if not isinstance(part, dict):
+            raise RecipeApplyError(
+                "schema_uncertain", "cannot rewrite openai non-text content part"
+            )
+        part_type = part.get("type", "text")
+        if part_type not in text_types or not isinstance(part.get("text"), str):
+            raise RecipeApplyError(
+                "schema_uncertain",
+                f"cannot rewrite openai non-text content part type={part_type}",
+            )
+        if not saw_text:
+            first_type = part_type
+        saw_text = True
+    if not saw_text:
+        raise RecipeApplyError("schema_uncertain", "cannot rewrite empty openai content parts")
+    return [{"type": first_type, "text": replacement}]
 
 
 def apply_recipe(

@@ -1255,7 +1255,7 @@ def register_hitl_routes(app, config: Config, coordinator, latch) -> None:
                 effective,
                 pinned_set,
                 build_counter(config.token_counter.type),
-                _summary_map_for_atoms(getattr(app.state, "store", None), review.atoms, config),
+                _pending_summary_map(app, review, config),
             )
         except RecipeApplyError as e:
             return JSONResponse({"error": e.message, "code": e.code}, 400)
@@ -1341,7 +1341,7 @@ def register_hitl_routes(app, config: Config, coordinator, latch) -> None:
         for aid in pinned_set:
             effective[aid] = Level.L3_FULL
 
-        summaries = _summary_map_for_atoms(getattr(app.state, "store", None), review.atoms, config)
+        summaries = _pending_summary_map(app, review, config)
         for aid, lev in effective.items():
             if lev == Level.L2_SUMMARY and aid not in summaries:
                 return JSONResponse(
@@ -1538,6 +1538,18 @@ def _summary_map_from_statuses(summary_statuses: dict) -> dict:
         if status.get("status") == "ready" and status.get("summary_text"):
             summaries[AtomId(atom_id)] = status["summary_text"]
     return summaries
+
+
+def _pending_summary_map(app, review, config: Config) -> dict:
+    summary_scheduler = getattr(app.state, "summary_scheduler", None)
+    summaries = {}
+    if summary_scheduler is not None:
+        summaries.update(
+            _summary_map_from_statuses(summary_scheduler.status_for_atoms(review.atoms))
+        )
+    stored = _summary_map_for_atoms(getattr(app.state, "store", None), review.atoms, config)
+    stored.update(summaries)
+    return stored
 
 
 def _cache_warning_for_atoms(

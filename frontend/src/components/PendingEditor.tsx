@@ -335,7 +335,7 @@ function ComparePanel({
         </span>
         <span>saved {preview.estimated_tokens_saved.toLocaleString()}t</span>
         {loading && <span>updating...</span>}
-        {error && <span className="text-red-400">last update failed</span>}
+        {error && <span className="text-red-400">{error}</span>}
       </div>
       {rows.length === 0 && (
         <div className="px-1 py-2 font-mono-display text-[10px] uppercase tracking-wide text-text-quaternary">

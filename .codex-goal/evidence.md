@@ -1,5 +1,64 @@
 # Phase 3 Evidence
 
+## 2026-05-10 - Read-only Project Review
+
+Purpose:
+
+- Comprehensive project understanding and opinion pass requested by the user.
+- No business-code edits were made for the review; the only ledger edits were
+  this evidence/progress note.
+
+Files and areas reviewed:
+
+- `.codex-goal/objective.md`, `memory.md`, `decisions.md`, `checklist.md`,
+  `progress.md`, `evidence.md`
+- `docs/phase3-kickoff-review.md`
+- `docs/rfc/0004-phase3-multilevel-hitl-ga.md`
+- `docs/00-vision.md` sections 三 and 六
+- `docs/01-architecture.md`
+- `docs/roadmap.md`
+- `docs/AGENT_HANDOVER.md`
+- `docs/REVIEWER_HANDOVER.md`
+- `README.md`, `ctxpress.yaml.example`, `docs/phase3-v0.3.0-release-notes.md`,
+  `docs/product-function-guide.md`
+- Core backend modules under `ctxpress/config.py`, `blocks/`, `recipe/`,
+  `store/`, `proxy/`, and `web/routes.py`
+- Frontend HITL/Inspector surfaces under `frontend/src/api/`,
+  `frontend/src/store/`, and `frontend/src/components/`
+- Current uncommitted diff and worktree status.
+
+Commands run:
+
+```bash
+git status --short
+git diff --stat
+git diff --name-only
+git diff --check
+.venv/bin/pytest -q tests/test_recipe_apply.py tests/test_web_routes.py
+.venv/bin/pytest -q
+.venv/bin/ruff check ctxpress/ tests/
+.venv/bin/ruff format --check ctxpress/ tests/
+cd frontend && npm run typecheck
+cd frontend && npm run build
+```
+
+Results:
+
+- Targeted backend tests: `138 passed in 19.78s`.
+- Full Python regression: `517 passed, 2 warnings in 50.54s`.
+- Ruff lint: `All checks passed!`.
+- Ruff format check: `72 files already formatted`.
+- Whitespace check: no output from `git diff --check`.
+- Frontend typecheck: passed.
+- Frontend build: passed; Vite output JS gzip size `77.13 kB`.
+- Warnings were dependency deprecations from `websockets` / `uvicorn`.
+- Worktree still has pre-existing/uncommitted changes plus this ledger update:
+  `ctxpress/recipe/apply.py`, `ctxpress/web/routes.py`, `docs/README.md`,
+  `frontend/src/api/hitl.ts`, `frontend/src/components/PendingEditor.tsx`,
+  `tests/test_recipe_apply.py`, `tests/test_web_routes.py`,
+  `docs/product-function-guide.md`, `.codex-goal/progress.md`,
+  `.codex-goal/evidence.md`.
+
 ## 2026-05-10 - Continuation Startup
 
 Commands run:

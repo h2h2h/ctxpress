@@ -41,6 +41,9 @@ export async function previewPending(
   );
   if (!res.ok) {
     const body = await res.json().catch(() => null);
+    if (body?.code === "missing_summary") {
+      throw new Error("L2 summary not ready");
+    }
     throw new Error(
       body?.error || `preview pending recipe: ${res.status}`,
     );

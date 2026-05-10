@@ -24,6 +24,7 @@
 | [`roadmap.md`](roadmap.md) | 路线图（Phase 1 ✅ → Phase 1.5 → 2 → 3 → 4 → 5）+ 永不做清单 |
 | [`phase2-beta-release-notes.md`](phase2-beta-release-notes.md) | Phase 2 v0.2.0 beta 交付说明、边界、真实客户端 smoke 状态与手动验证清单 |
 | [`phase3-v0.3.0-release-notes.md`](phase3-v0.3.0-release-notes.md) | Phase 3 v0.3.0 release notes、100K+ synthetic benchmark、真实客户端 smoke evidence |
+| [`product-function-guide.md`](product-function-guide.md) | 当前产品功能详解、UI 区域说明、HITL/L2/Compare/Inspector 手测指南与反馈模板 |
 | [`phase3-kickoff-review.md`](phase3-kickoff-review.md) | Phase 3 开工前方向审阅、风险收口、M0-M12 施工切分与待拍板问题 |
 | [`hitl-rewrite-visibility-fix-plan.md`](hitl-rewrite-visibility-fix-plan.md) | HITL release 后 Original / Rewritten context 可视化缺口的修复方案 |
 | [`phase1.5-retro-release-checklist.md`](phase1.5-retro-release-checklist.md) | Phase 1.5 收官复盘、当前能力、启动体验路径、release checklist |
@@ -74,6 +75,7 @@
 
 ### 想理解 HITL 差异化点
 
+0. `product-function-guide.md`（当前产品功能、UI 操作与手动验证路径）
 1. `00-vision.md` § 二（双模式产品形态、多 level 块）
 2. `01-architecture.md` § 三（`context recipe` 抽象）
 3. `rfc/0003-phase2-context-recipe-foundation.md`（HITL hold-and-release）
