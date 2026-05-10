@@ -1,18 +1,19 @@
-"""Block data model — atoms, atom kinds, compact groups, raw request refs.
+"""Block data model — atoms, segments, compact groups, raw request refs.
 
 Atom: rule-generated, content-hash identified, the canonical reference unit
-for recipes.  CompactGroup: visual-only folding of consecutive same-kind atoms
-for UI readability (Phase 2 stand-in for Phase 3 LLM segments).
-
-No Segment model in M1 — Phase 2 uses CompactGroup, not true LLM segments.
+for recipes.  Segment: derived UI view over atoms.  CompactGroup: deterministic
+fallback segment source used when LLM segments are unavailable or stale.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import NewType
 
 from ctxpress.recipe.model import AtomId, Level
+
+SegmentId = NewType("SegmentId", str)
 
 
 class AtomKind(StrEnum):
@@ -60,3 +61,16 @@ class CompactGroup:
     tokens: int = 0
     summary_l1: str = ""
     protected: bool = False
+
+
+@dataclass(frozen=True)
+class Segment:
+    segment_id: SegmentId
+    session_id: str
+    label: str
+    position: int
+    atom_ids: tuple[AtomId, ...] = ()
+    generated_at: float = 0.0
+    provider: str = "fallback"
+    model: str = "compact-v1"
+    manual_locked: bool = False

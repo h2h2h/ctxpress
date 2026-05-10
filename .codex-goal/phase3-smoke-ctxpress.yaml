@@ -1,0 +1,25 @@
+listen:
+  host: 127.0.0.1
+  port: 5757
+
+upstream:
+  url: https://api.deepseek.com
+  timeout_s: 120
+
+observe:
+  persist:
+    enabled: true
+    path: /private/tmp/ctxpress-phase3-smoke.db
+    scrub_secrets: true
+
+mode:
+  default: hitl
+
+hitl:
+  enabled: true
+  trigger:
+    manual_hold_next: true
+  hold_timeout_seconds: 180
+  ping_interval_seconds: 5
+
+log_level: INFO

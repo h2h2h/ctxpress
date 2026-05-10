@@ -7,6 +7,7 @@ with the proxy emitting them, no locks required.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Literal
 
 
 @dataclass(frozen=True)
@@ -126,4 +127,18 @@ class RequestEnd(Event):
     usage: TokenUsage | None = None
     response_text_chars: int = 0
     response_preview: str = ""  # first ~500 chars of assistant text, for inspector
+    error: str | None = None
+
+
+@dataclass(frozen=True)
+class SummaryStatusUpdated(Event):
+    request_id: str
+    session_id: str
+    atom_id: str
+    content_hash: str
+    model_key: str
+    status: Literal["missing", "queued", "running", "ready", "error", "unavailable"]
+    source: Literal["cache", "eager", "on_demand", "config"]
+    timestamp: float
+    summary_text: str | None = None
     error: str | None = None

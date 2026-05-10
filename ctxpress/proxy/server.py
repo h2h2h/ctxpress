@@ -57,6 +57,24 @@ def create_app(config: Config, bus: EventBus, store=None) -> FastAPI:
 
     coordinator = HoldCoordinator()
     latch = HoldNextLatch()
+    summary_scheduler = None
+    segmenter = None
+    if store is not None and hasattr(store, "get_summary") and hasattr(store, "write_summary"):
+        from ctxpress.blocks.summarizer import build_summary_provider
+        from ctxpress.blocks.summary_scheduler import SummaryScheduler
+
+        provider = build_summary_provider(config.blocks.summarizer)
+        summary_scheduler = SummaryScheduler(config, provider, store, counter, bus)
+        bus.add_callback(summary_scheduler.handle_event)
+        if (
+            provider is not None
+            and hasattr(provider, "complete")
+            and hasattr(store, "get_segments")
+            and hasattr(store, "write_segments")
+        ):
+            from ctxpress.blocks.segmenter import Segmenter
+
+            segmenter = Segmenter(provider, store)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -68,6 +86,9 @@ def create_app(config: Config, bus: EventBus, store=None) -> FastAPI:
             _broadcaster = getattr(_app.state, "broadcaster", None)
             if _broadcaster is not None:
                 bus.remove_callback(_broadcaster.broadcast)
+            if summary_scheduler is not None:
+                bus.remove_callback(summary_scheduler.handle_event)
+                await summary_scheduler.aclose()
 
     app = FastAPI(
         title="ctxpress",
@@ -86,6 +107,8 @@ def create_app(config: Config, bus: EventBus, store=None) -> FastAPI:
     app.state.store = store
     app.state.coordinator = coordinator
     app.state.latch = latch
+    app.state.summary_scheduler = summary_scheduler
+    app.state.segmenter = segmenter
 
     # 1. Health check (first, for systemd probes)
     from ctxpress.web.routes import register_health_routes
@@ -134,6 +157,7 @@ def create_app(config: Config, bus: EventBus, store=None) -> FastAPI:
             latch=latch,
             counter=counter,
             store=store,
+            summary_scheduler=summary_scheduler,
         )
 
     return app
@@ -156,6 +180,7 @@ async def _dispatch(
     latch: object | None = None,
     counter: object | None = None,
     store: object | None = None,
+    summary_scheduler: object | None = None,
 ) -> Response:
     request_id = uuid.uuid4().hex[:12]
     start_time = time.monotonic()
@@ -272,6 +297,55 @@ async def _dispatch(
             context_window=context_window,
         )
 
+    auto_active = (
+        config is not None
+        and parsed is not None
+        and fmt is not None
+        and (config.mode.default == "auto" or config.auto.enabled)
+    )
+    if auto_active:
+        from ctxpress.budget import context_window_for_model
+
+        auto_context_window = context_window or context_window_for_model(
+            model, config.context_window
+        )
+        if auto_context_window > 0:
+            usage_ratio = analysis.total_tokens / auto_context_window
+            if _auto_allow_l2_summary(config) and usage_ratio >= config.auto.threshold_soft:
+                _queue_auto_l2_summaries(
+                    summary_scheduler,
+                    parsed,
+                    fmt_name,
+                    request_id,
+                    session_id,
+                    counter,
+                    model,
+                    config,
+                    wait=False,
+                )
+            if usage_ratio >= config.auto.threshold_hard:
+                return await _auto_rewrite_and_forward(
+                    request_id=request_id,
+                    session_id=session_id,
+                    parsed=parsed,
+                    fmt_name=fmt_name,
+                    body_bytes=body_bytes,
+                    method=method,
+                    url=target_url,
+                    headers=fwd_headers,
+                    params=query,
+                    model=model,
+                    is_streaming=is_streaming,
+                    upstream=upstream,
+                    bus=bus,
+                    start_time=start_time,
+                    counter=counter,
+                    config=config,
+                    store=store,
+                    summary_scheduler=summary_scheduler,
+                    context_window=auto_context_window,
+                )
+
     # ---- Forward to upstream ----------------------------------------------
     try:
         if is_streaming and fmt is not None:
@@ -332,24 +406,41 @@ def _build_review(
     counter: object,
     config: Config,
     context_window: int,
+    store: object | None = None,
 ):
     from ctxpress.blocks.compact import build_compact_view
     from ctxpress.blocks.grouper import group_atoms
     from ctxpress.proxy.hold import PendingReview
     from ctxpress.recipe.apply import apply_recipe
+    from ctxpress.recipe.cache import safe_rewrite_atom_ids
     from ctxpress.recipe.model import Recipe, RecipeMetadata
     from ctxpress.recipe.propose import propose_recipe
 
     atoms = group_atoms(parsed, fmt_name, request_id, session_id, counter)
     compact_groups = build_compact_view(atoms)
+    safe_atom_ids = safe_rewrite_atom_ids(parsed, fmt_name, atoms, model)
+    summaries = (
+        _summary_map_for_atoms(store, atoms, config) if _auto_allow_l2_summary(config) else {}
+    )
     proposed_levels = propose_recipe(
         atoms,
         context_window,
         counter,
         threshold_hard=config.auto.threshold_hard,
         threshold_soft=config.auto.threshold_soft,
+        eligible_atom_ids=safe_atom_ids,
+        allow_l2_summary=_auto_allow_l2_summary(config),
+        l2_summaries=summaries,
     )
-    preview_result = apply_recipe(parsed, fmt_name, atoms, proposed_levels, set(), counter)
+    preview_result = apply_recipe(
+        parsed,
+        fmt_name,
+        atoms,
+        proposed_levels,
+        set(),
+        counter,
+        summaries,
+    )
 
     proposed_recipe = Recipe(
         recipe_id=f"rcp:{uuid.uuid4().hex[:12]}",
@@ -379,9 +470,81 @@ def _build_review(
         proposed_recipe=proposed_recipe,
         atoms=atoms,
         compact_groups=compact_groups,
-        preview={"estimated_tokens_saved": preview_result.estimated_tokens_saved},
+        preview={
+            "total_original_tokens": preview_result.original_tokens,
+            "total_rewritten_tokens": preview_result.rewritten_tokens,
+            "estimated_tokens_saved": preview_result.estimated_tokens_saved,
+            "changed_atoms": [str(aid) for aid in preview_result.changed_atoms],
+            "per_atom_diff": [
+                {
+                    "atom_id": str(d.atom_id),
+                    "level": d.level.name,
+                    "original_tokens": d.original_tokens,
+                    "rewritten_tokens": d.rewritten_tokens,
+                    "changed": d.changed,
+                }
+                for d in preview_result.per_atom_diff
+            ],
+        },
+        raw_body=parsed,
     )
     return proposed_recipe, review, atoms
+
+
+def _auto_allow_l2_summary(config: Config) -> bool:
+    return bool(
+        (config.auto.allow_l2_summary or config.auto.use_llm_summary)
+        and config.blocks.summarizer.enabled
+    )
+
+
+def _recent_auto_atom_ids(atoms: list, protected_window: int = 6) -> set:
+    if protected_window <= 0:
+        return set()
+    return {a.atom_id for a in sorted(atoms, key=lambda a: a.position)[-protected_window:]}
+
+
+def _auto_l2_candidate_atoms(atoms: list, safe_atom_ids: set, protected_window: int = 6) -> list:
+    recent_ids = _recent_auto_atom_ids(atoms, protected_window)
+    return [
+        atom
+        for atom in sorted(atoms, key=lambda a: a.position)
+        if not atom.protected and atom.atom_id not in recent_ids and atom.atom_id in safe_atom_ids
+    ]
+
+
+def _queue_auto_l2_summaries(
+    summary_scheduler,
+    parsed: dict,
+    fmt_name: str,
+    request_id: str,
+    session_id: str,
+    counter,
+    model: str,
+    config: Config,
+    *,
+    wait: bool,
+):
+    if summary_scheduler is None or not _auto_allow_l2_summary(config):
+        return None
+    from ctxpress.blocks.grouper import group_atoms
+    from ctxpress.recipe.cache import safe_rewrite_atom_ids
+
+    atoms = group_atoms(parsed, fmt_name, request_id, session_id, counter)
+    safe_atom_ids = safe_rewrite_atom_ids(parsed, fmt_name, atoms, model)
+    candidates = _auto_l2_candidate_atoms(atoms, safe_atom_ids)
+    if not candidates:
+        return None
+    if wait:
+        return summary_scheduler.enqueue_eager_and_wait(
+            parsed,
+            candidates,
+            request_id,
+            session_id,
+            timeout_s=config.auto.l2_timeout_s,
+        )
+    summary_scheduler.enqueue_many(parsed, candidates, request_id, session_id, "eager")
+    return None
 
 
 def _finalize_recipe(outcome, proposed_recipe):
@@ -398,11 +561,29 @@ def _finalize_recipe(outcome, proposed_recipe):
     return recipe
 
 
-def _apply_recipe_to_body(parsed, fmt_name, atoms, recipe, body_bytes, counter):
+def _summary_map_for_atoms(store, atoms, config: Config | None) -> dict:
+    if store is None or config is None or not hasattr(store, "get_summary"):
+        return {}
+    from ctxpress.blocks.summarizer import summary_model_key
+
+    cfg = config.blocks.summarizer
+    model_key = summary_model_key(cfg.provider, cfg.model)
+    summaries = {}
+    for atom in atoms:
+        record = store.get_summary(atom.content_hash, model_key)
+        if record is not None and record.summary_text:
+            summaries[atom.atom_id] = record.summary_text
+    return summaries
+
+
+def _apply_recipe_to_body(
+    parsed, fmt_name, atoms, recipe, body_bytes, counter, store=None, config=None
+):
     from ctxpress.recipe.apply import apply_recipe
 
     original_tokens = sum(a.tokens for a in atoms)
     try:
+        summaries = _summary_map_for_atoms(store, atoms, config)
         result = apply_recipe(
             parsed,
             fmt_name,
@@ -410,12 +591,138 @@ def _apply_recipe_to_body(parsed, fmt_name, atoms, recipe, body_bytes, counter):
             recipe.block_levels,
             recipe.pinned_atoms,
             counter,
+            summaries,
         )
         effective = json.dumps(result.rewritten, ensure_ascii=False).encode("utf-8")
         return effective, result.rewritten_tokens, result.estimated_tokens_saved, False
     except Exception:
         _log.exception("HITL apply failed for %s, transparent forward", recipe.request_id)
         return body_bytes, original_tokens, 0, True
+
+
+async def _auto_rewrite_and_forward(
+    *,
+    request_id: str,
+    session_id: str,
+    parsed: dict,
+    fmt_name: str,
+    body_bytes: bytes,
+    method: str,
+    url: str,
+    headers: list[tuple[str, str]],
+    params: dict[str, str],
+    model: str,
+    is_streaming: bool,
+    upstream: UpstreamClient,
+    bus: EventBus,
+    start_time: float,
+    counter: object,
+    config: Config,
+    store: object | None,
+    summary_scheduler: object | None,
+    context_window: int,
+) -> Response:
+    from ctxpress.blocks.grouper import group_atoms
+    from ctxpress.recipe.apply import apply_recipe
+    from ctxpress.recipe.cache import safe_rewrite_atom_ids
+    from ctxpress.recipe.model import Recipe, RecipeMetadata
+    from ctxpress.recipe.propose import propose_recipe
+
+    atoms = group_atoms(parsed, fmt_name, request_id, session_id, counter)
+    safe_atom_ids = safe_rewrite_atom_ids(parsed, fmt_name, atoms, model)
+    if _auto_allow_l2_summary(config) and summary_scheduler is not None:
+        waitable = _queue_auto_l2_summaries(
+            summary_scheduler,
+            parsed,
+            fmt_name,
+            request_id,
+            session_id,
+            counter,
+            model,
+            config,
+            wait=True,
+        )
+        if waitable is not None:
+            await waitable
+
+    summaries = (
+        _summary_map_for_atoms(store, atoms, config) if _auto_allow_l2_summary(config) else {}
+    )
+    try:
+        levels = propose_recipe(
+            atoms,
+            context_window,
+            counter,
+            threshold_hard=config.auto.threshold_hard,
+            threshold_soft=config.auto.threshold_soft,
+            eligible_atom_ids=safe_atom_ids,
+            allow_l2_summary=_auto_allow_l2_summary(config),
+            l2_summaries=summaries,
+        )
+        result = apply_recipe(parsed, fmt_name, atoms, levels, set(), counter, summaries)
+        effective_body = json.dumps(result.rewritten, ensure_ascii=False).encode("utf-8")
+        fallback = False
+        rewritten_tokens = result.rewritten_tokens
+        saved = result.estimated_tokens_saved
+    except Exception:
+        _log.exception("auto apply failed for %s, transparent forward", request_id)
+        effective_body = body_bytes
+        fallback = True
+        rewritten_tokens = sum(a.tokens for a in atoms)
+        saved = 0
+        from ctxpress.recipe.model import Level
+
+        levels = {a.atom_id: Level.L3_FULL for a in atoms}
+
+    recipe = Recipe(
+        recipe_id=f"rcp:{uuid.uuid4().hex[:12]}",
+        request_id=request_id,
+        conversation_id=None,
+        session_id=session_id,
+        base_request_id=request_id,
+        block_levels=levels,
+        metadata=RecipeMetadata(
+            source="auto",
+            proposed_at=time.time(),
+            finalized_at=time.time(),
+            estimated_tokens_in=rewritten_tokens,
+            estimated_tokens_saved=saved,
+            apply_status="fallback_transparent" if fallback else "applied",
+        ),
+        pinned_atoms=set(),
+        operations=[],
+    )
+    _record_recipe(recipe, store)
+    _log.info("auto rewrite for %s: saved=%d fallback=%s", request_id, saved, fallback)
+
+    try:
+        if is_streaming:
+            return await _forward_streaming(
+                request_id=request_id,
+                method=method,
+                url=url,
+                headers=headers,
+                params=params,
+                body=effective_body,
+                fmt_name=fmt_name,
+                upstream=upstream,
+                bus=bus,
+                start_time=start_time,
+            )
+        return await _forward_buffered(
+            request_id=request_id,
+            method=method,
+            url=url,
+            headers=headers,
+            params=params,
+            body=effective_body,
+            fmt_name=fmt_name,
+            upstream=upstream,
+            bus=bus,
+            start_time=start_time,
+        )
+    except httpx.HTTPError as exc:
+        return _make_502(request_id, start_time, bus, exc)
 
 
 def _record_recipe(recipe, store):
@@ -479,6 +786,7 @@ async def _hold_and_forward(
             counter,
             config,
             context_window,
+            store,
         )
     except Exception:
         _log.exception("HITL review construction failed for %s, transparent forward", request_id)
@@ -607,7 +915,7 @@ async def _hold_and_forward_buffered(
 
     recipe = _finalize_recipe(outcome, proposed_recipe)
     effective_body, rewritten_tokens, saved, fallback = _apply_recipe_to_body(
-        parsed, fmt_name, atoms, recipe, body_bytes, counter
+        parsed, fmt_name, atoms, recipe, body_bytes, counter, store, config
     )
 
     final_recipe = dataclasses.replace(
@@ -716,6 +1024,8 @@ async def _hold_and_forward_streaming(
                     recipe,
                     body_bytes,
                     counter,
+                    store,
+                    config,
                 )
                 final_recipe = dataclasses.replace(
                     recipe,

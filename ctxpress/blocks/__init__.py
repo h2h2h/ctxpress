@@ -1,1 +1,1 @@
-"""Block abstractions: atoms, atom kinds, compact groups."""
+"""Block abstractions: atoms, segments, compact groups, summaries."""

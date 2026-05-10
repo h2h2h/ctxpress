@@ -178,8 +178,8 @@ class TestProtectedAtom:
             assert exc_info.value.code == "protected_atom"
 
 
-class TestUnsupportedLevel:
-    def test_l2_summary_rejected(self, counter):
+class TestL2Summary:
+    def test_l2_missing_summary_rejected(self, counter):
         body = _anthropic_body_with_history()
         atoms = group_atoms(body, "anthropic", "req1", "sess1", counter)
         unprotected = [a for a in atoms if not a.protected]
@@ -193,7 +193,64 @@ class TestUnsupportedLevel:
                 set(),
                 counter,
             )
-        assert exc_info.value.code == "unsupported_level"
+        assert exc_info.value.code == "missing_summary"
+
+    def test_anthropic_text_l2_summary(self, counter):
+        body = _anthropic_body_with_history()
+        atoms = group_atoms(body, "anthropic", "req1", "sess1", counter)
+        target_atom = [a for a in atoms if not a.protected and a.kind == AtomKind.ASSISTANT_MSG][0]
+        result = apply_recipe(
+            body,
+            "anthropic",
+            atoms,
+            {target_atom.atom_id: Level.L2_SUMMARY},
+            set(),
+            counter,
+            {target_atom.atom_id: "A concise cached summary."},
+        )
+        target = _resolve(result.rewritten, target_atom.json_paths[0])
+        content = target.get("content", "")
+        assert "[ctxpress summary:" in content
+        assert "A concise cached summary." in content
+        assert target_atom.atom_id in result.changed_atoms
+
+    def test_openai_text_l2_summary(self, counter):
+        body = _openai_body_with_history()
+        atoms = group_atoms(body, "openai-chat", "req1", "sess1", counter)
+        target_atom = [a for a in atoms if not a.protected and a.kind == AtomKind.ASSISTANT_MSG][0]
+        result = apply_recipe(
+            body,
+            "openai-chat",
+            atoms,
+            {target_atom.atom_id: Level.L2_SUMMARY},
+            set(),
+            counter,
+            {target_atom.atom_id: "OpenAI cached summary."},
+        )
+        target = _resolve(result.rewritten, target_atom.json_paths[0])
+        assert "[ctxpress summary:" in target.get("content", "")
+        assert "OpenAI cached summary." in target.get("content", "")
+
+    def test_tool_call_l2_metadata_includes_summary(self, counter):
+        body = _openai_body_with_tool_calls()
+        atoms = group_atoms(body, "openai-chat", "req1", "sess1", counter)
+        cluster = [
+            a for a in atoms if a.kind in (AtomKind.FILE_READ_CLUSTER, AtomKind.TOOL_USE_CLUSTER)
+        ][0]
+        result = apply_recipe(
+            body,
+            "openai-chat",
+            atoms,
+            {cluster.atom_id: Level.L2_SUMMARY},
+            set(),
+            counter,
+            {cluster.atom_id: "Read src/main.py and src/util.py."},
+        )
+        for jp in cluster.json_paths:
+            target = _resolve(result.rewritten, jp)
+            if target.get("role") == "assistant" and isinstance(target.get("tool_calls"), list):
+                args_obj = json.loads(target["tool_calls"][0]["function"]["arguments"])
+                assert args_obj["summary"] == "Read src/main.py and src/util.py."
 
 
 class TestUnknownAtom:
@@ -484,6 +541,27 @@ class TestReplacementTextFormat:
         text = _replacement_text(unprotected[0], Level.L0_METADATA)
         assert text.startswith("[ctxpress metadata:")
         assert "kind=" in text
+
+    def test_l0_and_l4_contracts_are_structured_non_llm_replacements(self, counter):
+        body = _anthropic_body_with_history()
+        atoms = group_atoms(body, "anthropic", "req1", "sess1", counter)
+        atom = [a for a in atoms if not a.protected][0]
+
+        metadata = _replacement_text(atom, Level.L0_METADATA)
+        stub = _replacement_text(atom, Level.L4_STUB)
+
+        assert metadata == (
+            f"[ctxpress metadata: atom={atom.atom_id}, kind={atom.kind}, "
+            f"tokens={atom.tokens}, hash={atom.content_hash}]"
+        )
+        assert (
+            stub
+            == f"[ctxpress stub: atom={atom.atom_id}, tokens={atom.tokens}, hash={atom.content_hash}]"
+        )
+        assert atom.summary_l1 not in metadata
+        assert atom.summary_l1 not in stub
+        assert "\n" not in metadata
+        assert "\n" not in stub
 
 
 class TestClusterTokenAccounting:

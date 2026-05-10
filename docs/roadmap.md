@@ -164,10 +164,10 @@ Codex 已完成本地非消耗式客户端检测；真实 OpenCode/DeepSeek 与 
 **主题**：让 HITL 在真实 100K+ 大会话下"好用"——这是 ctxpress 的产品
 发布会版本，HackerNews / Reddit 公开宣发以此为锚。
 
-**当前状态（2026-05-10）**：Phase 3 kickoff review 已完成，方向未跑偏；
-RFC0004 已从 outline 收口为 M0-M12 施工计划。第一步不是直接接真实 LLM，
-而是 M0/M1：锁定 schema/config/fallback contract，并先实现零网络的
-summary cache/domain model。
+**当前状态（2026-05-10）**：Phase 3 M0-M12 已施工到 v0.3.0 release-ready。
+L2 summary、LLM semantic segments、cache warning、auto with cached L2 与
+HITL GA editor polish 已完成；100K+ synthetic benchmark 与用户授权的
+OpenCode/DeepSeek 真实付费 smoke 已通过。
 
 ### 核心交付
 
@@ -192,11 +192,13 @@ summary cache/domain model。
 
 **详见** [`rfc/0004-phase3-multilevel-hitl-ga.md`](rfc/0004-phase3-multilevel-hitl-ga.md)。
 开工审阅与 milestone 细节见
-[`phase3-kickoff-review.md`](phase3-kickoff-review.md)。
+[`phase3-kickoff-review.md`](phase3-kickoff-review.md)，release 证据见
+[`phase3-v0.3.0-release-notes.md`](phase3-v0.3.0-release-notes.md)。
 
-**预计代码量**：净增 ~1K LOC Python + ~1.5K LOC TypeScript。
-此时 Python 总量预估 ~4.6K LOC，**逼近 5K 红线**——Phase 4+ 任何新功能
-都会触发"砍东西"硬刹车。
+**代码量复盘（2026-05-10）**：`ctxpress/**/*.py` 约 9.0K LOC。最大文件是
+`web/routes.py`、`proxy/server.py`、`store/sqlite.py`。Phase 3 release
+不做职责拆分；Phase 4 前应安排一次专门的 post-release
+maintenance refactor。
 
 ---
 

@@ -89,6 +89,7 @@ class PendingReview:
     atoms: list[Atom] = field(default_factory=list)
     compact_groups: list[CompactGroup] = field(default_factory=list)
     preview: dict | None = None
+    raw_body: dict | None = None
 
 
 @dataclass(frozen=True)

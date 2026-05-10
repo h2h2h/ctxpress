@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "ctxpress"
-version = "0.2.0"
+version = "0.3.0"
 description = "Lightweight proxy-mode context observability and HITL context editing for LLM agents"
 readme = "README.md"
 license = "MIT"

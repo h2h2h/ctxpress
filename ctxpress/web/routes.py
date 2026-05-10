@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import json
 import logging
 import time
 from pathlib import Path
@@ -18,6 +20,15 @@ from ctxpress.store.sqlite import _scrub_secrets
 _log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/_api")
+
+
+def _log_background_segment_result(task: asyncio.Task) -> None:
+    try:
+        task.result()
+    except asyncio.CancelledError:
+        return
+    except Exception:
+        _log.warning("background segmentation refresh failed", exc_info=True)
 
 
 def register_health_routes(app, config: Config, bus: EventBus, store) -> None:
@@ -193,21 +204,31 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
                 {"error": "raw request not available for this turn", "code": "no_raw_request"},
                 404,
             )
+        from ctxpress.blocks.compact import build_compact_view
         from ctxpress.blocks.grouper import group_atoms
         from ctxpress.observe.tokens import build_counter
 
         counter = build_counter(config.token_counter.type)
         atoms = group_atoms(raw, sess_fmt, turn_id, sess_id, counter)
-        atom_list = [_serialize_atom(a) for a in atoms]
+        summaries = _summary_map_for_atoms(store, atoms, config)
+        compact_groups = build_compact_view(atoms)
+        segment_view = _segment_view_for_atoms(store, sess_id, atoms, compact_groups)
+        atom_list = [_serialize_atom(a, summaries=summaries, config=config) for a in atoms]
         return {
             "turn_id": turn_id,
             "request_id": turn_id,
             "session_id": sess_id,
             "format": sess_fmt,
             "model": sess_model,
+            "view_mode": segment_view["view_mode"],
             "atoms": atom_list,
+            "segments": segment_view["segments"],
+            "segment_status": segment_view["segment_status"],
+            "compact_groups": [_serialize_compact_group(g) for g in compact_groups],
             "totals": {
                 "atom_count": len(atom_list),
+                "segment_count": len(segment_view["segments"]),
+                "group_count": len(compact_groups),
                 "total_tokens": sum(a.tokens for a in atoms),
             },
         }
@@ -280,8 +301,10 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
             conversation_id=conversation_id,
         )
         compact_groups = build_compact_view(atoms)
+        summaries = _summary_map_for_atoms(store, atoms, config)
+        segment_view = _segment_view_for_atoms(store, target_sid, atoms, compact_groups)
 
-        atom_list = [_serialize_atom(a) for a in atoms]
+        atom_list = [_serialize_atom(a, summaries=summaries, config=config) for a in atoms]
         group_list = [
             {
                 "group_id": g.group_id,
@@ -302,10 +325,14 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
             "request_id": latest_turn.request_id,
             "format": sess.format,
             "model": latest_turn.model,
+            "view_mode": segment_view["view_mode"],
             "atoms": atom_list,
+            "segments": segment_view["segments"],
+            "segment_status": segment_view["segment_status"],
             "compact_groups": group_list,
             "totals": {
                 "atom_count": len(atom_list),
+                "segment_count": len(segment_view["segments"]),
                 "group_count": len(group_list),
                 "total_tokens": sum(a.tokens for a in atoms),
             },
@@ -350,6 +377,7 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
         from ctxpress.blocks.grouper import group_atoms
         from ctxpress.observe.tokens import build_counter
         from ctxpress.recipe.apply import apply_recipe
+        from ctxpress.recipe.cache import safe_rewrite_atom_ids
         from ctxpress.recipe.propose import propose_recipe
 
         counter = build_counter(config.token_counter.type)
@@ -363,15 +391,27 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
         )
 
         cw = budget_mod.context_window(latest_turn, cw_cfg)
+        usage_history = [turn.usage for turn in sess.turns if turn.usage is not None]
+        safe_atom_ids = safe_rewrite_atom_ids(
+            raw,
+            sess.format,
+            atoms,
+            latest_turn.model,
+            usage_history,
+        )
+        summaries = _summary_map_for_atoms(store, atoms, config)
         levels = propose_recipe(
             atoms,
             cw,
             counter,
             threshold_hard=config.auto.threshold_hard,
             threshold_soft=config.auto.threshold_soft,
+            eligible_atom_ids=safe_atom_ids,
+            allow_l2_summary=_auto_allow_l2_summary(config),
+            l2_summaries=summaries if _auto_allow_l2_summary(config) else {},
         )
 
-        result = apply_recipe(raw, sess.format, atoms, levels, set(), counter)
+        result = apply_recipe(raw, sess.format, atoms, levels, set(), counter, summaries)
 
         used = sum(a.tokens for a in atoms)
         usage_ratio = used / cw if cw > 0 else 0.0
@@ -460,6 +500,7 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
 
         counter = build_counter(config.token_counter.type)
         atoms = group_atoms(raw, sess_fmt, turn_id, sess_id, counter)
+        summaries = _summary_map_for_atoms(store, atoms, config)
 
         raw_levels = body.get("block_levels", {})
         parsed_levels: dict[AtomId, Level] = {}
@@ -481,7 +522,7 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
             return JSONResponse({"error": e.message, "code": e.code}, 400)
 
         try:
-            result = apply_recipe(raw, sess_fmt, atoms, effective, pinned_set, counter)
+            result = apply_recipe(raw, sess_fmt, atoms, effective, pinned_set, counter, summaries)
         except RecipeApplyError as e:
             return JSONResponse({"error": e.message, "code": e.code}, 400)
 
@@ -600,6 +641,7 @@ def _build_rewrite_visibility(
         conversation_id=recipe.conversation_id,
     )
     try:
+        summaries = _summary_map_for_atoms(store, atoms, config)
         result = apply_recipe(
             raw,
             turn.format,
@@ -607,6 +649,7 @@ def _build_rewrite_visibility(
             recipe.block_levels,
             recipe.pinned_atoms,
             counter,
+            summaries,
         )
     except RecipeApplyError as exc:
         return {
@@ -722,6 +765,93 @@ def _build_message_diffs(
                 }
             )
     return result
+
+
+_COMPARE_TEXT_LIMIT = 1200
+
+
+def _build_content_diffs(raw: dict, rewritten: dict, atoms, per_atom_diff) -> list[dict]:
+    diff_by_atom = {d.atom_id: d for d in per_atom_diff if d.changed}
+    rows: list[dict] = []
+    for atom in atoms:
+        diff = diff_by_atom.get(atom.atom_id)
+        if diff is None:
+            continue
+        original_text = _extract_atom_text(raw, atom)
+        rewritten_text = _extract_atom_text(rewritten, atom)
+        rows.append(
+            {
+                "atom_id": str(atom.atom_id),
+                "level": diff.level.name,
+                "changed": diff.changed,
+                "original_text": _clip_compare_text(original_text),
+                "rewritten_text": _clip_compare_text(rewritten_text),
+                "original_truncated": len(original_text) > _COMPARE_TEXT_LIMIT,
+                "rewritten_truncated": len(rewritten_text) > _COMPARE_TEXT_LIMIT,
+            }
+        )
+    return rows
+
+
+def _extract_atom_text(payload: dict, atom) -> str:
+    parts = []
+    for path in atom.json_paths:
+        target = _resolve_json_path(payload, path)
+        text = _display_text_for_json_value(target)
+        if text:
+            parts.append(text)
+    return "\n\n---\n\n".join(parts)
+
+
+def _resolve_json_path(payload: dict, path: str):
+    if not path.startswith("/"):
+        return None
+    cur = payload
+    for raw_part in path.strip("/").split("/"):
+        part = raw_part.replace("~1", "/").replace("~0", "~")
+        if isinstance(cur, dict):
+            if part not in cur:
+                return None
+            cur = cur[part]
+        elif isinstance(cur, list):
+            if not part.isdigit():
+                return None
+            idx = int(part)
+            if idx >= len(cur):
+                return None
+            cur = cur[idx]
+        else:
+            return None
+    return cur
+
+
+def _display_text_for_json_value(value) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        if value.get("content") is not None:
+            return _display_text_for_json_value(value.get("content"))
+        if isinstance(value.get("tool_calls"), list):
+            return _display_text_for_json_value(value.get("tool_calls"))
+        if "text" in value:
+            return _display_text_for_json_value(value.get("text"))
+        if "input" in value:
+            return _display_text_for_json_value(value.get("input"))
+        if isinstance(value.get("function"), dict):
+            return _display_text_for_json_value(value["function"].get("arguments"))
+        return json.dumps(value, ensure_ascii=False, indent=2)
+    if isinstance(value, list):
+        parts = [_display_text_for_json_value(item) for item in value]
+        return "\n".join(part for part in parts if part)
+    return json.dumps(value, ensure_ascii=False, indent=2)
+
+
+def _clip_compare_text(text: str) -> str:
+    if len(text) <= _COMPARE_TEXT_LIMIT:
+        return text
+    return text[:_COMPARE_TEXT_LIMIT].rstrip() + "\n..."
 
 
 def _message_tokens_by_index(fmt_name: str, raw: dict | None, analysis) -> dict[int, int]:
@@ -872,6 +1002,76 @@ def _serialize_compact_group(g) -> dict:
     }
 
 
+def _segment_view_for_atoms(store, session_id: str, atoms, compact_groups) -> dict:
+    from ctxpress.blocks.segmenter import fallback_segments_from_compact_groups
+
+    stored_segments, store_error = _stored_segments(store, session_id)
+    if stored_segments and _segments_cover_atoms(stored_segments, atoms):
+        atom_map = {a.atom_id: a for a in atoms}
+        return {
+            "view_mode": "segment",
+            "segments": [_serialize_segment(s, atom_map) for s in stored_segments],
+            "segment_status": {
+                "source": "store",
+                "reason": None,
+                "stale": False,
+            },
+        }
+
+    reason = store_error or ("stale_segment" if stored_segments else "no_segment")
+    fallback_segments = fallback_segments_from_compact_groups(session_id, compact_groups)
+    atom_map = {a.atom_id: a for a in atoms}
+    return {
+        "view_mode": "compact",
+        "segments": [_serialize_segment(s, atom_map) for s in fallback_segments],
+        "segment_status": {
+            "source": "compact_fallback",
+            "reason": reason,
+            "stale": reason == "stale_segment",
+        },
+    }
+
+
+def _stored_segments(store, session_id: str) -> tuple[list, str | None]:
+    if store is None or not hasattr(store, "get_segments"):
+        return [], None
+    try:
+        return list(store.get_segments(session_id) or []), None
+    except Exception:
+        _log.warning("failed to load segments for session %s", session_id, exc_info=True)
+        return [], "store_error"
+
+
+def _segments_cover_atoms(segments, atoms) -> bool:
+    expected = [a.atom_id for a in atoms]
+    actual = []
+    seen = set()
+    for segment in sorted(segments, key=lambda s: s.position):
+        for atom_id in segment.atom_ids:
+            if atom_id in seen:
+                return False
+            seen.add(atom_id)
+            actual.append(atom_id)
+    return actual == expected
+
+
+def _serialize_segment(segment, atom_map: dict) -> dict:
+    segment_atoms = [atom_map[aid] for aid in segment.atom_ids if aid in atom_map]
+    return {
+        "segment_id": segment.segment_id,
+        "label": segment.label,
+        "position": segment.position,
+        "atom_ids": list(segment.atom_ids),
+        "tokens": sum(a.tokens for a in segment_atoms),
+        "summary_l1": segment_atoms[0].summary_l1 if segment_atoms else "",
+        "protected": any(a.protected for a in segment_atoms),
+        "generated_at": segment.generated_at,
+        "provider": segment.provider,
+        "model": segment.model,
+        "manual_locked": segment.manual_locked,
+    }
+
+
 def register_hitl_routes(app, config: Config, coordinator, latch) -> None:
     @app.get("/_api/hitl/hold-next")
     async def hold_next_status() -> dict:
@@ -913,6 +1113,41 @@ def register_hitl_routes(app, config: Config, coordinator, latch) -> None:
         review = coordinator.get_review(request_id)
         if review is None:
             return JSONResponse({"error": "request not pending", "code": "not_pending"}, 404)
+        summary_scheduler = getattr(app.state, "summary_scheduler", None)
+        summary_statuses = {}
+        if summary_scheduler is not None:
+            summary_scheduler.enqueue_on_demand(
+                review.raw_body,
+                review.atoms,
+                review.request_id,
+                review.session_id,
+            )
+            summary_statuses = summary_scheduler.status_for_atoms(review.atoms)
+        summaries = _summary_map_from_statuses(summary_statuses)
+        if not summaries:
+            summaries = _summary_map_for_atoms(
+                getattr(app.state, "store", None), review.atoms, config
+            )
+        segmenter = getattr(app.state, "segmenter", None)
+        if segmenter is not None:
+            task = asyncio.create_task(
+                segmenter.maybe_resegment(review.session_id, review.atoms, force=True)
+            )
+            task.add_done_callback(_log_background_segment_result)
+        segment_view = _segment_view_for_atoms(
+            getattr(app.state, "store", None),
+            review.session_id,
+            review.atoms,
+            review.compact_groups,
+        )
+        cache_warning = _cache_warning_for_atoms(
+            review.raw_body or {},
+            review.format,
+            review.atoms,
+            review.model,
+            getattr(app.state, "store", None),
+            review.session_id,
+        )
         elapsed = coordinator.snapshot_with_elapsed()
         elapsed_entry = next((e for e in elapsed if e["request_id"] == request_id), None)
         return {
@@ -938,9 +1173,113 @@ def register_hitl_routes(app, config: Config, coordinator, latch) -> None:
                     "apply_status": review.proposed_recipe.metadata.apply_status,
                 },
             },
-            "atoms": [_serialize_atom(a) for a in review.atoms],
+            "view_mode": segment_view["view_mode"],
+            "atoms": [_serialize_atom(a, summaries=summaries, config=config) for a in review.atoms],
+            "segments": segment_view["segments"],
+            "segment_status": segment_view["segment_status"],
+            "summary_statuses": summary_statuses,
             "compact_groups": [_serialize_compact_group(g) for g in review.compact_groups],
+            "raw_request": review.raw_body,
+            "cache_frontier": cache_warning["frontier"],
+            "cache_risks": cache_warning["risks"],
             "preview": review.preview,
+        }
+
+    @app.post("/_api/hitl/{request_id}/preview")
+    async def hitl_preview(request_id: str, body: dict):
+        if not config.hitl.enabled:
+            return JSONResponse(
+                {"error": "HITL is not enabled. Set hitl.enabled=true.", "code": "hitl_disabled"},
+                403,
+            )
+
+        review = coordinator.get_review(request_id)
+        if review is None:
+            return JSONResponse({"error": "request not pending", "code": "not_pending"}, 404)
+        if review.raw_body is None:
+            return JSONResponse(
+                {
+                    "error": "raw request not available for this pending request",
+                    "code": "no_raw_request",
+                },
+                404,
+            )
+
+        from ctxpress.observe.tokens import build_counter
+        from ctxpress.recipe.apply import RecipeApplyError, apply_recipe, validate_operations
+        from ctxpress.recipe.model import AtomId, Level
+
+        known_atoms = {a.atom_id for a in review.atoms}
+        proposed_levels = dict(review.proposed_recipe.block_levels)
+
+        raw_levels = body.get("block_levels", {})
+        for aid_str, lev_str in raw_levels.items():
+            aid = AtomId(aid_str)
+            if aid not in known_atoms:
+                return JSONResponse(
+                    {"error": f"unknown atom {aid_str}", "code": "unknown_atom"}, 400
+                )
+            try:
+                proposed_levels[aid] = Level[lev_str]
+            except (KeyError, ValueError):
+                return JSONResponse(
+                    {"error": f"invalid level '{lev_str}'", "code": "invalid_recipe"}, 400
+                )
+
+        operations = body.get("operations", [])
+        for op in operations:
+            if op.get("op") != "SET_LEVEL":
+                continue
+            op_aid = op.get("atom_id", "")
+            if not op_aid or AtomId(op_aid) not in known_atoms:
+                return JSONResponse(
+                    {"error": f"unknown atom {op_aid}", "code": "unknown_atom"}, 400
+                )
+
+        pinned_raw = body.get("pinned_atoms", [])
+        pinned_set: set[AtomId] = set()
+        for p in pinned_raw:
+            aid = AtomId(p)
+            if aid not in known_atoms:
+                return JSONResponse(
+                    {"error": f"unknown pinned atom {p}", "code": "unknown_atom"}, 400
+                )
+            pinned_set.add(aid)
+
+        try:
+            effective = validate_operations(operations, proposed_levels)
+            result = apply_recipe(
+                review.raw_body,
+                review.format,
+                review.atoms,
+                effective,
+                pinned_set,
+                build_counter(config.token_counter.type),
+                _summary_map_for_atoms(getattr(app.state, "store", None), review.atoms, config),
+            )
+        except RecipeApplyError as e:
+            return JSONResponse({"error": e.message, "code": e.code}, 400)
+
+        return {
+            "request_id": request_id,
+            "original_tokens": result.original_tokens,
+            "rewritten_tokens": result.rewritten_tokens,
+            "estimated_tokens_saved": result.estimated_tokens_saved,
+            "changed_atoms": [str(aid) for aid in result.changed_atoms],
+            "per_atom_diff": [
+                {
+                    "atom_id": str(d.atom_id),
+                    "level": d.level.name,
+                    "original_tokens": d.original_tokens,
+                    "rewritten_tokens": d.rewritten_tokens,
+                    "changed": d.changed,
+                }
+                for d in result.per_atom_diff
+            ],
+            "content_diffs": _build_content_diffs(
+                review.raw_body, result.rewritten, review.atoms, result.per_atom_diff
+            ),
+            "rewritten_request": result.rewritten,
         }
 
     @app.post("/_api/hitl/{request_id}/release")
@@ -1002,13 +1341,11 @@ def register_hitl_routes(app, config: Config, coordinator, latch) -> None:
         for aid in pinned_set:
             effective[aid] = Level.L3_FULL
 
+        summaries = _summary_map_for_atoms(getattr(app.state, "store", None), review.atoms, config)
         for aid, lev in effective.items():
-            if lev == Level.L2_SUMMARY:
+            if lev == Level.L2_SUMMARY and aid not in summaries:
                 return JSONResponse(
-                    {
-                        "error": f"L2_SUMMARY is not supported for atom {aid}",
-                        "code": "unsupported_level",
-                    },
+                    {"error": f"L2 summary missing for atom {aid}", "code": "missing_summary"},
                     400,
                 )
 
@@ -1167,7 +1504,100 @@ def _extract_content(msg: dict) -> tuple[str, list[dict]]:
 _START_TIME = time.time()
 
 
-def _serialize_atom(a) -> dict:
+def _summary_model_key(config: Config) -> str:
+    from ctxpress.blocks.summarizer import summary_model_key
+
+    cfg = config.blocks.summarizer
+    return summary_model_key(cfg.provider, cfg.model)
+
+
+def _auto_allow_l2_summary(config: Config) -> bool:
+    return bool(
+        (config.auto.allow_l2_summary or config.auto.use_llm_summary)
+        and config.blocks.summarizer.enabled
+    )
+
+
+def _summary_map_for_atoms(store, atoms, config: Config) -> dict:
+    if store is None or not hasattr(store, "get_summary"):
+        return {}
+    model_key = _summary_model_key(config)
+    summaries = {}
+    for atom in atoms:
+        record = store.get_summary(atom.content_hash, model_key)
+        if record is not None and record.summary_text:
+            summaries[atom.atom_id] = record.summary_text
+    return summaries
+
+
+def _summary_map_from_statuses(summary_statuses: dict) -> dict:
+    from ctxpress.recipe.model import AtomId
+
+    summaries = {}
+    for atom_id, status in summary_statuses.items():
+        if status.get("status") == "ready" and status.get("summary_text"):
+            summaries[AtomId(atom_id)] = status["summary_text"]
+    return summaries
+
+
+def _cache_warning_for_atoms(
+    raw_body: dict,
+    fmt_name: str,
+    atoms,
+    model: str,
+    store,
+    session_id: str,
+) -> dict:
+    from ctxpress.recipe.cache import analyze_cache_risk
+    from ctxpress.recipe.model import Level
+
+    levels = {atom.atom_id: Level.L4_STUB for atom in atoms}
+    report = analyze_cache_risk(
+        raw_body,
+        fmt_name,
+        atoms,
+        levels,
+        model,
+        _usage_history_for_session(store, session_id),
+    )
+    return {
+        "frontier": {
+            "provider": report.frontier.provider,
+            "frontier_position": report.frontier.frontier_position,
+            "cached_tokens": report.frontier.cached_tokens,
+            "confidence": report.frontier.confidence,
+            "reason": report.frontier.reason,
+        },
+        "risks": {
+            str(risk.atom_id): {
+                "risk": risk.risk,
+                "confidence": risk.confidence,
+                "invalidated_cached_tokens": risk.invalidated_cached_tokens,
+                "estimated_extra_cost_usd": risk.estimated_extra_cost_usd,
+                "reason": risk.reason,
+            }
+            for risk in report.operations
+        },
+    }
+
+
+def _usage_history_for_session(store, session_id: str):
+    if store is None or not hasattr(store, "get_session"):
+        return []
+    sess = store.get_session(session_id)
+    if sess is None:
+        return []
+    return [turn.usage for turn in sess.turns if turn.usage is not None]
+
+
+def _serialize_atom(a, summaries: dict | None = None, config: Config | None = None) -> dict:
+    from ctxpress.recipe.model import Level
+
+    summaries = summaries or {}
+    levels = set(a.available_levels)
+    summary_text = summaries.get(a.atom_id)
+    if summary_text and config is not None and config.blocks.summarizer.enabled:
+        levels.add(Level.L2_SUMMARY)
     return {
         "atom_id": a.atom_id,
         "content_hash": a.content_hash,
@@ -1175,8 +1605,9 @@ def _serialize_atom(a) -> dict:
         "position": a.position,
         "json_paths": list(a.json_paths),
         "tokens": a.tokens,
-        "available_levels": sorted(lev.name for lev in a.available_levels),
+        "available_levels": sorted(lev.name for lev in levels),
         "summary_l1": a.summary_l1,
+        "summary_l2": summary_text,
         "protected": a.protected,
     }
 

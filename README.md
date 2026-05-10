@@ -23,9 +23,9 @@
 
 ## 项目状态
 
-🚧 **Beta foundation (v0.2.0)**。Phase 2 已完成最小 HITL 闭环：
-透明代理 + Web UI 监控 + SQLite Layer 0 持久化 + `context recipe` +
-规则版 atom/compact view + opt-in HITL/auto rewrite。
+✅ **Phase 3 v0.3.0 release-ready**。ctxpress 已具备大上下文 HITL GA
+能力：透明代理 + Web UI 监控 + SQLite Layer 0 持久化 + `context recipe` +
+L2 summary cache + semantic segments + cache warning + opt-in HITL/auto rewrite。
 
 重要边界：
 
@@ -33,8 +33,8 @@
 - `auto` / `hitl` rewrite 必须显式开启，并且要求
   `observe.persist.enabled=true`。
 - persistent mode 会把原始对话 payload 存到 SQLite；共享机器上请谨慎开启。
-- v0.2.0 是小上下文 beta。没有 L2 LLM summary 和真正的 LLM segments，
-  不适合把 100K+ 大上下文 HITL 当作正式生产体验。
+- v0.3.0 已通过 synthetic 100K+ benchmark 与用户授权的 DeepSeek/OpenCode
+  真实付费 smoke。
 
 详细路线图见 [`docs/roadmap.md`](docs/roadmap.md)。
 
@@ -45,8 +45,11 @@
 - **透明代理**：默认拦截请求但不修改任何 payload，客户端体验完全不变
 - **SQLite 持久化**（opt-in）：启用后进程重启可恢复历史数据，并为 rewrite 提供 Layer 0 原文
 - **规则版 atoms / compact view**：把请求上下文拆成可审阅的稳定 atom 与视觉折叠组
-- **Recipe preview / auto proposal**：不调用 LLM 的最小 token 降级建议
-- **HITL beta**：Web UI hold-next → pending editor → release/use-auto → proxy rewrite → upstream
+- **L2 summary cache**：可选 Anthropic / OpenAI-compatible / DeepSeek 摘要 provider
+- **Semantic segments**：LLM segments 可用时按语义段展示，不可用时退回 compact view
+- **Cache warning**：对 cache-breaking SET_LEVEL 操作显示 cost/confidence 提示
+- **Recipe preview / auto proposal**：cache-safe 自动建议，支持 cached L2 opt-in
+- **HITL GA editor**：segment view、五档 level、Original/Compare、undo/redo、draft autosave、keyboard controls
 - **预构建 SPA**：wheel 内含前端产物，用户无需安装 Node
 
 ## 快速开始
@@ -167,6 +170,7 @@ hitl:
 
 auto:
   enabled: false
+  allow_l2_summary: false
 ```
 
 ## 开发
@@ -193,6 +197,7 @@ hatch build
 - [`docs/rfc/0001-phase1-proxy-monitor.md`](docs/rfc/0001-phase1-proxy-monitor.md) — Phase 1 RFC
 - [`docs/rfc/0002-phase1.5-web-ui-transition.md`](docs/rfc/0002-phase1.5-web-ui-transition.md) — Phase 1.5 RFC
 - [`docs/rfc/0003-phase2-context-recipe-foundation.md`](docs/rfc/0003-phase2-context-recipe-foundation.md) — Phase 2 RFC
+- [`docs/phase3-v0.3.0-release-notes.md`](docs/phase3-v0.3.0-release-notes.md) — v0.3.0 release notes
 - [`docs/phase2-beta-release-notes.md`](docs/phase2-beta-release-notes.md) — v0.2.0 beta release notes
 - [`docs/roadmap.md`](docs/roadmap.md) — 路线图
 - [`docs/migrations/v0.1-to-v0.1.5.md`](docs/migrations/v0.1-to-v0.1.5.md) — v0.1 → v0.1.5 迁移指南

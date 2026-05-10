@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from ctxpress.blocks.model import Atom
@@ -53,7 +54,18 @@ def _metadata_text(atom: Atom) -> str:
     return f"[ctxpress metadata: atom={atom.atom_id}, kind={atom.kind}, tokens={atom.tokens}, hash={atom.content_hash}]"
 
 
-def _replacement_text(atom: Atom, level: Level) -> str:
+def _summary_text(atom: Atom, summary_text: str) -> str:
+    return (
+        f"[ctxpress summary: atom={atom.atom_id}, tokens={atom.tokens}, "
+        f"hash={atom.content_hash}]\n{summary_text}"
+    )
+
+
+def _replacement_text(atom: Atom, level: Level, summary_text: str | None = None) -> str:
+    if level == Level.L2_SUMMARY:
+        if summary_text is None:
+            raise RecipeApplyError("missing_summary", f"L2 summary missing for atom {atom.atom_id}")
+        return _summary_text(atom, summary_text)
     if level == Level.L4_STUB:
         return _stub_text(atom)
     if level == Level.L1_PREVIEW:
@@ -61,7 +73,7 @@ def _replacement_text(atom: Atom, level: Level) -> str:
     return _metadata_text(atom)
 
 
-def _tool_metadata_dict(atom: Atom, level: Level) -> dict:
+def _tool_metadata_dict(atom: Atom, level: Level, summary_text: str | None = None) -> dict:
     base: dict = {
         "_ctxpress": True,
         "atom": atom.atom_id,
@@ -72,6 +84,8 @@ def _tool_metadata_dict(atom: Atom, level: Level) -> dict:
         base["kind"] = str(atom.kind)
     elif level == Level.L1_PREVIEW:
         base["preview"] = atom.summary_l1
+    elif level == Level.L2_SUMMARY:
+        base["summary"] = summary_text or ""
     return base
 
 
@@ -97,7 +111,12 @@ def _resolve_json_path(payload: dict, path: str):
     return cur
 
 
-def _rewrite_anthropic_msg(msg: dict, atom: Atom, level: Level) -> None:
+def _rewrite_anthropic_msg(
+    msg: dict,
+    atom: Atom,
+    level: Level,
+    summary_text: str | None = None,
+) -> None:
     role = msg.get("role", "")
     content = msg.get("content")
 
@@ -108,11 +127,11 @@ def _rewrite_anthropic_msg(msg: dict, atom: Atom, level: Level) -> None:
                 if not isinstance(b, dict):
                     continue
                 if b.get("type") == "tool_use":
-                    b["input"] = _tool_metadata_dict(atom, level)
+                    b["input"] = _tool_metadata_dict(atom, level, summary_text)
                 elif b.get("type") == "text":
-                    b["text"] = _replacement_text(atom, level)
+                    b["text"] = _replacement_text(atom, level, summary_text)
             return
-        msg["content"] = [{"type": "text", "text": _replacement_text(atom, level)}]
+        msg["content"] = [{"type": "text", "text": _replacement_text(atom, level, summary_text)}]
         return
 
     if role == "user" and isinstance(content, list):
@@ -122,23 +141,28 @@ def _rewrite_anthropic_msg(msg: dict, atom: Atom, level: Level) -> None:
         if has_tool_result:
             for b in content:
                 if isinstance(b, dict) and b.get("type") == "tool_result":
-                    b["content"] = _replacement_text(atom, level)
+                    b["content"] = _replacement_text(atom, level, summary_text)
             return
-        msg["content"] = [{"type": "text", "text": _replacement_text(atom, level)}]
+        msg["content"] = [{"type": "text", "text": _replacement_text(atom, level, summary_text)}]
         return
 
     if isinstance(content, str):
-        msg["content"] = _replacement_text(atom, level)
+        msg["content"] = _replacement_text(atom, level, summary_text)
         return
 
     if content is None:
-        msg["content"] = _replacement_text(atom, level)
+        msg["content"] = _replacement_text(atom, level, summary_text)
         return
 
     raise RecipeApplyError("schema_uncertain", f"cannot rewrite anthropic message with role={role}")
 
 
-def _rewrite_openai_msg(msg: dict, atom: Atom, level: Level) -> None:
+def _rewrite_openai_msg(
+    msg: dict,
+    atom: Atom,
+    level: Level,
+    summary_text: str | None = None,
+) -> None:
     role = msg.get("role", "")
 
     if role == "assistant" and isinstance(msg.get("tool_calls"), list):
@@ -148,17 +172,19 @@ def _rewrite_openai_msg(msg: dict, atom: Atom, level: Level) -> None:
             fn = tc.get("function")
             if not isinstance(fn, dict):
                 continue
-            fn["arguments"] = json.dumps(_tool_metadata_dict(atom, level), ensure_ascii=False)
+            fn["arguments"] = json.dumps(
+                _tool_metadata_dict(atom, level, summary_text), ensure_ascii=False
+            )
         if isinstance(msg.get("content"), str):
-            msg["content"] = _replacement_text(atom, level)
+            msg["content"] = _replacement_text(atom, level, summary_text)
         return
 
     if role == "tool":
-        msg["content"] = _replacement_text(atom, level)
+        msg["content"] = _replacement_text(atom, level, summary_text)
         return
 
     if isinstance(msg.get("content"), str):
-        msg["content"] = _replacement_text(atom, level)
+        msg["content"] = _replacement_text(atom, level, summary_text)
         return
 
     if msg.get("content") is None and role == "assistant":
@@ -174,6 +200,7 @@ def apply_recipe(
     block_levels: dict[AtomId, Level],
     pinned_atoms: set[AtomId],
     counter: TokenCounter,
+    summaries: Mapping[AtomId, str] | None = None,
 ) -> ApplyResult:
     atom_by_id: dict[AtomId, Atom] = {a.atom_id: a for a in atoms}
     all_ids = set(atom_by_id.keys())
@@ -190,12 +217,12 @@ def apply_recipe(
     for aid in pinned_atoms:
         effective[aid] = Level.L3_FULL
 
+    summaries = summaries or {}
     for aid, lev in effective.items():
         if lev == Level.L2_SUMMARY:
-            raise RecipeApplyError(
-                "unsupported_level",
-                f"L2_SUMMARY is not supported in Phase 2 for atom {aid}",
-            )
+            summary = summaries.get(aid)
+            if summary is None or not summary.strip():
+                raise RecipeApplyError("missing_summary", f"L2 summary missing for atom {aid}")
 
     for aid, lev in effective.items():
         atom = atom_by_id[aid]
@@ -227,7 +254,8 @@ def apply_recipe(
             continue
 
         changed.append(atom.atom_id)
-        repl_text = _replacement_text(atom, lev)
+        summary_text = summaries.get(atom.atom_id) if lev == Level.L2_SUMMARY else None
+        repl_text = _replacement_text(atom, lev, summary_text)
         per_path_tokens = counter.count_text(repl_text)
         new_tokens = per_path_tokens * len(atom.json_paths)
 
@@ -249,7 +277,7 @@ def apply_recipe(
                     )
                 if not isinstance(target, dict) or "role" not in target:
                     raise RecipeApplyError("schema_uncertain", f"expected message dict at {jp}")
-                _rewrite_anthropic_msg(target, atom, lev)
+                _rewrite_anthropic_msg(target, atom, lev, summary_text)
 
             elif fmt_name == "openai-chat":
                 if jp == "/tools":
@@ -260,7 +288,7 @@ def apply_recipe(
                 if jp.startswith("/messages/"):
                     if not isinstance(target, dict):
                         raise RecipeApplyError("schema_uncertain", f"expected message dict at {jp}")
-                    _rewrite_openai_msg(target, atom, lev)
+                    _rewrite_openai_msg(target, atom, lev, summary_text)
                 else:
                     raise RecipeApplyError("schema_uncertain", f"unexpected json_path {jp}")
             else:

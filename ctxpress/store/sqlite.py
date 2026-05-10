@@ -36,7 +36,7 @@ from ctxpress.store.memory import MemoryStore
 
 _log = logging.getLogger(__name__)
 
-_CURRENT_VERSION = 2
+_CURRENT_VERSION = 3
 
 _SCHEMA_V1 = """\
 CREATE TABLE IF NOT EXISTS _schema_version (
@@ -106,6 +106,48 @@ CREATE INDEX IF NOT EXISTS idx_recipes_conversation_id
     ON recipes(conversation_id);
 """
 
+_SCHEMA_V3_MIGRATION = """\
+CREATE TABLE IF NOT EXISTS summary_cache (
+    content_hash  TEXT NOT NULL,
+    model_key     TEXT NOT NULL,
+    block_kind    TEXT NOT NULL,
+    summary_text  TEXT NOT NULL,
+    tokens        INTEGER NOT NULL,
+    provider      TEXT NOT NULL,
+    model         TEXT NOT NULL,
+    generated_at  REAL NOT NULL,
+    PRIMARY KEY (content_hash, model_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_summary_cache_generated_at
+    ON summary_cache(generated_at);
+
+CREATE TABLE IF NOT EXISTS segments (
+    segment_id    TEXT PRIMARY KEY,
+    session_id    TEXT NOT NULL,
+    label         TEXT NOT NULL,
+    seq_index     INTEGER NOT NULL,
+    generated_at  REAL NOT NULL,
+    provider      TEXT NOT NULL,
+    model         TEXT NOT NULL,
+    manual_locked INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_segments_session
+    ON segments(session_id, seq_index);
+
+CREATE TABLE IF NOT EXISTS segment_atoms (
+    segment_id    TEXT NOT NULL,
+    atom_id       TEXT NOT NULL,
+    seq_index     INTEGER NOT NULL,
+    PRIMARY KEY (segment_id, atom_id),
+    FOREIGN KEY (segment_id) REFERENCES segments(segment_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_segment_atoms_atom
+    ON segment_atoms(atom_id);
+"""
+
 _SECRET_HEADERS = frozenset({"authorization", "x-api-key", "anthropic-api-key", "api-key"})
 
 _KEY_PATTERNS = (
@@ -168,6 +210,16 @@ class SqliteStore:
             )
             self._conn.execute(
                 f"DELETE FROM events WHERE session_id IN ({placeholders})",
+                session_ids,
+            )
+            self._conn.execute(
+                f"DELETE FROM segment_atoms WHERE segment_id IN ("
+                f"SELECT segment_id FROM segments WHERE session_id IN ({placeholders})"
+                f")",
+                session_ids,
+            )
+            self._conn.execute(
+                f"DELETE FROM segments WHERE session_id IN ({placeholders})",
                 session_ids,
             )
             self._conn.execute(
@@ -288,6 +340,142 @@ class SqliteStore:
             operations=operations,
         )
 
+    def get_summary(self, content_hash: str, model_key: str):
+        from ctxpress.blocks.summarizer import SummaryRecord
+
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT content_hash, model_key, block_kind, summary_text, tokens, "
+                "provider, model, generated_at "
+                "FROM summary_cache WHERE content_hash = ? AND model_key = ?",
+                (content_hash, model_key),
+            ).fetchone()
+        if row is None:
+            return None
+        return SummaryRecord(
+            content_hash=row[0],
+            model_key=row[1],
+            block_kind=row[2],
+            summary_text=row[3],
+            tokens=row[4],
+            provider=row[5],
+            model=row[6],
+            generated_at=row[7],
+        )
+
+    def write_summary(self, summary) -> None:
+        from ctxpress.blocks.summarizer import SummaryRecord
+
+        if not isinstance(summary, SummaryRecord):
+            return
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO summary_cache "
+                "(content_hash, model_key, block_kind, summary_text, tokens, "
+                "provider, model, generated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    summary.content_hash,
+                    summary.model_key,
+                    summary.block_kind,
+                    summary.summary_text,
+                    summary.tokens,
+                    summary.provider,
+                    summary.model,
+                    summary.generated_at,
+                ),
+            )
+            self._conn.commit()
+
+    def get_segments(self, session_id: str):
+        from ctxpress.blocks.model import Segment, SegmentId
+        from ctxpress.recipe.model import AtomId
+
+        with self._lock:
+            segment_rows = self._conn.execute(
+                "SELECT segment_id, session_id, label, seq_index, generated_at, "
+                "provider, model, manual_locked "
+                "FROM segments WHERE session_id = ? ORDER BY seq_index ASC",
+                (session_id,),
+            ).fetchall()
+            atom_rows = self._conn.execute(
+                "SELECT segment_id, atom_id FROM segment_atoms "
+                "WHERE segment_id IN (SELECT segment_id FROM segments WHERE session_id = ?) "
+                "ORDER BY segment_id ASC, seq_index ASC",
+                (session_id,),
+            ).fetchall()
+
+        atom_ids_by_segment: dict[str, list[AtomId]] = {}
+        for segment_id, atom_id in atom_rows:
+            atom_ids_by_segment.setdefault(segment_id, []).append(AtomId(atom_id))
+
+        return [
+            Segment(
+                segment_id=SegmentId(row[0]),
+                session_id=row[1],
+                label=row[2],
+                position=row[3],
+                atom_ids=tuple(atom_ids_by_segment.get(row[0], [])),
+                generated_at=row[4],
+                provider=row[5],
+                model=row[6],
+                manual_locked=bool(row[7]),
+            )
+            for row in segment_rows
+        ]
+
+    def write_segments(self, session_id: str, segments) -> None:
+        from ctxpress.blocks.model import Segment
+
+        segment_list = list(segments)
+        for segment in segment_list:
+            if not isinstance(segment, Segment):
+                return
+            if segment.session_id != session_id:
+                raise ValueError(
+                    f"segment {segment.segment_id} belongs to {segment.session_id}, "
+                    f"not {session_id}"
+                )
+
+        with self._lock:
+            self._conn.execute(
+                "DELETE FROM segment_atoms WHERE segment_id IN ("
+                "SELECT segment_id FROM segments WHERE session_id = ?"
+                ")",
+                (session_id,),
+            )
+            self._conn.execute("DELETE FROM segments WHERE session_id = ?", (session_id,))
+            for segment in segment_list:
+                self._conn.execute(
+                    "INSERT INTO segments "
+                    "(segment_id, session_id, label, seq_index, generated_at, "
+                    "provider, model, manual_locked) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        segment.segment_id,
+                        segment.session_id,
+                        segment.label,
+                        segment.position,
+                        segment.generated_at,
+                        segment.provider,
+                        segment.model,
+                        1 if segment.manual_locked else 0,
+                    ),
+                )
+                for index, atom_id in enumerate(segment.atom_ids):
+                    self._conn.execute(
+                        "INSERT INTO segment_atoms (segment_id, atom_id, seq_index) "
+                        "VALUES (?, ?, ?)",
+                        (segment.segment_id, atom_id, index),
+                    )
+            self._conn.commit()
+
+    def put_segments(self, segments) -> None:
+        segment_list = list(segments)
+        if not segment_list:
+            return
+        self.write_segments(segment_list[0].session_id, segment_list)
+
     def journal_mode(self) -> str:
         with self._lock:
             return self._conn.execute("PRAGMA journal_mode").fetchone()[0]
@@ -310,6 +498,7 @@ class SqliteStore:
         if version == 0:
             conn.executescript(_SCHEMA_V1)
             conn.executescript(_SCHEMA_V2_MIGRATION)
+            conn.executescript(_SCHEMA_V3_MIGRATION)
             conn.execute(
                 "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
                 (_CURRENT_VERSION, _now()),
@@ -318,11 +507,23 @@ class SqliteStore:
             conn.commit()
         elif version == 1:
             conn.executescript(_SCHEMA_V2_MIGRATION)
+            conn.executescript(_SCHEMA_V3_MIGRATION)
             conn.execute(
                 "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
                 (_CURRENT_VERSION, _now()),
             )
             conn.execute(f"PRAGMA user_version = {_CURRENT_VERSION}")
+            conn.commit()
+        elif version == 2:
+            conn.executescript(_SCHEMA_V3_MIGRATION)
+            conn.execute(
+                "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
+                (_CURRENT_VERSION, _now()),
+            )
+            conn.execute(f"PRAGMA user_version = {_CURRENT_VERSION}")
+            conn.commit()
+        elif version == _CURRENT_VERSION:
+            conn.executescript(_SCHEMA_V3_MIGRATION)
             conn.commit()
         elif version < _CURRENT_VERSION:
             raise RuntimeError(
@@ -471,6 +672,33 @@ class WriteAheadStore:
 
     def get_recipe_for_request(self, request_id: str):
         return self._sqlite.get_recipe_for_request(request_id)
+
+    def get_summary(self, content_hash: str, model_key: str):
+        return self._sqlite.get_summary(content_hash, model_key)
+
+    def write_summary(self, summary) -> None:
+        try:
+            self._sqlite.write_summary(summary)
+        except Exception:
+            _log.exception(
+                "sqlite write_summary failed for %s",
+                getattr(summary, "content_hash", "?"),
+            )
+
+    def get_segments(self, session_id: str):
+        return self._sqlite.get_segments(session_id)
+
+    def write_segments(self, session_id: str, segments) -> None:
+        try:
+            self._sqlite.write_segments(session_id, segments)
+        except Exception:
+            _log.exception("sqlite write_segments failed for %s", session_id)
+
+    def put_segments(self, segments) -> None:
+        segment_list = list(segments)
+        if not segment_list:
+            return
+        self.write_segments(segment_list[0].session_id, segment_list)
 
     def clear(self) -> None:
         self._mem.clear()

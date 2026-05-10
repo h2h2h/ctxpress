@@ -36,6 +36,22 @@ context_window:
   per_model_prefix: {}
     # claude-sonnet-4-5: 1000000
 
+# Phase 3 — L2 summary cache/provider skeleton. Disabled by default; M1 ships
+# only the local schema/domain/static provider foundation, with no network calls.
+blocks:
+  summarizer:
+    enabled: false
+    provider: static
+    model: static-summary-v1
+    api_key_env:
+    base_url:
+    eager_threshold: 0.50
+    max_concurrent: 3
+    protected_recent_atoms: 6
+    cache_scope: store
+    daily_budget_usd: 1.0
+    timeout_s: 30.0
+
 # Phase 2 — rewrite mode. Default is transparent (no payload modification).
 # Enabling auto or hitl requires observe.persist.enabled=true.
 mode:
@@ -44,14 +60,17 @@ mode:
   # hitl: ctxpress holds request for user review via Web UI (opt-in).
   default: transparent
 
-# Auto mode — LLM-free, cache-friendly token reduction.
+# Auto mode — cache-friendly token reduction.
 # Only effective when mode.default=auto or auto.enabled=true.
 auto:
   enabled: false
-  # Fraction of context window that triggers rewriting.
+  # Fractions of context window that trigger background summary prep and rewrite.
   threshold_soft: 0.70
   threshold_hard: 0.85
-  # Phase 3+; has no effect in v0.2.0.
+  # Phase 3 L2 summaries are opt-in and use cached summaries only when present.
+  allow_l2_summary: false
+  l2_timeout_s: 3.0
+  # Deprecated compatibility spelling for older local configs.
   use_llm_summary: false
 
 # HITL mode — hold request for human review before forwarding.

@@ -227,7 +227,55 @@ export interface AtomEntry {
   tokens: number;
   available_levels: string[];
   summary_l1: string;
+  summary_l2?: string;
   protected: boolean;
+}
+
+export interface SegmentStatus {
+  source: "store" | "compact_fallback" | string;
+  reason: "no_segment" | "stale_segment" | "store_error" | null | string;
+  stale: boolean;
+}
+
+export interface SegmentEntry {
+  segment_id: string;
+  label: string;
+  position: number;
+  atom_ids: string[];
+  tokens: number;
+  summary_l1: string;
+  protected: boolean;
+  generated_at: number;
+  provider: string;
+  model: string;
+  manual_locked: boolean;
+}
+
+export interface SummaryStatusEntry {
+  atom_id: string;
+  content_hash: string;
+  model_key: string;
+  status: "missing" | "queued" | "running" | "ready" | "error" | "unavailable" | string;
+  source: "cache" | "eager" | "on_demand" | "config" | string;
+  updated_at: number;
+  summary_text?: string | null;
+  error?: string | null;
+}
+
+export interface CacheFrontierEntry {
+  provider: string;
+  frontier_position: number | null;
+  cached_tokens: number;
+  confidence: "high" | "medium" | "low" | "unknown" | string;
+  reason: string;
+}
+
+export interface CacheRiskEntry {
+  risk: "safe" | "breaking" | "unknown" | string;
+  confidence: "high" | "medium" | "low" | "unknown" | string;
+  invalidated_cached_tokens: number;
+  estimated_extra_cost_usd: number | null;
+  reason: string;
 }
 
 export interface AtomsResponse {
@@ -236,9 +284,15 @@ export interface AtomsResponse {
   session_id: string;
   format: string;
   model: string;
+  view_mode: "compact" | "segment";
   atoms: AtomEntry[];
+  segments: SegmentEntry[];
+  segment_status: SegmentStatus;
+  compact_groups: CompactGroupEntry[];
   totals: {
     atom_count: number;
+    segment_count: number;
+    group_count: number;
     total_tokens: number;
   };
 }
@@ -260,16 +314,20 @@ export interface WorkspaceResponse {
   request_id: string;
   format: string;
   model: string;
+  view_mode: "compact" | "segment";
   atoms: AtomEntry[];
+  segments: SegmentEntry[];
+  segment_status: SegmentStatus;
   compact_groups: CompactGroupEntry[];
   totals: {
     atom_count: number;
+    segment_count: number;
     group_count: number;
     total_tokens: number;
   };
 }
 
-export type LevelName = "L0_METADATA" | "L1_PREVIEW" | "L3_FULL" | "L4_STUB";
+export type LevelName = "L0_METADATA" | "L1_PREVIEW" | "L2_SUMMARY" | "L3_FULL" | "L4_STUB";
 
 export interface ProposalDiffEntry {
   atom_id: string;
@@ -357,14 +415,43 @@ export interface PendingDetailResponse {
       apply_status: string;
     };
   };
+  view_mode: "compact" | "segment";
   atoms: AtomEntry[];
+  segments: SegmentEntry[];
+  segment_status: SegmentStatus;
+  summary_statuses: Record<string, SummaryStatusEntry>;
   compact_groups: CompactGroupEntry[];
+  raw_request: Record<string, unknown> | null;
+  cache_frontier: CacheFrontierEntry;
+  cache_risks: Record<string, CacheRiskEntry>;
   preview: {
     total_original_tokens: number;
     total_rewritten_tokens: number;
     estimated_tokens_saved: number;
+    changed_atoms: string[];
     per_atom_diff: ProposalDiffEntry[];
   } | null;
+}
+
+export interface PendingPreviewResponse {
+  request_id: string;
+  original_tokens: number;
+  rewritten_tokens: number;
+  estimated_tokens_saved: number;
+  changed_atoms: string[];
+  per_atom_diff: ProposalDiffEntry[];
+  content_diffs: ContentDiffEntry[];
+  rewritten_request: Record<string, unknown>;
+}
+
+export interface ContentDiffEntry {
+  atom_id: string;
+  level: LevelName;
+  changed: boolean;
+  original_text: string;
+  rewritten_text: string;
+  original_truncated: boolean;
+  rewritten_truncated: boolean;
 }
 
 export interface ReleaseResponse {

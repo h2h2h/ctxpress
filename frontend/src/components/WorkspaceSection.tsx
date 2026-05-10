@@ -88,6 +88,7 @@ function GroupAtomRow({
       <LevelControl
         currentLevel={level ?? "L3_FULL"}
         disabled={atom.protected}
+        availableLevels={atom.available_levels}
         onChange={(lev) => onLevelChange(atom.atom_id, lev)}
       />
       <span className="shrink-0 font-mono-display text-[10px] tabular-nums text-text-quaternary">
@@ -135,6 +136,12 @@ export default function WorkspaceSection() {
           const count = g.atom_ids.length;
           const isMulti = count > 1;
           const firstAid = g.atom_ids[0];
+          const editableAtoms = g.atom_ids
+            .map((aid) => atomMap.get(aid))
+            .filter((atom): atom is AtomEntry => Boolean(atom && !atom.protected));
+          const availableLevels = intersectionLevels(
+            editableAtoms.map((atom) => atom.available_levels),
+          );
           return (
             <div key={g.group_id} className="border-b border-border">
               <div
@@ -170,6 +177,7 @@ export default function WorkspaceSection() {
                     <LevelControl
                       currentLevel={editedLevels[firstAid] ?? "L3_FULL"}
                       disabled={false}
+                      availableLevels={availableLevels}
                       onChange={(lev) =>
                         isMulti
                           ? setGroupLevel([...g.atom_ids], lev)
@@ -205,5 +213,12 @@ export default function WorkspaceSection() {
         })}
       </div>
     </section>
+  );
+}
+
+function intersectionLevels(levelSets: string[][]): string[] {
+  if (levelSets.length === 0) return [];
+  return levelSets.reduce((acc, levels) =>
+    acc.filter((level) => levels.includes(level)),
   );
 }

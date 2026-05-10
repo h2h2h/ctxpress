@@ -1,6 +1,7 @@
 import type {
   PendingDetailResponse,
   PendingEntry,
+  PendingPreviewResponse,
   ReleaseResponse,
 } from "./types";
 
@@ -18,6 +19,33 @@ export async function fetchPendingDetail(
   );
   if (!res.ok) throw new Error(`fetch pending detail: ${res.status}`);
   return res.json() as Promise<PendingDetailResponse>;
+}
+
+export async function previewPending(
+  requestId: string,
+  blockLevels: Record<string, string>,
+  pinnedAtoms: string[] = [],
+  operations: unknown[] = [],
+): Promise<PendingPreviewResponse> {
+  const res = await fetch(
+    `/_api/hitl/${encodeURIComponent(requestId)}/preview`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        block_levels: blockLevels,
+        pinned_atoms: pinnedAtoms,
+        operations,
+      }),
+    },
+  );
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    throw new Error(
+      body?.error || `preview pending recipe: ${res.status}`,
+    );
+  }
+  return res.json() as Promise<PendingPreviewResponse>;
 }
 
 export async function releasePending(

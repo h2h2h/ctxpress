@@ -20,10 +20,19 @@ import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from ctxpress.config import Config, ContextWindowConfig, HitlConfig, ListenConfig, UpstreamConfig
+from ctxpress.config import (
+    BlocksConfig,
+    Config,
+    ContextWindowConfig,
+    HitlConfig,
+    ListenConfig,
+    SummaryConfig,
+    UpstreamConfig,
+)
 from ctxpress.observe.bus import EventBus
 from ctxpress.observe.events import RequestEnd, RequestStart
 from ctxpress.proxy.server import create_app
+from ctxpress.recipe.model import Level
 
 
 def _free_port() -> int:
@@ -439,6 +448,9 @@ def test_armed_streaming_hold_release_edited_recipe(hitl_proxy):
     assert rid is not None, "streaming request should be held"
 
     detail = httpx.get(proxy_url + f"/_api/hitl/pending/{rid}", timeout=5.0).json()
+    assert detail["preview"]["total_original_tokens"] > 0
+    assert isinstance(detail["preview"]["per_atom_diff"], list)
+    assert len(detail["preview"]["per_atom_diff"]) == len(detail["atoms"])
     unprotected = [a for a in detail["atoms"] if not a["protected"]]
     assert len(unprotected) >= 1
 
@@ -1260,6 +1272,175 @@ def test_hold_release_records_recipe_in_sqlite(hitl_proxy_with_sqlite):
     recipe_json = json.loads(row["recipe_json"])
     for key in recipe_json["block_levels"]:
         assert key.startswith("atom:"), f"block_levels key {key!r} is not an atom_id"
+
+
+def test_hold_release_l2_summary_records_applied_recipe(hitl_proxy_with_sqlite):
+    from ctxpress.blocks.summarizer import SummaryRecord
+
+    ctx = hitl_proxy_with_sqlite
+    _arm_latch(ctx["proxy_url"])
+
+    large_text = "l2 source text " * 200
+    body = _anthropic_request_body(
+        [
+            {"role": "assistant", "content": large_text},
+            {"role": "user", "content": "current follow-up"},
+        ]
+    )
+    proxy_url = ctx["proxy_url"]
+
+    t_done = threading.Event()
+
+    def _send():
+        r = httpx.post(
+            proxy_url + "/v1/messages",
+            content=body,
+            headers={"content-type": "application/json"},
+            timeout=15.0,
+        )
+        assert r.status_code == 200
+        t_done.set()
+
+    threading.Thread(target=_send, daemon=True).start()
+
+    rid = _get_pending_request_id(proxy_url)
+    assert rid is not None
+
+    detail = httpx.get(proxy_url + f"/_api/hitl/pending/{rid}", timeout=5.0).json()
+    target_atom = [a for a in detail["atoms"] if not a["protected"]][0]
+    ctx["sqlite"].write_summary(
+        SummaryRecord(
+            content_hash=target_atom["content_hash"],
+            model_key="static:static-summary-v1",
+            block_kind=target_atom["kind"],
+            summary_text="Cached proxy L2 summary.",
+            tokens=6,
+            provider="static",
+            model="static-summary-v1",
+            generated_at=time.time(),
+        )
+    )
+
+    release_r = httpx.post(
+        proxy_url + f"/_api/hitl/{rid}/release",
+        json={
+            "block_levels": {target_atom["atom_id"]: "L2_SUMMARY"},
+            "pinned_atoms": [],
+            "operations": [],
+        },
+        timeout=5.0,
+    )
+    assert release_r.status_code == 200
+    t_done.wait(timeout=10.0)
+
+    upstream_body = ctx["rec"].bodies[-1]
+    assert b"[ctxpress summary:" in upstream_body
+    assert b"Cached proxy L2 summary." in upstream_body
+
+    rows = (
+        ctx["sqlite"]
+        ._conn.execute(
+            "SELECT apply_status, recipe_json FROM recipes WHERE request_id = ?",
+            (rid,),
+        )
+        .fetchall()
+    )
+    assert len(rows) == 1
+    assert rows[0][0] == "applied"
+    recipe_json = json.loads(rows[0][1])
+    assert recipe_json["block_levels"][target_atom["atom_id"]] == Level.L2_SUMMARY
+
+
+def test_auto_mode_uses_cached_l2_summary(upstream_recorder, tmp_path):
+    from ctxpress.blocks.grouper import group_atoms
+    from ctxpress.blocks.summarizer import SummaryRecord
+    from ctxpress.observe.tokens import build_counter
+    from ctxpress.store.memory import MemoryStore
+    from ctxpress.store.sqlite import SqliteStore, WriteAheadStore
+
+    rec, upstream_url = upstream_recorder
+    raw = {
+        "model": "claude-sonnet-4",
+        "system": "you are testing",
+        "messages": [
+            {"role": "assistant", "content": "old findings " * 200},
+            {"role": "user", "content": "follow up " * 200},
+            {"role": "assistant", "content": "more findings " * 200},
+            {"role": "user", "content": "another topic " * 200},
+            {"role": "assistant", "content": "implementation notes " * 200},
+            {"role": "user", "content": "debug request " * 200},
+            {"role": "assistant", "content": "debug answer " * 200},
+            {"role": "user", "content": "current request"},
+        ],
+        "max_tokens": 16,
+    }
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=_free_port()),
+        upstream=UpstreamConfig(url=upstream_url),
+        context_window=ContextWindowConfig(
+            default=100,
+            per_model_prefix={"claude-sonnet-4": 100},
+        ),
+        blocks=BlocksConfig(
+            summarizer=SummaryConfig(enabled=True, provider="static", model="static-summary-v1")
+        ),
+        auto={
+            "enabled": True,
+            "threshold_soft": 0.70,
+            "threshold_hard": 0.85,
+            "allow_l2_summary": True,
+            "l2_timeout_s": 0.01,
+        },
+    )
+    mem = MemoryStore()
+    sqlite = SqliteStore(tmp_path / "auto_l2.db")
+    was = WriteAheadStore(mem=mem, sqlite=sqlite, warmup_events=100)
+    counter = build_counter(cfg.token_counter.type)
+    atoms = group_atoms(raw, "anthropic", "auto-l2-req", "auto-l2-session", counter)
+    recent_ids = {a.atom_id for a in sorted(atoms, key=lambda a: a.position)[-6:]}
+    target_atom = next(a for a in atoms if not a.protected and a.atom_id not in recent_ids)
+    sqlite.write_summary(
+        SummaryRecord(
+            content_hash=target_atom.content_hash,
+            model_key="static:static-summary-v1",
+            block_kind=target_atom.kind.value,
+            summary_text="Cached direct auto L2 summary.",
+            tokens=6,
+            provider="static",
+            model="static-summary-v1",
+            generated_at=time.time(),
+        )
+    )
+    app = create_app(cfg, EventBus(), store=was)
+    server = _ServerThread(app, cfg.listen.host, cfg.listen.port)
+    server.start()
+    _wait_for_port(cfg.listen.host, cfg.listen.port)
+
+    try:
+        r = httpx.post(
+            f"http://{cfg.listen.host}:{cfg.listen.port}/v1/messages",
+            content=json.dumps(raw).encode("utf-8"),
+            headers={"content-type": "application/json"},
+            timeout=10.0,
+        )
+
+        assert r.status_code == 200
+        upstream_body = rec.bodies[-1]
+        assert b"[ctxpress summary:" in upstream_body
+        assert b"Cached direct auto L2 summary." in upstream_body
+
+        rows = sqlite._conn.execute(
+            "SELECT source, apply_status, recipe_json FROM recipes"
+        ).fetchall()
+        assert len(rows) == 1
+        assert rows[0][0] == "auto"
+        assert rows[0][1] == "applied"
+        recipe_json = json.loads(rows[0][2])
+        assert Level.L2_SUMMARY in recipe_json["block_levels"].values()
+    finally:
+        server.stop()
+        server.join(timeout=5.0)
+        was.close()
 
 
 def test_hold_release_identity_records_zero_saved(hitl_proxy_with_sqlite):

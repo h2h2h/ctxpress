@@ -177,6 +177,55 @@ class TestNoL2:
             assert lev != Level.L2_SUMMARY
 
 
+class TestL2OptIn:
+    def test_cached_summary_uses_l2_when_opted_in(self, counter):
+        atoms = [_atom(f"a{i}", 5000, i) for i in range(10)]
+        total = sum(a.tokens for a in atoms)
+        cw = int(total / 0.90)
+
+        levels = propose_recipe(
+            atoms,
+            context_window=cw,
+            counter=counter,
+            allow_l2_summary=True,
+            l2_summaries={AtomId("a0"): "Cached summary for the oldest atom."},
+        )
+
+        assert levels[AtomId("a0")] == Level.L2_SUMMARY
+
+    def test_missing_summary_keeps_phase2_l4_fallback(self, counter):
+        atoms = [_atom(f"a{i}", 5000, i) for i in range(10)]
+        total = sum(a.tokens for a in atoms)
+        cw = int(total / 0.90)
+
+        levels = propose_recipe(
+            atoms,
+            context_window=cw,
+            counter=counter,
+            allow_l2_summary=True,
+            l2_summaries={},
+        )
+
+        assert levels[AtomId("a0")] == Level.L4_STUB
+
+    def test_cache_breaking_ineligible_atom_does_not_use_l2(self, counter):
+        atoms = [_atom(f"a{i}", 5000, i) for i in range(10)]
+        total = sum(a.tokens for a in atoms)
+        cw = int(total / 0.90)
+
+        levels = propose_recipe(
+            atoms,
+            context_window=cw,
+            counter=counter,
+            eligible_atom_ids={AtomId("a1"), AtomId("a2")},
+            allow_l2_summary=True,
+            l2_summaries={AtomId("a0"): "Cached summary for a cache-breaking atom."},
+        )
+
+        assert levels[AtomId("a0")] == Level.L3_FULL
+        assert levels[AtomId("a1")] == Level.L4_STUB
+
+
 class TestDeterministic:
     def test_same_input_same_output(self, counter):
         atoms = [_atom(f"a{i}", 3000, i) for i in range(10)]

@@ -64,6 +64,69 @@ class ContextWindowConfig(BaseModel):
     per_model_prefix: dict[str, int] = Field(default_factory=dict)
 
 
+class SummaryConfig(BaseModel):
+    enabled: bool = False
+    provider: Literal["static", "anthropic", "openai-compatible", "deepseek"] = "static"
+    model: str = "static-summary-v1"
+    api_key_env: str | None = None
+    base_url: str | None = None
+    eager_threshold: float = 0.50
+    max_concurrent: int = 3
+    protected_recent_atoms: int = 6
+    cache_scope: Literal["store"] = "store"
+    daily_budget_usd: float = 1.0
+    timeout_s: float = 30.0
+
+    @field_validator("base_url")
+    @classmethod
+    def _strip_base_url(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        stripped = v.rstrip("/")
+        if not stripped:
+            raise ValueError("base_url must not be empty")
+        return stripped
+
+    @field_validator("eager_threshold")
+    @classmethod
+    def _threshold_range(cls, v: float) -> float:
+        if not (0.0 < v <= 1.0):
+            raise ValueError(f"threshold must be in (0, 1], got {v}")
+        return v
+
+    @field_validator("max_concurrent")
+    @classmethod
+    def _positive_concurrency(cls, v: int) -> int:
+        if v <= 0:
+            raise ValueError(f"max_concurrent must be positive, got {v}")
+        return v
+
+    @field_validator("protected_recent_atoms")
+    @classmethod
+    def _non_negative_recent_atoms(cls, v: int) -> int:
+        if v < 0:
+            raise ValueError(f"protected_recent_atoms must be non-negative, got {v}")
+        return v
+
+    @field_validator("daily_budget_usd")
+    @classmethod
+    def _non_negative_budget(cls, v: float) -> float:
+        if v < 0.0:
+            raise ValueError(f"daily_budget_usd must be non-negative, got {v}")
+        return v
+
+    @field_validator("timeout_s")
+    @classmethod
+    def _positive_timeout(cls, v: float) -> float:
+        if v <= 0.0:
+            raise ValueError(f"timeout_s must be positive, got {v}")
+        return v
+
+
+class BlocksConfig(BaseModel):
+    summarizer: SummaryConfig = Field(default_factory=SummaryConfig)
+
+
 class ModeConfig(BaseModel):
     default: Literal["transparent", "auto", "hitl"] = "transparent"
 
@@ -72,6 +135,9 @@ class AutoConfig(BaseModel):
     enabled: bool = False
     threshold_soft: float = 0.70
     threshold_hard: float = 0.85
+    allow_l2_summary: bool = False
+    l2_timeout_s: float = 3.0
+    # Backward-compatible spelling from early Phase 3 architecture notes.
     use_llm_summary: bool = False
 
     @field_validator("threshold_soft", "threshold_hard")
@@ -79,6 +145,13 @@ class AutoConfig(BaseModel):
     def _threshold_range(cls, v: float) -> float:
         if not (0.0 < v <= 1.0):
             raise ValueError(f"threshold must be in (0, 1], got {v}")
+        return v
+
+    @field_validator("l2_timeout_s")
+    @classmethod
+    def _positive_l2_timeout(cls, v: float) -> float:
+        if v <= 0.0:
+            raise ValueError(f"l2_timeout_s must be positive, got {v}")
         return v
 
 
@@ -116,6 +189,7 @@ class Config(BaseModel):
     token_counter: TokenCounterConfig = Field(default_factory=TokenCounterConfig)
     observe: ObserveConfig = Field(default_factory=ObserveConfig)
     context_window: ContextWindowConfig = Field(default_factory=ContextWindowConfig)
+    blocks: BlocksConfig = Field(default_factory=BlocksConfig)
     mode: ModeConfig = Field(default_factory=ModeConfig)
     auto: AutoConfig = Field(default_factory=AutoConfig)
     hitl: HitlConfig = Field(default_factory=HitlConfig)

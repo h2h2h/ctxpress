@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from ctxpress.blocks.summarizer import SummaryRecord
 from ctxpress.observe.events import (
     CacheHint,
     PayloadAnalysis,
@@ -78,15 +79,16 @@ def store(db_path: Path) -> SqliteStore:
     s.close()
 
 
-def test_fresh_db_creates_v2_schema(store: SqliteStore, db_path: Path) -> None:
-    assert store.user_version() == 2
+def test_fresh_db_creates_v3_schema(store: SqliteStore, db_path: Path) -> None:
+    assert store.user_version() == 3
     assert store.journal_mode().lower() == "wal"
     count = store._conn.execute(
         "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN "
-        "('events','sessions','canonical_turns','_schema_version','recipes')"
+        "('events','sessions','canonical_turns','_schema_version','recipes','summary_cache',"
+        "'segments','segment_atoms')"
     ).fetchone()[0]
-    assert count == 5
-    vrow = store._conn.execute("SELECT version FROM _schema_version WHERE version = 2").fetchone()
+    assert count == 8
+    vrow = store._conn.execute("SELECT version FROM _schema_version WHERE version = 3").fetchone()
     assert vrow is not None
 
 
@@ -119,7 +121,45 @@ def test_recipes_notnull_constraints(store: SqliteStore) -> None:
     assert col_info["finalized_at"] == 0
 
 
-def test_v1_db_migrates_to_v2(db_path: Path) -> None:
+def test_fresh_db_summary_cache_table_exists(store: SqliteStore) -> None:
+    cols = store._conn.execute("PRAGMA table_info(summary_cache)").fetchall()
+    col_names = {c[1] for c in cols}
+    assert col_names == {
+        "content_hash",
+        "model_key",
+        "block_kind",
+        "summary_text",
+        "tokens",
+        "provider",
+        "model",
+        "generated_at",
+    }
+    pk_cols = [c[1] for c in cols if c[5]]
+    assert pk_cols == ["content_hash", "model_key"]
+
+
+def test_fresh_db_segment_tables_exist(store: SqliteStore) -> None:
+    segment_cols = store._conn.execute("PRAGMA table_info(segments)").fetchall()
+    segment_col_names = {c[1] for c in segment_cols}
+    assert segment_col_names == {
+        "segment_id",
+        "session_id",
+        "label",
+        "seq_index",
+        "generated_at",
+        "provider",
+        "model",
+        "manual_locked",
+    }
+
+    segment_atom_cols = store._conn.execute("PRAGMA table_info(segment_atoms)").fetchall()
+    segment_atom_col_names = {c[1] for c in segment_atom_cols}
+    assert segment_atom_col_names == {"segment_id", "atom_id", "seq_index"}
+    pk_cols = [c[1] for c in segment_atom_cols if c[5]]
+    assert pk_cols == ["segment_id", "atom_id"]
+
+
+def test_v1_db_migrates_to_v3(db_path: Path) -> None:
     import sqlite3
 
     conn = sqlite3.connect(str(db_path))
@@ -149,7 +189,7 @@ def test_v1_db_migrates_to_v2(db_path: Path) -> None:
     conn.close()
 
     s = SqliteStore(db_path)
-    assert s.user_version() == 2
+    assert s.user_version() == 3
 
     event_count = s._conn.execute("SELECT count(*) FROM events").fetchone()[0]
     assert event_count == 1
@@ -157,8 +197,104 @@ def test_v1_db_migrates_to_v2(db_path: Path) -> None:
     recipe_cols = s._conn.execute("PRAGMA table_info(recipes)").fetchall()
     assert len(recipe_cols) > 0, "recipes table not created during migration"
 
-    vrow = s._conn.execute("SELECT version FROM _schema_version WHERE version = 2").fetchone()
+    summary_cols = s._conn.execute("PRAGMA table_info(summary_cache)").fetchall()
+    assert len(summary_cols) > 0, "summary_cache table not created during migration"
+    segment_cols = s._conn.execute("PRAGMA table_info(segments)").fetchall()
+    assert len(segment_cols) > 0, "segments table not created during migration"
+
+    vrow = s._conn.execute("SELECT version FROM _schema_version WHERE version = 3").fetchone()
     assert vrow is not None
+    s.close()
+
+
+def test_v2_db_migrates_to_v3_preserves_recipes(db_path: Path) -> None:
+    import sqlite3
+
+    conn = sqlite3.connect(str(db_path))
+    conn.executescript(
+        "CREATE TABLE IF NOT EXISTS _schema_version "
+        "(version INTEGER PRIMARY KEY, applied_at REAL NOT NULL);"
+        "CREATE TABLE IF NOT EXISTS events "
+        "(id INTEGER PRIMARY KEY AUTOINCREMENT, request_id TEXT NOT NULL, "
+        "session_id TEXT NOT NULL, kind TEXT NOT NULL, timestamp REAL NOT NULL, "
+        "payload TEXT NOT NULL);"
+        "CREATE TABLE IF NOT EXISTS sessions "
+        "(session_id TEXT PRIMARY KEY, first_seen REAL NOT NULL, "
+        "last_seen REAL NOT NULL, turn_count INTEGER NOT NULL DEFAULT 0, "
+        "fmt TEXT NOT NULL, model TEXT);"
+        "CREATE TABLE IF NOT EXISTS canonical_turns "
+        "(turn_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, "
+        "turn_index INTEGER NOT NULL, timestamp REAL NOT NULL, "
+        "raw_request_json TEXT, response_text TEXT, usage_json TEXT);"
+        "CREATE TABLE IF NOT EXISTS recipes "
+        "(recipe_id TEXT PRIMARY KEY, request_id TEXT NOT NULL, "
+        "base_request_id TEXT NOT NULL, session_id TEXT NOT NULL, conversation_id TEXT, "
+        "source TEXT NOT NULL, proposed_at REAL NOT NULL, finalized_at REAL, "
+        "estimated_tokens_in INTEGER NOT NULL, estimated_tokens_saved INTEGER NOT NULL, "
+        "apply_status TEXT NOT NULL, recipe_json TEXT NOT NULL);"
+        "INSERT INTO _schema_version (version, applied_at) VALUES (2, 0.0);"
+        "PRAGMA user_version = 2;"
+        "INSERT INTO recipes "
+        "(recipe_id, request_id, base_request_id, session_id, conversation_id, "
+        "source, proposed_at, finalized_at, estimated_tokens_in, "
+        "estimated_tokens_saved, apply_status, recipe_json) "
+        "VALUES ('recipe-old', 'r1', 'r1', 's1', NULL, 'auto', 1.0, NULL, "
+        "100, 20, 'not_applied', '{}');"
+    )
+    conn.commit()
+    conn.close()
+
+    s = SqliteStore(db_path)
+    assert s.user_version() == 3
+    recipe_count = s._conn.execute("SELECT count(*) FROM recipes").fetchone()[0]
+    assert recipe_count == 1
+    summary_cols = s._conn.execute("PRAGMA table_info(summary_cache)").fetchall()
+    assert len(summary_cols) > 0
+    segment_cols = s._conn.execute("PRAGMA table_info(segments)").fetchall()
+    assert len(segment_cols) > 0
+    s.close()
+
+
+def test_existing_v3_db_without_segments_backfills_m5_tables(db_path: Path) -> None:
+    import sqlite3
+
+    conn = sqlite3.connect(str(db_path))
+    conn.executescript(
+        "CREATE TABLE IF NOT EXISTS _schema_version "
+        "(version INTEGER PRIMARY KEY, applied_at REAL NOT NULL);"
+        "CREATE TABLE IF NOT EXISTS events "
+        "(id INTEGER PRIMARY KEY AUTOINCREMENT, request_id TEXT NOT NULL, "
+        "session_id TEXT NOT NULL, kind TEXT NOT NULL, timestamp REAL NOT NULL, "
+        "payload TEXT NOT NULL);"
+        "CREATE TABLE IF NOT EXISTS sessions "
+        "(session_id TEXT PRIMARY KEY, first_seen REAL NOT NULL, "
+        "last_seen REAL NOT NULL, turn_count INTEGER NOT NULL DEFAULT 0, "
+        "fmt TEXT NOT NULL, model TEXT);"
+        "CREATE TABLE IF NOT EXISTS canonical_turns "
+        "(turn_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, "
+        "turn_index INTEGER NOT NULL, timestamp REAL NOT NULL, "
+        "raw_request_json TEXT, response_text TEXT, usage_json TEXT);"
+        "CREATE TABLE IF NOT EXISTS recipes "
+        "(recipe_id TEXT PRIMARY KEY, request_id TEXT NOT NULL, "
+        "base_request_id TEXT NOT NULL, session_id TEXT NOT NULL, conversation_id TEXT, "
+        "source TEXT NOT NULL, proposed_at REAL NOT NULL, finalized_at REAL, "
+        "estimated_tokens_in INTEGER NOT NULL, estimated_tokens_saved INTEGER NOT NULL, "
+        "apply_status TEXT NOT NULL, recipe_json TEXT NOT NULL);"
+        "CREATE TABLE IF NOT EXISTS summary_cache "
+        "(content_hash TEXT NOT NULL, model_key TEXT NOT NULL, block_kind TEXT NOT NULL, "
+        "summary_text TEXT NOT NULL, tokens INTEGER NOT NULL, provider TEXT NOT NULL, "
+        "model TEXT NOT NULL, generated_at REAL NOT NULL, "
+        "PRIMARY KEY (content_hash, model_key));"
+        "INSERT INTO _schema_version (version, applied_at) VALUES (3, 0.0);"
+        "PRAGMA user_version = 3;"
+    )
+    conn.commit()
+    conn.close()
+
+    s = SqliteStore(db_path)
+    assert s.user_version() == 3
+    assert s._conn.execute("PRAGMA table_info(segments)").fetchall()
+    assert s._conn.execute("PRAGMA table_info(segment_atoms)").fetchall()
     s.close()
 
 
@@ -188,6 +324,176 @@ def test_concurrent_writes_serialized(store: SqliteStore) -> None:
         "SELECT turn_count FROM sessions WHERE session_id = 's_concurrent'"
     ).fetchone()[0]
     assert turn_count == n * 4
+
+
+def test_summary_cache_round_trip(store: SqliteStore) -> None:
+    summary = SummaryRecord(
+        content_hash="hash-a",
+        model_key="static:static-summary-v1",
+        block_kind="USER_MSG",
+        summary_text="User asked about auth flow.",
+        tokens=7,
+        provider="static",
+        model="static-summary-v1",
+        generated_at=123.0,
+    )
+
+    store.write_summary(summary)
+
+    cached = store.get_summary("hash-a", "static:static-summary-v1")
+    assert cached == summary
+
+
+def test_summary_cache_same_hash_separate_model_keys(store: SqliteStore) -> None:
+    first = SummaryRecord(
+        content_hash="hash-a",
+        model_key="static:one",
+        block_kind="USER_MSG",
+        summary_text="one",
+        tokens=1,
+        provider="static",
+        model="one",
+        generated_at=1.0,
+    )
+    second = SummaryRecord(
+        content_hash="hash-a",
+        model_key="static:two",
+        block_kind="USER_MSG",
+        summary_text="two",
+        tokens=1,
+        provider="static",
+        model="two",
+        generated_at=2.0,
+    )
+
+    store.write_summary(first)
+    store.write_summary(second)
+
+    assert store.get_summary("hash-a", "static:one") == first
+    assert store.get_summary("hash-a", "static:two") == second
+
+
+def test_summary_cache_upserts_same_hash_and_model(store: SqliteStore) -> None:
+    old = SummaryRecord(
+        content_hash="hash-a",
+        model_key="static:model",
+        block_kind="USER_MSG",
+        summary_text="old",
+        tokens=1,
+        provider="static",
+        model="model",
+        generated_at=1.0,
+    )
+    new = SummaryRecord(
+        content_hash="hash-a",
+        model_key="static:model",
+        block_kind="USER_MSG",
+        summary_text="new",
+        tokens=2,
+        provider="static",
+        model="model",
+        generated_at=2.0,
+    )
+
+    store.write_summary(old)
+    store.write_summary(new)
+
+    assert store.get_summary("hash-a", "static:model") == new
+
+
+def test_segments_round_trip_and_replace(store: SqliteStore) -> None:
+    from ctxpress.blocks.model import Segment, SegmentId
+    from ctxpress.recipe.model import AtomId
+
+    first = [
+        Segment(
+            segment_id=SegmentId("seg:one"),
+            session_id="sess_seg",
+            label="Auth flow",
+            position=0,
+            atom_ids=(AtomId("atom:a"), AtomId("atom:b")),
+            generated_at=10.0,
+            provider="anthropic",
+            model="claude-haiku",
+        )
+    ]
+    store.write_segments("sess_seg", first)
+    assert store.get_segments("sess_seg") == first
+
+    second = [
+        Segment(
+            segment_id=SegmentId("seg:two"),
+            session_id="sess_seg",
+            label="Tests",
+            position=0,
+            atom_ids=(AtomId("atom:c"),),
+            generated_at=11.0,
+            provider="fallback",
+            model="compact-v1",
+            manual_locked=True,
+        )
+    ]
+    store.write_segments("sess_seg", second)
+    assert store.get_segments("sess_seg") == second
+
+
+def test_segment_rewrite_does_not_change_saved_recipe(store: SqliteStore) -> None:
+    from ctxpress.blocks.model import Segment, SegmentId
+    from ctxpress.recipe.model import AtomId, Level, Recipe, RecipeMetadata
+
+    recipe = Recipe(
+        recipe_id="recipe:stable",
+        request_id="req_seg",
+        conversation_id=None,
+        session_id="sess_seg_recipe",
+        base_request_id="req_seg",
+        block_levels={AtomId("atom:a"): Level.L4_STUB},
+        metadata=RecipeMetadata(
+            source="hitl_user",
+            proposed_at=1.0,
+            finalized_at=2.0,
+            estimated_tokens_in=100,
+            estimated_tokens_saved=40,
+            apply_status="applied",
+        ),
+    )
+    store.write_recipe(recipe)
+    store.write_segments(
+        "sess_seg_recipe",
+        [
+            Segment(
+                segment_id=SegmentId("seg:old"),
+                session_id="sess_seg_recipe",
+                label="Old",
+                position=0,
+                atom_ids=(AtomId("atom:a"),),
+                generated_at=1.0,
+                provider="fallback",
+                model="compact-v1",
+            )
+        ],
+    )
+
+    store.write_segments(
+        "sess_seg_recipe",
+        [
+            Segment(
+                segment_id=SegmentId("seg:new"),
+                session_id="sess_seg_recipe",
+                label="New",
+                position=0,
+                atom_ids=(AtomId("atom:a"),),
+                generated_at=2.0,
+                provider="anthropic",
+                model="claude-haiku",
+            )
+        ],
+    )
+
+    saved = store.get_recipe_for_request("req_seg")
+    assert saved is not None
+    assert saved.block_levels == {AtomId("atom:a"): Level.L4_STUB}
+    assert saved.recipe_id == "recipe:stable"
 
 
 def test_wal_mode_enabled(store: SqliteStore) -> None:

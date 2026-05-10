@@ -155,25 +155,24 @@ class Recipe:
 
 ### 3.2 main 上当前状态
 
-- **Python tests**：Phase 2 M8 后 422 项通过（以最新验证为准）
+- **Python tests**：Phase 3 M10 后 510 项通过（以最新验证为准）
 - **Frontend**：React + TypeScript + Vite + Tailwind + Zustand；`npm run typecheck`
   与 `npm run build` 需在每次 release 前重跑
 - **TUI/Textual**：已移除；`ctxpress proxy --status` 保留轻量 ANSI 状态行
 - **Web UI**：conversation-first rail + subagent lineage grouping + delete
-  conversation + context overview + Inspector drawer + atom workspace + HITL pending editor
-- **真实客户端 smoke**：本地已检测到 OpenCode `1.14.41` 与 Claude Code
-  `2.1.128`；未擅自执行付费 API 请求。详见
-  `docs/phase2-beta-release-notes.md`。
+  conversation + context overview + Inspector drawer + atom workspace +
+  segment-first HITL pending editor
+- **真实客户端 smoke**：本地检测到 OpenCode `1.14.41` 与 Claude Code
+  `2.1.128`；2026-05-10 用户授权后完成 OpenCode/DeepSeek 真实付费 smoke。
+  详见 `docs/phase3-v0.3.0-release-notes.md`。
 
 ### 3.3 下一步
 
-**Phase 3 M0/M1 开工准备**（下一步）。
+**Phase 3 v0.3.0 release signoff**（下一步）。
 
-Phase 2 v0.2.0 beta foundation 已完成，但不是产品发布版。Phase 3 要补的是
-HITL 真正适配大上下文所需的 L2 LLM summary、LLM semantic segments、cache
-breakpoint/cost visibility 与 GA UX polish。开工前先读
-`docs/phase3-kickoff-review.md` 与
-`docs/rfc/0004-phase3-multilevel-hitl-ga.md`，并回看 Phase 2 代码量债务。
+v0.3.0 已具备大上下文 HITL GA 功能，并已完成用户授权的
+OpenCode/DeepSeek 真实付费 smoke。后续如需再次运行真实模型请求，仍必须先
+获得用户明确授权。
 
 ### 3.4 Phase 2 milestone 顺序
 
@@ -189,8 +188,9 @@ breakpoint/cost visibility 与 GA UX polish。开工前先读
 | M8 | ✅ Proxy rewrite E2E：manual hold → release recipe → apply → upstream |
 | M9 | ✅ Real client detection + beta docs；真实付费 smoke 需用户授权 |
 
-下一步不是继续堆 Phase 2 feature，而是按 Phase 3 M0/M1 的最小切口推进：
-先锁 schema/config/fallback contract，再做零网络 summary cache/domain model。
+下一步不是继续堆 Phase 3 feature，而是完成 release-candidate signoff：
+用户授权真实客户端付费 smoke 后，再决定是否发布 v0.3.0 或先做
+post-release maintenance refactor。
 
 ### 3.5 工作树状态（一定要注意）
 

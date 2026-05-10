@@ -9,7 +9,18 @@ import time
 import pytest
 from starlette.testclient import TestClient
 
-from ctxpress.config import Config, HitlConfig, HitlTriggerConfig, ListenConfig, UpstreamConfig
+from ctxpress.blocks.model import Segment, SegmentId
+from ctxpress.blocks.summarizer import SummaryRecord
+from ctxpress.config import (
+    BlocksConfig,
+    Config,
+    ContextWindowConfig,
+    HitlConfig,
+    HitlTriggerConfig,
+    ListenConfig,
+    SummaryConfig,
+    UpstreamConfig,
+)
 from ctxpress.observe.bus import EventBus
 from ctxpress.observe.events import (
     CacheHint,
@@ -1294,6 +1305,26 @@ def _preview_openai_raw() -> dict:
     }
 
 
+def _attach_summary_lookup(store, content_hash: str, summary_text: str) -> None:
+    record = SummaryRecord(
+        content_hash=content_hash,
+        model_key="static:static-summary-v1",
+        block_kind="ASSISTANT_MSG",
+        summary_text=summary_text,
+        tokens=6,
+        provider="static",
+        model="static-summary-v1",
+        generated_at=123.0,
+    )
+
+    def get_summary(content_hash_arg: str, model_key_arg: str):
+        if content_hash_arg == content_hash and model_key_arg == record.model_key:
+            return record
+        return None
+
+    store.get_summary = get_summary
+
+
 def test_preview_success():
     bus = EventBus()
     store = MemoryStore()
@@ -1368,7 +1399,7 @@ def test_preview_unknown_atom():
     assert r.json()["code"] == "unknown_atom"
 
 
-def test_preview_unsupported_level():
+def test_preview_l2_missing_summary():
     bus = EventBus()
     store = MemoryStore()
     cfg = Config(
@@ -1398,7 +1429,204 @@ def test_preview_unsupported_level():
         },
     )
     assert r.status_code == 400
-    assert r.json()["code"] == "unsupported_level"
+    assert r.json()["code"] == "missing_summary"
+
+
+def test_atoms_available_levels_include_l2_when_summary_cached():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+        blocks=BlocksConfig(
+            summarizer=SummaryConfig(enabled=True, provider="static", model="static-summary-v1")
+        ),
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    raw = _preview_raw()
+    _emit_turn_with_raw(
+        store, "atoms_l2", "sess_atoms_l2", raw, fmt="anthropic", model="claude-sonnet-4"
+    )
+    atoms_data = c.get("/_api/turns/atoms_l2/atoms").json()
+    target_atom = [a for a in atoms_data["atoms"] if not a["protected"]][0]
+    _attach_summary_lookup(store, target_atom["content_hash"], "Cached L2 summary.")
+
+    data = c.get("/_api/turns/atoms_l2/atoms").json()
+    atom_map = {a["atom_id"]: a for a in data["atoms"]}
+    assert "L2_SUMMARY" in atom_map[target_atom["atom_id"]]["available_levels"]
+    assert atom_map[target_atom["atom_id"]]["summary_l2"] == "Cached L2 summary."
+
+
+def test_turn_atoms_returns_compact_view_when_no_segments():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    raw = _preview_raw()
+    _emit_turn_with_raw(
+        store, "atoms_seg_none", "sess_seg_none", raw, fmt="anthropic", model="claude-sonnet-4"
+    )
+
+    data = c.get("/_api/turns/atoms_seg_none/atoms").json()
+
+    assert data["view_mode"] == "compact"
+    assert data["segment_status"]["source"] == "compact_fallback"
+    assert data["segment_status"]["reason"] == "no_segment"
+    assert len(data["segments"]) == data["totals"]["group_count"]
+    assert [aid for s in data["segments"] for aid in s["atom_ids"]] == [
+        a["atom_id"] for a in data["atoms"]
+    ]
+
+
+def test_turn_atoms_returns_compact_view_when_segments_stale():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    raw = _preview_raw()
+    _emit_turn_with_raw(
+        store,
+        "atoms_seg_stale",
+        "sess_seg_stale",
+        raw,
+        fmt="anthropic",
+        model="claude-sonnet-4",
+    )
+
+    def get_segments(session_id: str):
+        assert session_id == "sess_seg_stale"
+        return [
+            Segment(
+                segment_id=SegmentId("seg:stale"),
+                session_id=session_id,
+                label="Stale",
+                position=0,
+                atom_ids=(AtomId("atom:missing"),),
+                generated_at=1.0,
+                provider="anthropic",
+                model="claude-haiku",
+            )
+        ]
+
+    store.get_segments = get_segments
+
+    data = c.get("/_api/turns/atoms_seg_stale/atoms").json()
+
+    assert data["view_mode"] == "compact"
+    assert data["segment_status"]["reason"] == "stale_segment"
+    assert data["segment_status"]["stale"] is True
+    assert [aid for s in data["segments"] for aid in s["atom_ids"]] == [
+        a["atom_id"] for a in data["atoms"]
+    ]
+
+
+def test_workspace_returns_stored_segment_view_when_current():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    raw = _preview_raw()
+    _emit_turn_with_raw(
+        store, "workspace_seg", "sess_workspace_seg", raw, fmt="anthropic", model="claude-sonnet-4"
+    )
+    conv = c.get("/_api/conversations").json()["conversations"][0]
+    atoms = c.get("/_api/turns/workspace_seg/atoms").json()["atoms"]
+    atom_ids = tuple(AtomId(a["atom_id"]) for a in atoms)
+
+    def get_segments(session_id: str):
+        assert session_id == "sess_workspace_seg"
+        return [
+            Segment(
+                segment_id=SegmentId("seg:stored"),
+                session_id=session_id,
+                label="Stored segment",
+                position=0,
+                atom_ids=atom_ids,
+                generated_at=42.0,
+                provider="anthropic",
+                model="claude-haiku",
+            )
+        ]
+
+    store.get_segments = get_segments
+
+    data = c.get(f"/_api/conversations/{conv['conversation_id']}/workspace").json()
+
+    assert data["view_mode"] == "segment"
+    assert data["segment_status"]["source"] == "store"
+    assert data["segment_status"]["reason"] is None
+    assert data["segments"] == [
+        {
+            "segment_id": "seg:stored",
+            "label": "Stored segment",
+            "position": 0,
+            "atom_ids": list(atom_ids),
+            "tokens": sum(a["tokens"] for a in atoms),
+            "summary_l1": atoms[0]["summary_l1"],
+            "protected": any(a["protected"] for a in atoms),
+            "generated_at": 42.0,
+            "provider": "anthropic",
+            "model": "claude-haiku",
+            "manual_locked": False,
+        }
+    ]
+
+
+def test_preview_l2_summary_success():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+        blocks=BlocksConfig(
+            summarizer=SummaryConfig(enabled=True, provider="static", model="static-summary-v1")
+        ),
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    raw = _preview_raw()
+    _emit_turn_with_raw(
+        store, "preview_l2_ok", "sess_l2_ok", raw, fmt="anthropic", model="claude-sonnet-4"
+    )
+
+    atoms_data = c.get("/_api/turns/preview_l2_ok/atoms").json()
+    target_atom = [a for a in atoms_data["atoms"] if not a["protected"]][0]
+    _attach_summary_lookup(store, target_atom["content_hash"], "Cached preview summary.")
+
+    r = c.post(
+        "/_api/recipes/preview",
+        json={
+            "turn_id": "preview_l2_ok",
+            "block_levels": {target_atom["atom_id"]: "L2_SUMMARY"},
+            "pinned_atoms": [],
+            "operations": [],
+        },
+    )
+    assert r.status_code == 200
+    data = r.json()
+    assert target_atom["atom_id"] in data["changed_atoms"]
+    diff_map = {d["atom_id"]: d for d in data["per_atom_diff"]}
+    assert diff_map[target_atom["atom_id"]]["level"] == "L2_SUMMARY"
+    assert "[ctxpress summary:" in str(data["rewritten_request"])
+    assert "Cached preview summary." in str(data["rewritten_request"])
 
 
 def test_preview_no_raw_request():
@@ -1705,6 +1933,55 @@ def test_proposal_success():
     assert isinstance(preview["per_atom_diff"], list)
     for d in preview["per_atom_diff"]:
         assert isinstance(d["level"], str)
+
+
+def test_proposal_uses_cached_l2_when_auto_opted_in():
+    from ctxpress.blocks.grouper import group_atoms
+    from ctxpress.observe.tokens import build_counter
+
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+        context_window=ContextWindowConfig(
+            default=100,
+            per_model_prefix={"claude-sonnet-4": 100},
+        ),
+        blocks=BlocksConfig(
+            summarizer=SummaryConfig(enabled=True, provider="static", model="static-summary-v1")
+        ),
+        auto={"threshold_hard": 0.85, "threshold_soft": 0.70, "allow_l2_summary": True},
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+    raw = _proposal_raw()
+    _emit_turn_with_raw(
+        store,
+        "prop_l2",
+        "sess_l2",
+        raw,
+        fmt="anthropic",
+        model="claude-sonnet-4",
+    )
+    counter = build_counter(cfg.token_counter.type)
+    atoms = group_atoms(raw, "anthropic", "prop_l2", "sess_l2", counter)
+    recent_ids = {a.atom_id for a in sorted(atoms, key=lambda a: a.position)[-6:]}
+    target_atom = next(a for a in atoms if not a.protected and a.atom_id not in recent_ids)
+    _attach_summary_lookup(store, target_atom.content_hash, "Cached auto proposal summary.")
+    conv_id = _get_conv_id(c)
+
+    r = c.get(f"/_api/conversations/{conv_id}/proposal")
+
+    assert r.status_code == 200
+    data = r.json()
+    assert data["recipe"]["block_levels"][str(target_atom.atom_id)] == "L2_SUMMARY"
+    diff = {
+        item["atom_id"]: item["level"]
+        for item in data["preview"]["per_atom_diff"]
+        if item["changed"]
+    }
+    assert diff[str(target_atom.atom_id)] == "L2_SUMMARY"
 
 
 def test_proposal_session_id_filter():
@@ -2141,7 +2418,13 @@ def _review_for_hold(
             "total_original_tokens": 200,
             "total_rewritten_tokens": 150,
             "estimated_tokens_saved": 50,
+            "changed_atoms": [],
             "per_atom_diff": [],
+        },
+        raw_body={
+            "model": "claude-3-opus",
+            "system": "protected atom",
+            "messages": [{"role": "assistant", "content": "free atom raw body"}],
         },
     )
 
@@ -2170,12 +2453,225 @@ async def test_pending_detail_success(hitl_client):
         assert data["format"] == "anthropic"
         assert data["model"] == "claude-3-opus"
         assert len(data["atoms"]) == 2
+        assert data["view_mode"] == "compact"
+        assert data["segment_status"]["reason"] == "no_segment"
+        assert len(data["segments"]) == 2
         assert len(data["compact_groups"]) == 2
         assert data["proposed_recipe"]["recipe_id"] == proposed.recipe_id
         assert data["preview"]["total_original_tokens"] == 200
+        assert data["preview"]["changed_atoms"] == []
+        assert isinstance(data["preview"]["per_atom_diff"], list)
 
         coordinator.cancel("d1", proposed)
         await hold_task
+
+
+@pytest.mark.asyncio
+async def test_pending_preview_reflects_current_edit(hitl_client):
+    import httpx
+
+    c, bus, store, app = hitl_client
+    coordinator = app.state.coordinator
+    review = _review_for_hold("d_preview")
+    proposed = review.proposed_recipe
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as ac:
+        hold_task = asyncio.ensure_future(
+            coordinator.hold("d_preview", "s1", None, proposed, timeout_s=5.0, review=review)
+        )
+        await asyncio.sleep(0.05)
+
+        r = await ac.post(
+            "/_api/hitl/d_preview/preview",
+            json={
+                "block_levels": {"a_free": "L4_STUB"},
+                "pinned_atoms": [],
+                "operations": [],
+            },
+        )
+        assert r.status_code == 200
+        data = r.json()
+        assert data["request_id"] == "d_preview"
+        assert data["changed_atoms"] == ["a_free"]
+        diff = next(d for d in data["per_atom_diff"] if d["atom_id"] == "a_free")
+        assert diff["level"] == "L4_STUB"
+        assert diff["changed"] is True
+        assert "[ctxpress stub" in data["rewritten_request"]["messages"][0]["content"]
+        content_diff = next(d for d in data["content_diffs"] if d["atom_id"] == "a_free")
+        assert content_diff["original_text"] == "free atom raw body"
+        assert "[ctxpress stub" in content_diff["rewritten_text"]
+        assert content_diff["level"] == "L4_STUB"
+
+        coordinator.cancel("d_preview", proposed)
+        await hold_task
+
+
+@pytest.mark.asyncio
+async def test_pending_detail_triggers_segmenter_and_returns_segment_view(hitl_client):
+    import httpx
+
+    c, bus, store, app = hitl_client
+    coordinator = app.state.coordinator
+    review = _review_for_hold("d_seg")
+    proposed = review.proposed_recipe
+    stored_segments = [
+        Segment(
+            segment_id=SegmentId("seg:hitl"),
+            session_id="s1",
+            label="HITL segment",
+            position=0,
+            atom_ids=tuple(a.atom_id for a in review.atoms),
+            generated_at=10.0,
+            provider="anthropic",
+            model="claude-haiku",
+        )
+    ]
+
+    class FakeSegmenter:
+        def __init__(self) -> None:
+            self.called = False
+            self.started = asyncio.Event()
+            self.release = asyncio.Event()
+            self.finished = asyncio.Event()
+
+        async def maybe_resegment(self, session_id: str, atoms, *, force: bool = False):
+            self.called = True
+            self.started.set()
+            assert session_id == "s1"
+            assert force is True
+            assert [a.atom_id for a in atoms] == [a.atom_id for a in review.atoms]
+            await self.release.wait()
+            store.get_segments = lambda sid: stored_segments if sid == "s1" else []
+            self.finished.set()
+            return stored_segments
+
+    fake_segmenter = FakeSegmenter()
+    app.state.segmenter = fake_segmenter
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as ac:
+        hold_task = asyncio.ensure_future(
+            coordinator.hold("d_seg", "s1", None, proposed, timeout_s=5.0, review=review)
+        )
+        await asyncio.sleep(0.05)
+
+        r = await ac.get("/_api/hitl/pending/d_seg")
+        data = r.json()
+
+        await asyncio.wait_for(fake_segmenter.started.wait(), timeout=1.0)
+        assert fake_segmenter.called is True
+        assert data["view_mode"] == "compact"
+        assert data["segment_status"]["reason"] == "no_segment"
+        assert data["raw_request"]["messages"][0]["content"] == "free atom raw body"
+
+        fake_segmenter.release.set()
+        await asyncio.wait_for(fake_segmenter.finished.wait(), timeout=1.0)
+
+        r = await ac.get("/_api/hitl/pending/d_seg")
+        data = r.json()
+        assert data["view_mode"] == "segment"
+        assert data["segment_status"]["source"] == "store"
+        assert data["segments"][0]["label"] == "HITL segment"
+        assert data["raw_request"]["messages"][0]["content"] == "free atom raw body"
+
+        coordinator.cancel("d_seg", proposed)
+        await hold_task
+
+
+@pytest.mark.asyncio
+async def test_pending_detail_includes_cache_warning_fields(hitl_client):
+    import dataclasses
+
+    import httpx
+
+    c, bus, store, app = hitl_client
+    coordinator = app.state.coordinator
+    review = _review_for_hold("d_cache")
+    review = dataclasses.replace(
+        review,
+        raw_body={
+            "model": "claude-3-opus",
+            "system": [
+                {
+                    "type": "text",
+                    "text": "protected atom",
+                    "cache_control": {"type": "ephemeral"},
+                }
+            ],
+            "messages": [{"role": "assistant", "content": "free atom raw body"}],
+        },
+    )
+    proposed = review.proposed_recipe
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as ac:
+        hold_task = asyncio.ensure_future(
+            coordinator.hold("d_cache", "s1", None, proposed, timeout_s=5.0, review=review)
+        )
+        await asyncio.sleep(0.05)
+
+        r = await ac.get("/_api/hitl/pending/d_cache")
+        data = r.json()
+
+        assert data["cache_frontier"]["provider"] == "anthropic"
+        assert data["cache_frontier"]["confidence"] == "high"
+        assert data["cache_risks"]["a_prot"]["risk"] == "breaking"
+        assert data["cache_risks"]["a_prot"]["invalidated_cached_tokens"] == 100
+        assert data["cache_risks"]["a_free"]["risk"] == "safe"
+
+        coordinator.cancel("d_cache", proposed)
+        await hold_task
+
+
+@pytest.mark.asyncio
+async def test_pending_detail_includes_summary_statuses_with_scheduler(tmp_path):
+    import httpx
+
+    from ctxpress.store.sqlite import SqliteStore, WriteAheadStore
+
+    bus = EventBus()
+    sqlite = SqliteStore(tmp_path / "summary-route.db")
+    store = WriteAheadStore(MemoryStore(), sqlite, warmup_events=100)
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+        hitl=HitlConfig(enabled=True),
+        blocks=BlocksConfig(
+            summarizer=SummaryConfig(enabled=True, provider="static", model="static-summary-v1")
+        ),
+    )
+    app = create_app(cfg, bus, store)
+    coordinator = app.state.coordinator
+    review = _review_for_hold("d_sum")
+    proposed = review.proposed_recipe
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as ac:
+        hold_task = asyncio.ensure_future(
+            coordinator.hold("d_sum", "s1", None, proposed, timeout_s=5.0, review=review)
+        )
+        await asyncio.sleep(0.05)
+
+        r = await ac.get("/_api/hitl/pending/d_sum")
+        assert r.status_code == 200
+        data = r.json()
+        assert set(data["summary_statuses"]) == {"a_prot", "a_free"}
+        assert data["summary_statuses"]["a_free"]["status"] in {"queued", "running", "ready"}
+
+        await asyncio.sleep(0.05)
+        r = await ac.get("/_api/hitl/pending/d_sum")
+        assert r.json()["summary_statuses"]["a_free"]["status"] == "ready"
+
+        coordinator.cancel("d_sum", proposed)
+        await hold_task
+
+    await app.state.summary_scheduler.aclose()
+    store.close()
 
 
 @pytest.mark.asyncio
@@ -2561,7 +3057,7 @@ async def test_release_pinned_atom_forces_l3(hitl_client):
 
 
 @pytest.mark.asyncio
-async def test_release_l2_unsupported(hitl_client):
+async def test_release_l2_missing_summary(hitl_client):
     import httpx
 
     c, bus, store, app = hitl_client
@@ -2586,10 +3082,43 @@ async def test_release_l2_unsupported(hitl_client):
             },
         )
         assert r.status_code == 400
-        assert r.json()["code"] == "unsupported_level"
+        assert r.json()["code"] == "missing_summary"
 
         coordinator.cancel("l2_err", proposed)
         await hold_task
+
+
+@pytest.mark.asyncio
+async def test_release_l2_with_cached_summary(hitl_client):
+    import httpx
+
+    c, bus, store, app = hitl_client
+    coordinator = app.state.coordinator
+    review = _review_for_hold("l2_ok")
+    proposed = review.proposed_recipe
+    free_atom = [a for a in review.atoms if a.atom_id == AtomId("a_free")][0]
+    _attach_summary_lookup(store, free_atom.content_hash, "Release cached summary.")
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as ac:
+        hold_task = asyncio.ensure_future(
+            coordinator.hold("l2_ok", "s1", None, proposed, timeout_s=5.0, review=review)
+        )
+        await asyncio.sleep(0.05)
+
+        r = await ac.post(
+            "/_api/hitl/l2_ok/release",
+            json={
+                "block_levels": {"a_free": "L2_SUMMARY"},
+                "pinned_atoms": [],
+                "operations": [],
+            },
+        )
+        assert r.status_code == 200
+
+        result = await hold_task
+        assert result.block_levels[AtomId("a_free")] == Level.L2_SUMMARY
 
 
 @pytest.mark.asyncio

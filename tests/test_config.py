@@ -7,12 +7,14 @@ from pydantic import ValidationError
 
 from ctxpress.config import (
     AutoConfig,
+    BlocksConfig,
     Config,
     HitlConfig,
     HitlTriggerConfig,
     ModeConfig,
     ObserveConfig,
     PersistConfig,
+    SummaryConfig,
     validate_persistence_gate,
 )
 
@@ -110,6 +112,69 @@ class TestAutoConfigValidation:
         assert cfg.threshold_soft == 0.5
         assert cfg.threshold_hard == 0.9
 
+    def test_l2_summary_opt_in_defaults_to_false(self) -> None:
+        cfg = AutoConfig()
+        assert cfg.allow_l2_summary is False
+        assert cfg.l2_timeout_s == 3.0
+
+    def test_l2_timeout_must_be_positive(self) -> None:
+        with pytest.raises(ValidationError):
+            AutoConfig(l2_timeout_s=0.0)
+
+
+class TestSummaryConfigValidation:
+    def test_default_summary_config_is_disabled_static(self) -> None:
+        cfg = Config()
+        assert cfg.blocks.summarizer.enabled is False
+        assert cfg.blocks.summarizer.provider == "static"
+        assert cfg.blocks.summarizer.model == "static-summary-v1"
+        assert cfg.blocks.summarizer.cache_scope == "store"
+
+    def test_blocks_config_accepts_summary_skeleton(self) -> None:
+        cfg = Config(
+            blocks=BlocksConfig(
+                summarizer=SummaryConfig(
+                    enabled=True,
+                    provider="anthropic",
+                    model="claude-haiku-4-5",
+                    api_key_env="ANTHROPIC_API_KEY",
+                    base_url="https://api.anthropic.test/",
+                    eager_threshold=0.6,
+                    max_concurrent=2,
+                    protected_recent_atoms=4,
+                    daily_budget_usd=0.25,
+                    timeout_s=10.0,
+                )
+            )
+        )
+
+        assert cfg.blocks.summarizer.provider == "anthropic"
+        assert cfg.blocks.summarizer.api_key_env == "ANTHROPIC_API_KEY"
+        assert cfg.blocks.summarizer.base_url == "https://api.anthropic.test"
+        assert cfg.blocks.summarizer.eager_threshold == 0.6
+        assert cfg.blocks.summarizer.protected_recent_atoms == 4
+
+    def test_eager_threshold_out_of_range(self) -> None:
+        with pytest.raises(ValidationError):
+            SummaryConfig(eager_threshold=0.0)
+
+    def test_max_concurrent_must_be_positive(self) -> None:
+        with pytest.raises(ValidationError):
+            SummaryConfig(max_concurrent=0)
+
+    def test_daily_budget_can_be_zero_but_not_negative(self) -> None:
+        assert SummaryConfig(daily_budget_usd=0.0).daily_budget_usd == 0.0
+        with pytest.raises(ValidationError):
+            SummaryConfig(daily_budget_usd=-0.01)
+
+    def test_protected_recent_atoms_must_be_non_negative(self) -> None:
+        with pytest.raises(ValidationError):
+            SummaryConfig(protected_recent_atoms=-1)
+
+    def test_timeout_must_be_positive(self) -> None:
+        with pytest.raises(ValidationError):
+            SummaryConfig(timeout_s=0.0)
+
 
 class TestHitlConfigValidation:
     def test_trigger_threshold_out_of_range(self) -> None:
@@ -157,3 +222,29 @@ class TestConfigFromYaml:
         cfg = load_config(p)
         validate_persistence_gate(cfg)
         assert cfg.mode.default == "hitl"
+
+    def test_load_summary_yaml(self, tmp_path) -> None:
+        from ctxpress.config import load_config
+
+        p = tmp_path / "cfg.yaml"
+        p.write_text(
+            "blocks:\n"
+            "  summarizer:\n"
+            "    enabled: true\n"
+            "    provider: deepseek\n"
+            "    model: deepseek-chat\n"
+            "    api_key_env: DEEPSEEK_API_KEY\n"
+        )
+        cfg = load_config(p)
+        assert cfg.blocks.summarizer.enabled is True
+        assert cfg.blocks.summarizer.provider == "deepseek"
+        assert cfg.blocks.summarizer.api_key_env == "DEEPSEEK_API_KEY"
+
+    def test_load_auto_l2_yaml(self, tmp_path) -> None:
+        from ctxpress.config import load_config
+
+        p = tmp_path / "cfg.yaml"
+        p.write_text("auto:\n  allow_l2_summary: true\n  l2_timeout_s: 1.5\n")
+        cfg = load_config(p)
+        assert cfg.auto.allow_l2_summary is True
+        assert cfg.auto.l2_timeout_s == 1.5

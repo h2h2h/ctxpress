@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from ctxpress.blocks.model import Atom, AtomKind, CompactGroup, RawRequestRef
+from ctxpress.blocks.model import Atom, AtomKind, CompactGroup, RawRequestRef, Segment, SegmentId
+from ctxpress.blocks.segmenter import fallback_segments_from_compact_groups
 from ctxpress.recipe.model import AtomId, Level
 
 
@@ -147,3 +148,52 @@ class TestCompactGroup:
             atom_ids=(_aid("g1"),),
         )
         assert isinstance(g.atom_ids[0], str)
+
+
+class TestSegment:
+    def test_basic_segment(self) -> None:
+        s = Segment(
+            segment_id=SegmentId("seg:abc"),
+            session_id="sess1",
+            label="Auth flow",
+            position=0,
+            atom_ids=(_aid("a1"), _aid("a2")),
+            generated_at=123.0,
+            provider="anthropic",
+            model="claude-haiku",
+        )
+        assert s.segment_id == "seg:abc"
+        assert s.atom_ids == (_aid("a1"), _aid("a2"))
+        assert s.manual_locked is False
+
+    def test_fallback_segments_from_compact_groups(self) -> None:
+        groups = [
+            CompactGroup(
+                group_id="cg:files",
+                kind=AtomKind.FILE_READ_CLUSTER,
+                position=0,
+                atom_ids=(_aid("a1"), _aid("a2")),
+                tokens=100,
+                summary_l1="files",
+            ),
+            CompactGroup(
+                group_id="cg:current",
+                kind=AtomKind.USER_MSG,
+                position=1,
+                atom_ids=(_aid("a3"),),
+                tokens=20,
+                summary_l1="current",
+                protected=True,
+            ),
+        ]
+
+        segments = fallback_segments_from_compact_groups("sess1", groups, generated_at=5.0)
+
+        assert [s.label for s in segments] == ["File reads", "Current request"]
+        assert [s.atom_ids for s in segments] == [(_aid("a1"), _aid("a2")), (_aid("a3"),)]
+        assert all(s.provider == "fallback" for s in segments)
+        assert all(s.model == "compact-v1" for s in segments)
+        assert (
+            fallback_segments_from_compact_groups("sess1", groups)[0].segment_id
+            == segments[0].segment_id
+        )
