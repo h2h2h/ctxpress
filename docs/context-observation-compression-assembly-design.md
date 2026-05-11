@@ -271,7 +271,130 @@ raw_body
 
 这已经足够支撑第一版压缩层。
 
-### 5.4 观测层不变量
+### 5.4 Turn Context Inspector
+
+观测层必须支持选中任意 turn 后，完整看见这一次请求的上下文组成。
+
+这里的“完整”首先指 wire-level completeness：
+
+```text
+客户端当时实际提交给 ctxpress 的 provider payload 长什么样，
+ctxpress 就应该能按 provider 结构完整还原出来。
+```
+
+最低视图应该包括：
+
+```text
+System
+  top-level system 或 role=system messages；
+  支持多 system block；
+  显示 token、cache_control、raw block。
+
+Tools
+  tools/tool definitions；
+  显示 name、token、MCP/tool 类型、cache_control、raw schema。
+
+Messages
+  所有 history messages；
+  当前 user message；
+  role、index、tokens、preview、content blocks、raw message。
+
+Request Metadata
+  request_id、session_id、model、format、stream、timestamp、upstream。
+
+Raw Request
+  完整 Layer 0 raw JSON，作为审计和恢复入口。
+```
+
+如果该 turn 发生过 auto/HITL rewrite，还必须支持同一个 Inspector 中切换：
+
+```text
+Original
+  Layer 0 原始请求；永远不被覆盖。
+
+Rewritten
+  实际发给 upstream 的重写 payload；
+  包含 rewritten token estimate、changed atoms、per-atom diff。
+
+Fallback Original
+  apply 失败或 fallback_transparent 时，明确说明 upstream 收到的是 original。
+```
+
+这意味着观测层 Inspector 至少应该提供三种互补视角：
+
+```text
+Wire View
+  provider 原始结构：system / tools / messages / raw JSON。
+  目标是回答“这次请求到底发了什么”。
+
+Composition View
+  token 构成：system、tools、history、current、cache hint、usage/cache read。
+  目标是回答“上下文预算花在哪里”。
+
+Block Overlay
+  将压缩层的 atoms/episodes/segments 叠加到 wire view 上。
+  目标是回答“这段原始上下文会被压缩层识别成哪些积木”。
+```
+
+注意边界：
+
+```text
+Turn Context Inspector 属于观测层；
+Block Overlay 读取压缩层结果，但不改变观测层事实；
+Rewrite View 读取组装层结果，但不覆盖 Layer 0 原文。
+```
+
+如果没有启用 persistence，或 Layer 0 raw request 不可用，Inspector 只能退化为：
+
+```text
+PayloadAnalysis summary
+token estimates
+request metadata
+usage/cache usage
+```
+
+这种退化态必须显式标记为 `raw_request_unavailable`，不能让用户误以为自己看见了完整上下文。
+
+推荐第一版 API 形态：
+
+```text
+GET /_api/turns/{turn_id}/messages
+  metadata
+  system
+  tools
+  messages
+  current_message_index
+  raw_request
+  applied_recipe?
+  rewrite_diff?
+  rewritten_view?
+
+GET /_api/turns/{turn_id}/atoms
+  atoms
+  compact_groups
+  segments
+  summary_status
+  totals
+```
+
+TUI/Web UI 可以在此基础上提供同一套 Inspector：
+
+```text
+Wire      完整 provider payload 组成
+Blocks    atom/episode/segment overlay
+Rewrite   original vs rewritten diff
+Raw       raw JSON
+```
+
+这个能力是后续 HITL 和 auto 模式可信的前提。用户必须能在任何时候回答：
+
+```text
+模型这一轮到底看见了什么？
+ctxpress 改写前后差异是什么？
+哪些原始片段对应哪些可组装 block？
+```
+
+### 5.5 观测层不变量
 
 ```text
 1. 不修改 request body。
@@ -281,9 +404,10 @@ raw_body
 5. 每个观测事件都有 request_id/session_id。
 6. token 估算允许近似，但必须稳定、可解释。
 7. 任何 rewrite/fallback 都必须记录为事件，而不是只体现在 UI 状态里。
+8. 选中 turn 时，完整上下文组成必须可审计；raw 不可用时必须显式降级。
 ```
 
-### 5.5 建议数据模型
+### 5.6 建议数据模型
 
 ```python
 @dataclass(frozen=True)
@@ -314,7 +438,7 @@ class SourceSpan:
 `SourceSpan` 可以先以 `request_id + json_path + content_hash` 落地；精确字符
 span 可以后续补齐。
 
-### 5.6 实现建议
+### 5.7 实现建议
 
 第一阶段不必引入过重的 event sourcing。可以沿用当前结构：
 

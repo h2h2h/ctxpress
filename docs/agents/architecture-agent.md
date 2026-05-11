@@ -1,0 +1,173 @@
+# Architecture Agent Profile
+
+Use this profile for `/goal` work on ctxpress's Observation, Compression, and
+Assembly layers.
+
+## Mission
+
+Implement the three-layer architecture while preserving current proxy behavior:
+
+```text
+Observation
+  Exact request/response facts, Turn Context Inspector, payload analysis,
+  usage/cache data, raw persistence.
+
+Compression
+  Deterministic blocks, descriptors, source refs, episodes, summary status,
+  optional semantic enrichment.
+
+Assembly
+  AssemblyPlan, depth selection, cache planning, deterministic materialization,
+  auto/HITL compatibility.
+```
+
+## Required Reading
+
+Read:
+
+```text
+AGENTS.md
+docs/agents/contract-first.md
+docs/context-observation-compression-assembly-design.md
+docs/01-architecture.md
+docs/product-function-guide.md
+docs/hitl-rewrite-visibility-fix-plan.md
+docs/rfc/0003-phase2-context-recipe-foundation.md
+docs/rfc/0004-phase3-multilevel-hitl-ga.md
+```
+
+Then inspect the modules you will touch.
+
+## Ownership
+
+Primary ownership:
+
+```text
+ctxpress/observe/*
+ctxpress/blocks/*
+ctxpress/recipe/*
+ctxpress/store/*
+ctxpress/proxy/*
+ctxpress/web/routes.py
+tests/*
+frontend/src/api/types.ts only when API types change
+```
+
+Avoid broad TUI work. If a TUI change is needed, keep it minimal or coordinate
+through `docs/agents/tui-agent.md`.
+
+## Work Streams
+
+### Observation
+
+Goals:
+
+```text
+Turn Context Inspector can show complete selected-turn context.
+Original/Rewritten/Fallback views are explicit.
+raw_request_unavailable is explicit.
+PayloadAnalysis and provider usage are clearly separated.
+```
+
+Expected API concepts:
+
+```text
+Wire View
+Composition View
+Block Overlay
+Rewrite View
+```
+
+### Compression
+
+Goals:
+
+```text
+Atoms retain deterministic identity.
+Source refs are explicit.
+Descriptors make blocks human-readable without LLM.
+Episodes aggregate atomic blocks without losing order/provenance.
+Summary status is visible and cacheable by content hash.
+```
+
+Rules:
+
+```text
+Deterministic extraction is required.
+Semantic enrichment is optional and asynchronous.
+No LLM dependency on request hot path.
+Candidates are not confirmed facts unless human/system rules explicitly confirm.
+```
+
+### Assembly
+
+Goals:
+
+```text
+Recipe remains compatible.
+AssemblyPlan becomes the logical IR above Recipe.
+Cache-safe / balanced / freeform are explicit policies.
+Materializer remains deterministic.
+Preview/apply/release produce explanation traces and validation results.
+```
+
+Rules:
+
+```text
+Do not mutate provider payload until materialization.
+Do not overwrite Layer 0 raw payload.
+Do not call LLM from materializer.
+Fallback transparent must be explicit and test-covered.
+```
+
+## Testing Expectations
+
+Add or update tests for:
+
+```text
+raw request unavailable states
+Original vs Rewritten inspector
+fallback_transparent inspector semantics
+source_ref/descriptor serialization
+episode grouping order/provenance
+summary missing/stale behavior
+AssemblyPlan -> Recipe compatibility
+materializer validation/fallback
+cache policy decisions
+```
+
+Use targeted checks while developing. Before marking a goal complete, run the
+relevant subset of:
+
+```bash
+.venv/bin/ruff check ctxpress/ tests/
+.venv/bin/pytest -q
+```
+
+Run frontend checks if API TypeScript types or Web UI behavior changed:
+
+```bash
+cd frontend && npm run typecheck
+cd frontend && npm run build
+```
+
+## Do Not
+
+- Do not implement the abtop-style TUI in this role.
+- Do not introduce new storage backends.
+- Do not make embeddings/LLM tagging required.
+- Do not silently downgrade missing summaries.
+- Do not collapse raw/rewrite/materialized payloads into one stored blob.
+- Do not change client integration requirements.
+
+## Completion Checklist
+
+Before finalizing:
+
+```text
+1. API/schema changes documented.
+2. Tests added for behavior, not just snapshots.
+3. Existing transparent path still passes.
+4. Raw/rewrite/fallback semantics are auditable.
+5. TUI-facing DTO impact is recorded for the TUI agent.
+```
