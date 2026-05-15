@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 
 import httpx
@@ -181,6 +182,135 @@ def test_client_fetches_live_snapshot_and_actions() -> None:
 
     assert ("GET", "/_api/tui/overview") in calls
     assert ("POST", "/_api/hitl/req1/cancel") in calls
+
+
+def test_live_raw_view_fetches_full_inspector_raw_payload() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/_api/health":
+            return _json({"status": "ok", "version": "test"})
+        if path == "/_api/tui/overview":
+            return _json({"proxy": {"status": "running"}, "counters": {}, "summary_workers": {}})
+        if path == "/_api/tui/context-cache":
+            return _json({"window": {}, "cache": {"risk": "cache_risk_unknown"}})
+        if path == "/_api/tui/requests":
+            return _json(
+                {
+                    "selected_request_id": "req_raw",
+                    "requests": [{"request_id": "req_raw", "summary": "raw request"}],
+                }
+            )
+        if path == "/_api/turns/req_raw/inspector":
+            return _json(
+                {
+                    "request_id": "req_raw",
+                    "raw_state": "available",
+                    "provider_format": "anthropic",
+                    "wire_view": {},
+                    "block_overlay": {},
+                    "rewrite_view": {"rewrite_state": "none"},
+                }
+            )
+        if path == "/_api/turns/req_raw/messages":
+            return _json(
+                {
+                    "turn_id": "req_raw",
+                    "raw_request": {
+                        "model": "claude-sonnet-4",
+                        "messages": [{"role": "user", "content": "show live raw payload"}],
+                    },
+                }
+            )
+        if path == "/_api/tui/hitl-review/req_raw":
+            return httpx.Response(404, json={"code": "not_pending", "error": "not pending"})
+        return httpx.Response(404, json={"code": "not_found", "error": path})
+
+    client = TuiClient("http://testserver", transport=httpx.MockTransport(handler))
+    try:
+        snapshot = client.fetch_snapshot(selected_request_id="req_raw")
+    finally:
+        client.close()
+
+    state = TuiState(base_url="http://testserver", screen="inspector", inspector_view="raw")
+    state.snapshot_data = snapshot
+    raw_view = _render_text(state, 120, 32)
+    assert "show live raw payload" in raw_view
+    assert "claude-sonnet-4" in raw_view
+    assert "raw_request_unavailable" not in raw_view
+
+
+def test_long_request_list_keeps_selected_request_visible() -> None:
+    state = TuiState()
+    state.selected_request_index = 18
+    state.snapshot_data = {
+        "overview": {"proxy": {"status": "running"}, "counters": {}, "summary_workers": {}},
+        "context_cache": {"window": {}, "cache": {}, "mix": {}, "outside": {}},
+        "health": {"status": "ok"},
+        "requests": {
+            "requests": [
+                {
+                    "request_id": f"req-{i:02d}",
+                    "summary": f"Request {i:02d}",
+                    "state": "completed",
+                    "model": "m",
+                    "tokens": i,
+                    "cache_read_ratio": 0.0,
+                }
+                for i in range(30)
+            ]
+        },
+    }
+
+    rendered = _render_text(state, 140, 40)
+
+    assert "Request 18" in rendered
+    assert "13-24/30" in rendered
+    assert "Request 00" not in rendered
+    assert re.search(r">\s+Request 18", rendered)
+
+    state.filter_text = "Request 29"
+    state._clamp_selection()
+    assert state.selected_request_index == 0
+    filtered = _render_text(state, 140, 40)
+    assert "Request 29" in filtered
+    assert "Request 18" not in filtered
+
+
+def test_long_hitl_block_list_keeps_selected_block_visible() -> None:
+    state = TuiState(screen="hitl")
+    state.selected_block_index = 14
+    state.snapshot_data = {
+        "overview": {"proxy": {"status": "running"}, "counters": {}, "summary_workers": {}},
+        "context_cache": {"window": {}, "cache": {}, "mix": {}, "outside": {}},
+        "health": {"status": "ok"},
+        "requests": {"requests": [{"request_id": "req", "summary": "selected"}]},
+        "hitl_review": {
+            "request_id": "req",
+            "plan_id": "plan",
+            "budget": {"payload_tokens": 100, "context_window": 200, "saved_tokens": 10},
+            "cache": {"risk": "cache_risk_unknown"},
+            "blocks": [
+                {
+                    "block_id": f"block-{i:02d}",
+                    "title": f"Block {i:02d}",
+                    "depth": "full",
+                    "tokens": i,
+                    "status": "summary_missing",
+                    "cache_risk": "safe",
+                }
+                for i in range(20)
+            ],
+        },
+        "block_detail": {"block_id": "block-14", "summary_status": "summary_missing"},
+        "action_preview": {"preview": {"status": "ok", "estimated_tokens_saved": 0}},
+    }
+
+    rendered = _render_text(state, 160, 40)
+
+    assert "Block 14" in rendered
+    assert "11-18/20" in rendered
+    assert "Block 00" not in rendered
+    assert re.search(r">\s+Block 14", rendered)
 
 
 def test_render_modules_have_no_io_or_backend_domain_imports() -> None:

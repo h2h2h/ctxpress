@@ -37,3 +37,16 @@ Record design/product/implementation decisions that future turns must preserve.
   was no REST route for the TUI to trigger that existing coordinator path.
 - Impact: The change is additive, does not alter transparent default behavior,
   and is covered by `test_hitl_cancel_endpoint_releases_pending_as_transparent_fallback`.
+
+## 2026-05-15 - Reuse Full Inspector Endpoint For Raw Tab
+
+- Decision: Keep `/_api/turns/{id}/inspector` as the TurnContextInspector DTO
+  and fetch `/_api/turns/{id}/messages` from the TUI client when
+  `raw_state=available`, merging only `raw_request` into the client snapshot.
+- Source: follow-up review Finding 1; RFC0005 raw-state contract; existing
+  web route behavior.
+- Reason: `/_api/turns/{id}/messages` already returns the recoverable raw
+  payload, so no backend schema change or new endpoint is needed.
+- Impact: Render functions remain pure and live Raw view can display raw
+  payloads while still showing explicit unavailable/redacted/store-unavailable
+  states.

@@ -69,3 +69,37 @@ Result:
 - `git diff --check` passed with no output.
 - Commit evidence: `git log -1 --oneline` shows the required message
   `implement abtop inspired tui`.
+
+## 2026-05-15 - Follow-up Raw View And List Scrolling Fix
+
+Purpose:
+
+- Validate the two P2 review fixes: live Raw view raw-payload loading and
+  selected-item windowing for long request/HITL block lists.
+
+Commands run:
+
+```bash
+.venv/bin/pytest -q tests/test_tui.py
+.venv/bin/pytest -q tests/test_tui.py tests/test_web_routes.py tests/test_architecture_contracts.py
+.venv/bin/ruff check ctxpress/ tests/
+.venv/bin/ruff format --check ctxpress/ tests/
+git diff --check
+.venv/bin/ctxpress tui --demo --once --size 100x30
+.venv/bin/pytest -q
+git log -1 --oneline
+```
+
+Result:
+
+- Focused TUI tests: `10 passed in 0.11s`.
+- Required targeted suite: `127 passed in 20.44s`.
+- Ruff lint: `All checks passed!`.
+- Ruff format check: `86 files already formatted`.
+- `git diff --check` passed with no output.
+- Demo smoke passed and rendered compact overview with request range hint
+  `requests 1-3/3`.
+- Full pytest: `544 passed, 2 warnings in 48.97s`. Warnings were the existing
+  websocket deprecation warnings from dependency imports.
+- Commit evidence: `git log -1 --oneline` shows the required message
+  `fix tui raw view and list scrolling`.

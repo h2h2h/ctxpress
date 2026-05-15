@@ -228,8 +228,8 @@ def _requests_panel(state: TuiState, *, limit: int) -> Panel:
     table.add_column("tokens", justify="right", no_wrap=True)
     table.add_column("cache", justify="right", no_wrap=True)
     rows = state.visible_requests()
-    selected = min(state.selected_request_index, len(rows) - 1) if rows else -1
-    for idx, row in enumerate(rows[:limit]):
+    start, end, selected = _window_for_selection(len(rows), state.selected_request_index, limit)
+    for idx, row in enumerate(rows[start:end], start=start):
         marker = ">" if idx == selected else " "
         style = "bold cyan" if idx == selected else ""
         table.add_row(
@@ -243,7 +243,9 @@ def _requests_panel(state: TuiState, *, limit: int) -> Panel:
         )
     if not rows:
         table.add_row("", "no requests", "", "", "", "")
-    return Panel(table, title="requests", border_style="cyan")
+    return Panel(
+        table, title=f"requests {_position_hint(start, end, len(rows))}", border_style="cyan"
+    )
 
 
 def _signals_panel(state: TuiState) -> Panel:
@@ -364,8 +366,14 @@ def _inspector_rewrite(inspector: dict[str, Any]) -> RenderableType:
 
 def _inspector_raw(inspector: dict[str, Any]) -> RenderableType:
     raw = inspector.get("raw_request")
+    raw_state = inspector.get("raw_state")
+    if raw is None and raw_state == "redacted":
+        return Text("redacted", style="yellow")
+    if raw is None and inspector.get("raw_request_error"):
+        error = as_dict(inspector.get("raw_request_error"))
+        return Text(f"store_unavailable {error.get('error') or error.get('code')}", style="yellow")
     if raw is None:
-        return Text("raw_request_unavailable", style="yellow")
+        return Text(str(raw_state or "raw_request_unavailable"), style="yellow")
     return Text(clip(json.dumps(raw, sort_keys=True), 1200))
 
 
@@ -409,8 +417,8 @@ def _hitl_blocks_table(state: TuiState) -> Table:
     table.add_column("status")
     table.add_column("cache")
     blocks = state.hitl_blocks()
-    selected = min(state.selected_block_index, len(blocks) - 1) if blocks else -1
-    for idx, row in enumerate(blocks[:8]):
+    start, end, selected = _window_for_selection(len(blocks), state.selected_block_index, 8)
+    for idx, row in enumerate(blocks[start:end], start=start):
         style = "bold cyan" if idx == selected else ""
         table.add_row(
             ">" if idx == selected else " ",
@@ -423,6 +431,7 @@ def _hitl_blocks_table(state: TuiState) -> Table:
         )
     if not blocks:
         table.add_row("", "no pending blocks", "", "", "", "")
+    table.caption = _position_hint(start, end, len(blocks))
     return table
 
 
@@ -527,3 +536,26 @@ def _summary_codes(state: TuiState) -> list[str]:
     return [
         code for code in collect_state_codes(state.snapshot_data) if code.startswith("summary_")
     ]
+
+
+def _window_for_selection(count: int, selected_index: int, limit: int) -> tuple[int, int, int]:
+    if count <= 0 or limit <= 0:
+        return 0, 0, -1
+    selected = max(0, min(selected_index, count - 1))
+    visible_count = min(limit, count)
+    start = selected - visible_count // 2
+    start = max(0, min(start, count - visible_count))
+    end = start + visible_count
+    return start, end, selected
+
+
+def _position_hint(start: int, end: int, count: int) -> str:
+    if count <= 0:
+        return "0/0"
+    arrows = ""
+    if start > 0:
+        arrows += "^"
+    if end < count:
+        arrows += "v"
+    suffix = f" {arrows}" if arrows else ""
+    return f"{start + 1}-{end}/{count}{suffix}"

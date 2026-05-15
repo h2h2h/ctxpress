@@ -32,6 +32,19 @@
   `git diff --check`.
 - Committed the implementation with message `implement abtop inspired tui`.
 - Completed the checklist audit.
+- Completed follow-up fix for review Finding 1: live TUI now fetches raw payload
+  from the existing full inspector endpoint `/_api/turns/{id}/messages` when
+  `/_api/turns/{id}/inspector` reports `raw_state=available`, then renders that
+  payload from state without adding render-time I/O. Demo mode remains unchanged.
+- Completed follow-up fix for review Finding 2: request and HITL block tables
+  now render a selected-item window instead of always slicing from the top, and
+  include compact range/scroll hints like `13-24/30 ^v`.
+- Added required follow-up tests in `tests/test_tui.py` for live raw payload
+  rendering, long request list selection visibility/filter clamp, and long HITL
+  block selection visibility.
+- Ran follow-up required validation, recommended demo smoke, and full pytest.
+- Committed the follow-up with message `fix tui raw view and list scrolling`.
+- Completed the follow-up checklist audit.
 
 ## In Progress
 

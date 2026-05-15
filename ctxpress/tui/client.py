@@ -70,7 +70,15 @@ class TuiClient:
 
         request_id = selected_request_id or requests.get("selected_request_id")
         if request_id:
-            snapshot["inspector"] = self._maybe_get(f"/_api/turns/{request_id}/inspector")
+            inspector = self._maybe_get(f"/_api/turns/{request_id}/inspector")
+            if inspector.get("raw_state") == "available":
+                raw_view = self._maybe_get(f"/_api/turns/{request_id}/messages")
+                if "error" in raw_view:
+                    inspector["raw_request"] = None
+                    inspector["raw_request_error"] = raw_view
+                else:
+                    inspector["raw_request"] = raw_view.get("raw_request")
+            snapshot["inspector"] = inspector
             hitl = self._maybe_get(f"/_api/tui/hitl-review/{request_id}")
             if "error" not in hitl:
                 snapshot["hitl_review"] = hitl

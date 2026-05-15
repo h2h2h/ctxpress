@@ -23,6 +23,9 @@ baseline commit `f8eaf24`.
 | R11 | CLI wiring is additive and preserves existing default/proxy/version behavior. | implementation rules; existing CLI contract | `ctxpress/cli.py` | demo/live CLI smoke commands; full pytest | complete |
 | R12 | `.codex-goal/checklist.md` maps every requirement to artifact, verification, and status; ledger is current. | AGENTS.md ledger rules | `.codex-goal/*` | completion audit | complete |
 | R13 | Final commit exists with message `implement abtop inspired tui`. | user goal | git commit | `git log -1 --oneline` | complete |
+| F5 | Follow-up Finding 1: live Raw view shows real raw payload when `raw_state=available`, without breaking demo mode or moving I/O into render code. | review finding 1 | `ctxpress/tui/client.py`; `ctxpress/tui/render.py`; existing `/_api/turns/{id}/messages` endpoint | `test_live_raw_view_fetches_full_inspector_raw_payload`; render no-I/O static test; required targeted suite | complete |
+| F6 | Follow-up Finding 2: request and HITL block lists window around the selected item, keep selection visible, show range/scroll hints, and clamp correctly after filtering. | review finding 2 | `ctxpress/tui/render.py`; `tests/test_tui.py` | `test_long_request_list_keeps_selected_request_visible`; `test_long_hitl_block_list_keeps_selected_block_visible`; required targeted suite | complete |
+| F7 | Follow-up commit exists with message `fix tui raw view and list scrolling`. | follow-up objective | git commit | `git log -1 --oneline` | complete |
 
 ## Constraints
 
@@ -50,6 +53,12 @@ baseline commit `f8eaf24`.
 | `.venv/bin/pytest -q` | Full Python regression suite | `541 passed, 2 warnings in 50.92s` | `.codex-goal/evidence.md` |
 | `ctxpress tui --demo` smoke | Demo mode terminal smoke | passed, rendered compact overview with required states | `.codex-goal/evidence.md` |
 | `ctxpress tui` live smoke with empty backend and one captured request | Live backend terminal smoke | passed empty store and one captured request cases | `.codex-goal/evidence.md` |
+| `.venv/bin/pytest -q tests/test_tui.py tests/test_web_routes.py tests/test_architecture_contracts.py` | Follow-up raw view and list scrolling validation | `127 passed in 20.44s` | `.codex-goal/evidence.md` |
+| `.venv/bin/ruff check ctxpress/ tests/` | Follow-up Python lint | `All checks passed!` | `.codex-goal/evidence.md` |
+| `.venv/bin/ruff format --check ctxpress/ tests/` | Follow-up Python format | `86 files already formatted` | `.codex-goal/evidence.md` |
+| `git diff --check` | Follow-up whitespace/diff sanity | passed with no output | `.codex-goal/evidence.md` |
+| `.venv/bin/ctxpress tui --demo --once --size 100x30` | Follow-up demo smoke | passed, rendered compact overview with request range hint | `.codex-goal/evidence.md` |
+| `.venv/bin/pytest -q` | Follow-up full Python regression suite | `544 passed, 2 warnings in 48.97s` | `.codex-goal/evidence.md` |
 
 ## Completion Audit
 
