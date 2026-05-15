@@ -103,3 +103,45 @@ Result:
   websocket deprecation warnings from dependency imports.
 - Commit evidence: `git log -1 --oneline` shows the required message
   `fix tui raw view and list scrolling`.
+
+## 2026-05-15 - HITL Assembly Lego Editor Validation
+
+Purpose:
+
+- Validate the HITL Lego Editor end-to-end: local draft depth/pin/omit editing,
+  aggregate preview, edited release body, backend omit materialization, failure
+  preservation, and regression safety.
+
+Commands run:
+
+```bash
+.venv/bin/ruff check ctxpress/tui/state.py ctxpress/tui/client.py ctxpress/tui/render.py ctxpress/recipe/model.py ctxpress/recipe/materializer.py ctxpress/proxy/server.py ctxpress/web/routes.py ctxpress/store/sqlite.py
+.venv/bin/python -m py_compile ctxpress/tui/state.py ctxpress/tui/client.py ctxpress/tui/render.py ctxpress/recipe/model.py ctxpress/recipe/materializer.py ctxpress/proxy/server.py ctxpress/web/routes.py ctxpress/store/sqlite.py
+.venv/bin/pytest -q tests/test_tui.py tests/test_web_routes.py
+.venv/bin/pytest -q tests/test_architecture_contracts.py tests/test_sqlite_store.py tests/test_recipe_model.py tests/test_hold.py
+.venv/bin/python -m ctxpress.cli tui --demo --once --size 120x32
+.venv/bin/python -c '...'  # ASGI live HITL smoke with held request, preview, and release
+.venv/bin/ruff check ctxpress/ tests/
+.venv/bin/ruff format --check ctxpress/ tests/
+.venv/bin/pytest -q
+git diff --check
+```
+
+Result:
+
+- Initial focused lint and py-compile passed.
+- Focused TUI/backend tests: `138 passed in 22.18s`.
+- Recipe/materializer/store compatibility tests: `85 passed in 1.09s`.
+- Demo smoke passed and rendered the stable demo overview with required state
+  labels.
+- Live backend smoke passed with one held request:
+  `live-smoke ok blocks=2 saved=100 omitted=['a_free']`. The smoke posted a
+  TUI draft body with `block_levels={"a_free": "L1_PREVIEW"}` and
+  `omitted_atoms=["a_free"]`, previewed it through `/_api/hitl/{id}/preview`,
+  released it through `/_api/hitl/{id}/release`, and confirmed the coordinator
+  received a `hitl_user` recipe with `omitted_atoms={a_free}`.
+- Ruff lint: `All checks passed!`.
+- Ruff format check: `87 files already formatted`.
+- Full pytest: `565 passed, 2 warnings in 50.31s`. Warnings were the existing
+  websocket deprecation warnings from dependency imports.
+- `git diff --check` passed with no output.

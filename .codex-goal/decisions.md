@@ -50,3 +50,30 @@ Record design/product/implementation decisions that future turns must preserve.
 - Impact: Render functions remain pure and live Raw view can display raw
   payloads while still showing explicit unavailable/redacted/store-unavailable
   states.
+
+## 2026-05-15 - Local Draft Reducer For Lego Edits
+
+- Decision: Keep HITL depth/pin/omit edits in `TuiState` as a local
+  `HitlDraftState`, derive the release/preview request body from DTO block rows,
+  and call live backend preview/release endpoints only from state/client action
+  code.
+- Source: `docs/assembly-lego-editor-design.md`; AGENTS.md render purity and
+  DTO-boundary constraints.
+- Reason: The editor needs responsive local changes, dirty counts, and failure
+  preservation without moving backend dataclasses or I/O into render code.
+- Impact: Render consumes draft DTO state only; `LiveDataSource` now sends
+  `state.draft_body()` to `/_api/hitl/{id}/release`.
+
+## 2026-05-15 - Additive Omit Contract On Recipe
+
+- Decision: Add `Recipe.omitted_atoms` and carry `omitted_atoms`/
+  `omitted_atom_ids` through HITL preview/release using the existing
+  deterministic materializer and omit safety validator.
+- Source: `docs/assembly-lego-editor-design.md`; RFC0005 materialized payload
+  contract; AGENTS.md invariant that materializer/compiler must be
+  deterministic and not call an LLM.
+- Reason: Legacy `Recipe.block_levels` has no omit level, while the editor must
+  safely omit blocks and release that edited draft through the backend.
+- Impact: Existing block-level recipe compatibility remains intact; omit is
+  additive, persisted in recipe JSON, rejected for protected/unsafe atoms, and
+  applied only when HITL/auto rewrite is explicitly enabled.

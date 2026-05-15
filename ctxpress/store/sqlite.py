@@ -496,6 +496,7 @@ class SqliteStore:
             block_levels[AtomId(str(aid))] = level
 
         pinned_atoms = _decode_atom_id_set(payload.get("pinned_atoms"))
+        omitted_atoms = _decode_atom_id_set(payload.get("omitted_atoms"))
         operations = (
             payload.get("operations") if isinstance(payload.get("operations"), list) else []
         )
@@ -516,6 +517,7 @@ class SqliteStore:
                 apply_status=apply_status,
             ),
             pinned_atoms=pinned_atoms,
+            omitted_atoms=omitted_atoms,
             operations=operations,
         )
 

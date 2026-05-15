@@ -9,6 +9,16 @@ from ctxpress.tui.dto import JsonDict, Snapshot, as_dict, as_list
 from ctxpress.tui.fixtures import demo_snapshot
 from ctxpress.tui.layout import clamp_index
 
+DEPTH_TO_LEVEL = {
+    "metadata": "L0_METADATA",
+    "preview": "L1_PREVIEW",
+    "summary": "L2_SUMMARY",
+    "full": "L3_FULL",
+    "stub": "L4_STUB",
+}
+DEPTH_CYCLE = ("full", "summary", "preview", "metadata", "stub")
+EDITABLE_DEPTHS = (*DEPTH_CYCLE, "omit")
+
 
 class TuiDataSource(Protocol):
     def snapshot(
@@ -19,6 +29,17 @@ class TuiDataSource(Protocol):
     ) -> Snapshot: ...
 
     def perform_action(self, action: str, state: TuiState) -> JsonDict: ...
+
+    def preview_block_depth(
+        self,
+        request_id: str,
+        block_id: str,
+        *,
+        from_depth: str,
+        to_depth: str,
+    ) -> JsonDict: ...
+
+    def preview_draft(self, request_id: str, body: JsonDict) -> JsonDict: ...
 
 
 class DemoDataSource:
@@ -40,6 +61,53 @@ class DemoDataSource:
             "status": "demo",
             "action": action,
             "request_id": state.selected_request_id(),
+            "body": state.draft_body() if action == "release" else {},
+        }
+
+    def preview_block_depth(
+        self,
+        request_id: str,
+        block_id: str,
+        *,
+        from_depth: str,
+        to_depth: str,
+    ) -> JsonDict:
+        snapshot = demo_snapshot()
+        preview = as_dict(as_dict(snapshot.get("action_preview")).get("preview"))
+        if to_depth == "omit" and block_id == "atom:system:0":
+            status = "rejected"
+            code = "protected_atom"
+            effective_depth = from_depth
+        else:
+            status = "ok"
+            code = None
+            effective_depth = to_depth
+        return {
+            "request_id": request_id,
+            "action": "set_depth",
+            "target_block_id": block_id,
+            "from_depth": from_depth,
+            "to_depth": to_depth,
+            "preview": {
+                **preview,
+                "status": status,
+                "code": code,
+                "requested_depth": to_depth,
+                "effective_depth": effective_depth,
+            },
+        }
+
+    def preview_draft(self, request_id: str, body: JsonDict) -> JsonDict:
+        changed = len(as_dict(body.get("block_levels"))) + len(as_list(body.get("omitted_atoms")))
+        return {
+            "request_id": request_id,
+            "status": "ok",
+            "original_tokens": 118300,
+            "rewritten_tokens": max(0, 118300 - 2400 * max(1, changed)),
+            "estimated_tokens_saved": 2400 * max(1, changed),
+            "changed_atoms": sorted(
+                set(as_dict(body.get("block_levels"))) | set(as_list(body.get("omitted_atoms")))
+            ),
         }
 
 
@@ -63,12 +131,30 @@ class LiveDataSource:
         if not request_id:
             return {"status": "ignored", "code": "no_request"}
         if action == "release":
-            return self.client.release(request_id)
+            return self.client.release(request_id, state.draft_body())
         if action == "use_auto":
             return self.client.use_auto(request_id)
         if action in {"fallback_transparent", "cancel"}:
             return self.client.cancel(request_id)
         return {"status": "ignored", "code": "unknown_action", "action": action}
+
+    def preview_block_depth(
+        self,
+        request_id: str,
+        block_id: str,
+        *,
+        from_depth: str,
+        to_depth: str,
+    ) -> JsonDict:
+        return self.client.action_preview(
+            request_id=request_id,
+            block_id=block_id,
+            from_depth=from_depth,
+            to_depth=to_depth,
+        )
+
+    def preview_draft(self, request_id: str, body: JsonDict) -> JsonDict:
+        return self.client.preview_hitl(request_id, body)
 
 
 @dataclass
@@ -76,6 +162,20 @@ class ConfirmOverlay:
     action: str
     title: str
     message: str
+
+
+@dataclass
+class HitlDraftState:
+    request_id: str
+    base_plan_id: str
+    base_depth_by_block: dict[str, str] = field(default_factory=dict)
+    depth_overrides: dict[str, str] = field(default_factory=dict)
+    base_pinned_blocks: set[str] = field(default_factory=set)
+    pinned_blocks: set[str] = field(default_factory=set)
+    omitted_blocks: set[str] = field(default_factory=set)
+    last_preview: JsonDict | None = None
+    last_error: str = ""
+    rejected_action: JsonDict | None = None
 
 
 @dataclass
@@ -91,6 +191,7 @@ class TuiState:
     selected_request_index: int = 0
     selected_block_index: int = 0
     snapshot_data: Snapshot = field(default_factory=dict)
+    hitl_drafts: dict[str, HitlDraftState] = field(default_factory=dict)
     status: str = ""
     last_error: str = ""
     should_quit: bool = False
@@ -150,6 +251,126 @@ class TuiState:
             for item in as_list(as_dict(self.snapshot_data.get("hitl_review")).get("blocks"))
         ]
 
+    def selected_hitl_block(self) -> JsonDict:
+        blocks = self.hitl_blocks()
+        if not blocks:
+            return {}
+        index = clamp_index(self.selected_block_index, len(blocks))
+        return blocks[index]
+
+    def ensure_hitl_draft(self) -> HitlDraftState | None:
+        review = as_dict(self.snapshot_data.get("hitl_review"))
+        request_id = str(review.get("request_id") or self.selected_request_id() or "")
+        if not request_id:
+            return None
+        plan_id = str(review.get("plan_id") or "")
+        draft = self.hitl_drafts.get(request_id)
+        if draft is not None and draft.base_plan_id == plan_id:
+            return draft
+        base_depths: dict[str, str] = {}
+        base_pins: set[str] = set()
+        for block in self.hitl_blocks():
+            block_id = _block_id(block)
+            if not block_id:
+                continue
+            base_depths[block_id] = _base_depth(block)
+            if bool(block.get("pinned")):
+                base_pins.add(block_id)
+        draft = HitlDraftState(
+            request_id=request_id,
+            base_plan_id=plan_id,
+            base_depth_by_block=base_depths,
+            base_pinned_blocks=set(base_pins),
+            pinned_blocks=set(base_pins),
+        )
+        self.hitl_drafts[request_id] = draft
+        return draft
+
+    def active_draft(self) -> HitlDraftState | None:
+        request_id = self.selected_request_id()
+        return self.hitl_drafts.get(request_id) if request_id else None
+
+    def effective_block_depth(self, block: JsonDict) -> str:
+        block_id = _block_id(block)
+        draft = self.active_draft()
+        if block_id and draft is not None:
+            if block_id in draft.omitted_blocks:
+                return "omit"
+            if block_id in draft.pinned_blocks:
+                return "full"
+            if block_id in draft.depth_overrides:
+                return draft.depth_overrides[block_id]
+        return _base_depth(block)
+
+    def draft_dirty_count(self) -> int:
+        draft = self.active_draft()
+        if draft is None:
+            return 0
+        pinned_dirty = draft.pinned_blocks.symmetric_difference(draft.base_pinned_blocks)
+        return len(draft.depth_overrides) + len(draft.omitted_blocks) + len(pinned_dirty)
+
+    def draft_token_delta(self) -> int:
+        draft = self.active_draft()
+        if draft is None:
+            return 0
+        delta = 0
+        for block in self.hitl_blocks():
+            costs = as_dict(block.get("token_cost_by_depth"))
+            if not costs:
+                costs = as_dict(
+                    as_dict(self.snapshot_data.get("block_detail")).get("token_cost_by_depth")
+                )
+            base = draft.base_depth_by_block.get(_block_id(block), _base_depth(block))
+            effective = self.effective_block_depth(block)
+            base_tokens = _depth_cost(costs, base, block.get("tokens"))
+            effective_tokens = _depth_cost(costs, effective, block.get("tokens"))
+            delta += effective_tokens - base_tokens
+        return delta
+
+    def draft_preview_status(self) -> str:
+        draft = self.active_draft()
+        if draft is None:
+            return "none"
+        if draft.last_error:
+            return "error"
+        if draft.last_preview is not None:
+            return str(draft.last_preview.get("status") or "ok")
+        return "dirty" if self.draft_dirty_count() else "ready"
+
+    def draft_body(self) -> JsonDict:
+        draft = self.ensure_hitl_draft()
+        if draft is None:
+            return {"block_levels": {}, "pinned_atoms": [], "omitted_atoms": [], "operations": []}
+        blocks = {_block_id(block): block for block in self.hitl_blocks()}
+        block_levels: JsonDict = {}
+        operations: list[JsonDict] = []
+        for block_id, depth in sorted(draft.depth_overrides.items()):
+            if depth == "omit" or block_id in draft.omitted_blocks:
+                continue
+            level = DEPTH_TO_LEVEL.get(depth)
+            if level is None:
+                continue
+            for atom_id in _resolved_atom_ids(blocks.get(block_id, {"block_id": block_id})):
+                block_levels[atom_id] = level
+                operations.append({"op": "SET_LEVEL", "atom_id": atom_id, "args": {"level": level}})
+        pinned_atoms = sorted(
+            atom_id
+            for block_id in draft.pinned_blocks
+            for atom_id in _resolved_atom_ids(blocks.get(block_id, {"block_id": block_id}))
+        )
+        omitted_atoms = sorted(
+            atom_id
+            for block_id in draft.omitted_blocks
+            for atom_id in _resolved_atom_ids(blocks.get(block_id, {"block_id": block_id}))
+        )
+        return {
+            "block_levels": block_levels,
+            "pinned_atoms": pinned_atoms,
+            "omitted_atoms": omitted_atoms,
+            "omitted_atom_ids": omitted_atoms,
+            "operations": operations,
+        }
+
     def dispatch_key(self, key: str, source: TuiDataSource | None = None) -> None:
         if self.confirm is not None:
             self._dispatch_confirmation(key, source)
@@ -164,6 +385,21 @@ class TuiState:
         elif key == "/":
             self.filter_active = True
             self.overlay = "filter"
+        elif self.screen == "hitl" and key in {" ", "space"}:
+            self.cycle_selected_depth(source)
+        elif self.screen == "hitl" and key in {"f", "s", "v", "m", "t"}:
+            self.set_selected_depth(
+                {"f": "full", "s": "summary", "v": "preview", "m": "metadata", "t": "stub"}[key],
+                source,
+            )
+        elif self.screen == "hitl" and key == "o":
+            self.toggle_selected_omit(source)
+        elif self.screen == "hitl" and key == "p":
+            self.toggle_selected_pin()
+        elif self.screen == "hitl" and key == "r":
+            self.reset_selected_block()
+        elif self.screen == "hitl" and key == "P":
+            self.preview_draft(source)
         elif key == "v":
             self.overlay = None if self.overlay == "view" else "view"
         elif key == "c":
@@ -209,6 +445,126 @@ class TuiState:
         elif key == "esc":
             self.overlay = None
 
+    def cycle_selected_depth(self, source: TuiDataSource | None = None) -> None:
+        block = self.selected_hitl_block()
+        current = self.effective_block_depth(block)
+        available = [depth for depth in DEPTH_CYCLE if depth in _available_depths(block)]
+        if not available:
+            available = ["full"]
+        next_depth = (
+            available[(available.index(current) + 1) % len(available)]
+            if current in available
+            else available[0]
+        )
+        self.set_selected_depth(next_depth, source)
+
+    def set_selected_depth(self, depth: str, source: TuiDataSource | None = None) -> bool:
+        if depth not in EDITABLE_DEPTHS:
+            self._reject_hitl_action(depth, "depth_unavailable")
+            return False
+        block = self.selected_hitl_block()
+        block_id = _block_id(block)
+        draft = self.ensure_hitl_draft()
+        if not block_id or draft is None:
+            self._reject_hitl_action(depth, "no_block")
+            return False
+        if depth == "omit":
+            return self._set_selected_omit(source)
+        if bool(block.get("protected")) and depth != "full":
+            self._reject_hitl_action(depth, "protected_atom")
+            return False
+        if depth not in _available_depths(block):
+            self._reject_hitl_action(depth, _unavailable_depth_code(block, depth))
+            return False
+        base = draft.base_depth_by_block.get(block_id, _base_depth(block))
+        draft.omitted_blocks.discard(block_id)
+        if depth == base:
+            draft.depth_overrides.pop(block_id, None)
+        else:
+            draft.depth_overrides[block_id] = depth
+        draft.last_error = ""
+        draft.rejected_action = None
+        draft.last_preview = None
+        self.status = f"{block_id} depth={depth}"
+        return True
+
+    def toggle_selected_pin(self) -> bool:
+        block = self.selected_hitl_block()
+        block_id = _block_id(block)
+        draft = self.ensure_hitl_draft()
+        if not block_id or draft is None:
+            return False
+        if block_id in draft.omitted_blocks:
+            self._reject_hitl_action("pin", "block_omitted")
+            return False
+        if block_id in draft.pinned_blocks:
+            draft.pinned_blocks.remove(block_id)
+            self.status = f"{block_id} unpinned"
+        else:
+            draft.pinned_blocks.add(block_id)
+            draft.depth_overrides.pop(block_id, None)
+            self.status = f"{block_id} pinned"
+        draft.last_error = ""
+        draft.rejected_action = None
+        draft.last_preview = None
+        return True
+
+    def toggle_selected_omit(self, source: TuiDataSource | None = None) -> bool:
+        block = self.selected_hitl_block()
+        block_id = _block_id(block)
+        draft = self.ensure_hitl_draft()
+        if not block_id or draft is None:
+            return False
+        if block_id in draft.omitted_blocks:
+            draft.omitted_blocks.remove(block_id)
+            draft.last_error = ""
+            draft.rejected_action = None
+            draft.last_preview = None
+            self.status = f"{block_id} restored"
+            return True
+        return self._set_selected_omit(source)
+
+    def reset_selected_block(self) -> bool:
+        block = self.selected_hitl_block()
+        block_id = _block_id(block)
+        draft = self.ensure_hitl_draft()
+        if not block_id or draft is None:
+            return False
+        draft.depth_overrides.pop(block_id, None)
+        draft.omitted_blocks.discard(block_id)
+        if block_id in draft.base_pinned_blocks:
+            draft.pinned_blocks.add(block_id)
+        else:
+            draft.pinned_blocks.discard(block_id)
+        draft.last_error = ""
+        draft.rejected_action = None
+        draft.last_preview = None
+        self.status = f"{block_id} reset"
+        return True
+
+    def preview_draft(self, source: TuiDataSource | None = None) -> bool:
+        draft = self.ensure_hitl_draft()
+        if draft is None:
+            return False
+        if source is None:
+            draft.last_preview = {
+                "status": "local",
+                "estimated_tokens_saved": -self.draft_token_delta(),
+            }
+            self.status = "draft preview local"
+            return True
+        try:
+            result = source.preview_draft(draft.request_id, self.draft_body())
+        except Exception as exc:
+            draft.last_error = str(exc)
+            self.last_error = str(exc)
+            self.status = f"preview failed: {exc}"
+            return False
+        draft.last_preview = result
+        draft.last_error = ""
+        self.status = f"preview: {result.get('status', 'ok')}"
+        return True
+
     def request_action(self, action: str) -> None:
         labels = {
             "release": "Release held request",
@@ -242,6 +598,10 @@ class TuiState:
             self.status = f"{action} failed: {exc}"
             self.last_error = str(exc)
             return
+        if action == "release" and result.get("status") == "released":
+            request_id = self.selected_request_id()
+            if request_id:
+                self.hitl_drafts.pop(request_id, None)
         self.status = f"{action}: {result.get('status', 'ok')}"
 
     def _dispatch_filter_key(self, key: str) -> None:
@@ -278,3 +638,102 @@ class TuiState:
             self.selected_request_index, len(self.visible_requests())
         )
         self.selected_block_index = clamp_index(self.selected_block_index, len(self.hitl_blocks()))
+
+    def _set_selected_omit(self, source: TuiDataSource | None) -> bool:
+        block = self.selected_hitl_block()
+        block_id = _block_id(block)
+        draft = self.ensure_hitl_draft()
+        if not block_id or draft is None:
+            return False
+        if bool(block.get("protected")):
+            self._reject_hitl_action("omit", "protected_atom")
+            return False
+        if "omit" not in _available_depths(block):
+            self._reject_hitl_action("omit", "depth_unavailable")
+            return False
+        if source is not None:
+            try:
+                preview = source.preview_block_depth(
+                    draft.request_id,
+                    block_id,
+                    from_depth=self.effective_block_depth(block),
+                    to_depth="omit",
+                )
+            except Exception as exc:
+                self._reject_hitl_action("omit", str(exc))
+                return False
+            preview_status = as_dict(preview.get("preview")).get("status")
+            preview_code = as_dict(preview.get("preview")).get("code")
+            if preview_status == "rejected" or preview_code:
+                self._reject_hitl_action("omit", str(preview_code or preview_status))
+                return False
+        draft.omitted_blocks.add(block_id)
+        draft.depth_overrides.pop(block_id, None)
+        draft.pinned_blocks.discard(block_id)
+        draft.last_error = ""
+        draft.rejected_action = None
+        draft.last_preview = None
+        self.status = f"{block_id} omitted"
+        return True
+
+    def _reject_hitl_action(self, requested_depth: str, code: str) -> None:
+        block = self.selected_hitl_block()
+        draft = self.ensure_hitl_draft()
+        rejected = {
+            "block_id": _block_id(block),
+            "requested_depth": requested_depth,
+            "code": code,
+        }
+        if draft is not None:
+            draft.rejected_action = rejected
+            draft.last_error = code
+        self.status = f"{requested_depth} rejected: {code}"
+
+
+def _block_id(block: JsonDict | None) -> str:
+    if not block:
+        return ""
+    return str(block.get("block_id") or "")
+
+
+def _base_depth(block: JsonDict) -> str:
+    return str(block.get("selected_depth") or block.get("depth") or "full")
+
+
+def _available_depths(block: JsonDict) -> set[str]:
+    raw = as_list(block.get("available_depths"))
+    if raw:
+        return {str(depth) for depth in raw}
+    status = str(block.get("summary_status") or block.get("status") or "")
+    depths = {"full", "preview", "metadata", "stub", "omit"}
+    if status in {"ready", "summary_ready"}:
+        depths.add("summary")
+    return depths
+
+
+def _unavailable_depth_code(block: JsonDict, depth: str) -> str:
+    if depth == "summary":
+        status = str(block.get("summary_status") or block.get("status") or "")
+        if status in {"summary_missing", "summary_stale", "summary_error", "summary_unavailable"}:
+            return status
+    return "depth_unavailable"
+
+
+def _resolved_atom_ids(block: JsonDict) -> list[str]:
+    atoms = as_list(block.get("resolved_atom_ids")) or as_list(block.get("atom_ids"))
+    if atoms:
+        return [str(atom_id) for atom_id in atoms if str(atom_id)]
+    block_id = _block_id(block)
+    return [block_id] if block_id else []
+
+
+def _depth_cost(costs: JsonDict, depth: str, fallback: object) -> int:
+    value = costs.get(depth)
+    if value is None and depth == "omit":
+        return 0
+    if value is None:
+        value = costs.get("full", fallback)
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0

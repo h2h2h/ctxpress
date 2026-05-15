@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import json
 import re
 from pathlib import Path
 
@@ -12,7 +13,7 @@ from ctxpress.tui.dto import REQUIRED_STATE_CODES
 from ctxpress.tui.fixtures import demo_snapshot
 from ctxpress.tui.layout import layout_mode
 from ctxpress.tui.render import render_app
-from ctxpress.tui.state import DemoDataSource, TuiState
+from ctxpress.tui.state import DemoDataSource, LiveDataSource, TuiState
 
 
 def _render_text(state: TuiState, width: int, height: int) -> str:
@@ -158,6 +159,7 @@ def test_hundled_overlays_and_dangerous_action_confirmation() -> None:
 
 def test_client_fetches_live_snapshot_and_actions() -> None:
     calls: list[tuple[str, str]] = []
+    posted: dict[str, dict] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append((request.method, request.url.path))
@@ -182,8 +184,13 @@ def test_client_fetches_live_snapshot_and_actions() -> None:
         if path == "/_api/tui/blocks/block1":
             return _json({"block_id": "block1", "summary_status": "summary_missing"})
         if path == "/_api/tui/action-preview":
+            posted["action_preview"] = json_body(request)
             return _json({"preview": {"status": "rejected", "code": "protected_atom"}})
+        if path == "/_api/hitl/req1/preview":
+            posted["hitl_preview"] = json_body(request)
+            return _json({"status": "ok", "estimated_tokens_saved": 22})
         if path == "/_api/hitl/req1/release":
+            posted["release"] = json_body(request)
             return _json({"status": "released"})
         if path == "/_api/hitl/req1/use-auto":
             return _json({"status": "released", "action": "use_auto"})
@@ -202,7 +209,8 @@ def test_client_fetches_live_snapshot_and_actions() -> None:
         assert snapshot["block_detail"]["summary_status"] == "summary_missing"
         assert snapshot["action_preview"]["preview"]["code"] == "protected_atom"
 
-        assert client.release("req1")["status"] == "released"
+        assert client.preview_hitl("req1", {"block_levels": {"a1": "L1_PREVIEW"}})["status"] == "ok"
+        assert client.release("req1", {"pinned_atoms": ["a1"]})["status"] == "released"
         assert client.use_auto("req1")["action"] == "use_auto"
         assert client.cancel("req1")["action"] == "fallback_transparent"
     finally:
@@ -210,6 +218,9 @@ def test_client_fetches_live_snapshot_and_actions() -> None:
 
     assert ("GET", "/_api/tui/overview") in calls
     assert ("POST", "/_api/hitl/req1/cancel") in calls
+    assert posted["action_preview"]["to_depth"] == "omit"
+    assert posted["hitl_preview"]["block_levels"]["a1"] == "L1_PREVIEW"
+    assert posted["release"]["pinned_atoms"] == ["a1"]
 
 
 def test_client_prefers_backend_selected_pending_request() -> None:
@@ -430,11 +441,151 @@ def test_hitl_review_renders_decision_and_readable_block_gists() -> None:
     rendered = _render_text(state, 140, 40)
 
     assert "decision" in rendered
-    assert "Enter apply plan" in rendered
+    assert "Enter release draft" in rendered
     assert "x original" in rendered
     assert "gist" in rendered
     assert "selected block" in rendered
     assert "omit preview" in rendered
+
+
+def test_hitl_draft_sets_depth_and_builds_release_body() -> None:
+    state = _lego_state()
+    state.selected_block_index = 1
+
+    assert state.set_selected_depth("summary") is True
+
+    assert state.draft_dirty_count() == 1
+    body = state.draft_body()
+    assert body["block_levels"] == {"a_free": "L2_SUMMARY"}
+    assert body["operations"] == [
+        {"op": "SET_LEVEL", "atom_id": "a_free", "args": {"level": "L2_SUMMARY"}}
+    ]
+
+
+def test_hitl_draft_rejects_unavailable_depth_without_polluting_body() -> None:
+    state = _lego_state(summary_available=False)
+    state.selected_block_index = 1
+
+    assert state.set_selected_depth("summary") is False
+
+    assert state.draft_dirty_count() == 0
+    assert state.draft_body()["block_levels"] == {}
+    draft = state.active_draft()
+    assert draft is not None
+    assert draft.rejected_action == {
+        "block_id": "a_free",
+        "requested_depth": "summary",
+        "code": "summary_missing",
+    }
+
+
+def test_hitl_draft_pin_omit_and_release_body_are_sent() -> None:
+    state = _lego_state()
+    state.selected_block_index = 1
+    source = _RecordingSource()
+
+    state.dispatch_key("p")
+    assert state.draft_body()["pinned_atoms"] == ["a_free"]
+    state.dispatch_key("p")
+    assert state.draft_body()["pinned_atoms"] == []
+
+    state.dispatch_key("o", source)
+    assert state.draft_body()["omitted_atoms"] == ["a_free"]
+
+    state.dispatch_key("enter")
+    state.dispatch_key("y", source)
+
+    assert source.release_body["omitted_atoms"] == ["a_free"]
+    assert source.release_body["pinned_atoms"] == []
+
+
+def test_hitl_draft_rejects_unsafe_omit_and_keeps_draft_clean() -> None:
+    state = _lego_state()
+    state.selected_block_index = 1
+    source = _RecordingSource(omit_code="omit_schema_uncertain")
+
+    state.dispatch_key("o", source)
+
+    assert state.draft_dirty_count() == 0
+    assert state.draft_body()["omitted_atoms"] == []
+    assert "omit_schema_uncertain" in state.status
+
+
+def test_hitl_draft_rejects_protected_depth_downgrade() -> None:
+    state = _lego_state()
+    state.selected_block_index = 0
+
+    state.dispatch_key("v")
+
+    assert state.draft_dirty_count() == 0
+    assert state.draft_body()["block_levels"] == {}
+    assert "protected_atom" in state.status
+
+
+def test_hitl_preview_failure_preserves_local_draft() -> None:
+    state = _lego_state()
+    state.selected_block_index = 1
+    source = _RecordingSource(preview_error=RuntimeError("preview unavailable"))
+    state.dispatch_key("v")
+    before = state.draft_body()
+
+    state.dispatch_key("P", source)
+
+    assert state.draft_body() == before
+    assert state.draft_dirty_count() == 1
+    assert "preview unavailable" in state.last_error
+
+
+def test_hitl_release_failure_preserves_local_draft() -> None:
+    state = _lego_state()
+    state.selected_block_index = 1
+    source = _RecordingSource(release_error=RuntimeError("release failed"))
+    state.dispatch_key("v")
+    before = state.draft_body()
+
+    state.dispatch_key("enter")
+    state.dispatch_key("y", source)
+
+    assert state.draft_body() == before
+    assert state.draft_dirty_count() == 1
+    assert "release failed" in state.last_error
+
+
+def test_hitl_render_shows_dirty_count_and_preview_status() -> None:
+    state = _lego_state()
+    state.selected_block_index = 1
+    state.dispatch_key("v")
+
+    rendered = _render_text(state, 140, 40)
+
+    assert "hitl assembly editor" in rendered
+    assert "1 dirty" in rendered
+    assert "preview dirty" in rendered
+    assert "* " in rendered or "*-" in rendered
+
+
+def test_live_source_release_uses_edited_draft_body() -> None:
+    captured: dict[str, dict] = {}
+
+    class Client:
+        def release(self, request_id: str, body: dict) -> dict:
+            captured["release"] = {"request_id": request_id, "body": body}
+            return {"status": "released"}
+
+        def use_auto(self, request_id: str) -> dict:
+            return {"status": "released", "request_id": request_id}
+
+        def cancel(self, request_id: str) -> dict:
+            return {"status": "cancelled", "request_id": request_id}
+
+    state = _lego_state()
+    state.selected_block_index = 1
+    state.dispatch_key("v")
+
+    result = LiveDataSource(Client()).perform_action("release", state)
+
+    assert result["status"] == "released"
+    assert captured["release"]["body"]["block_levels"] == {"a_free": "L1_PREVIEW"}
 
 
 def test_hitl_selected_block_shows_summary_error_detail() -> None:
@@ -521,3 +672,121 @@ def test_demo_fixture_is_stable_copy() -> None:
 
 def _json(data: dict) -> httpx.Response:
     return httpx.Response(200, json=data)
+
+
+def json_body(request: httpx.Request) -> dict:
+    return json.loads(request.content.decode() or "{}")
+
+
+def _lego_state(*, summary_available: bool = True) -> TuiState:
+    available = ["full", "preview", "metadata", "stub", "omit"]
+    summary_status = "summary_missing"
+    if summary_available:
+        available = ["full", "summary", "preview", "metadata", "stub", "omit"]
+        summary_status = "ready"
+    state = TuiState(screen="hitl")
+    state.snapshot_data = {
+        "overview": {"proxy": {"status": "running"}, "counters": {}, "summary_workers": {}},
+        "context_cache": {"window": {}, "cache": {}, "mix": {}, "outside": {}},
+        "health": {"status": "ok"},
+        "requests": {"selected_request_id": "req1", "requests": [{"request_id": "req1"}]},
+        "hitl_review": {
+            "request_id": "req1",
+            "plan_id": "plan1",
+            "budget": {"payload_tokens": 200, "context_window": 1000, "saved_tokens": 0},
+            "cache": {"risk": "cache_risk_unknown"},
+            "blocks": [
+                {
+                    "block_id": "a_prot",
+                    "resolved_atom_ids": ["a_prot"],
+                    "title": "System",
+                    "depth": "full",
+                    "selected_depth": "full",
+                    "tokens": 100,
+                    "summary_status": "summary_missing",
+                    "protected": True,
+                    "available_depths": ["full"],
+                    "token_cost_by_depth": {"full": 100, "preview": 10, "omit": 0},
+                },
+                {
+                    "block_id": "a_free",
+                    "resolved_atom_ids": ["a_free"],
+                    "title": "History",
+                    "depth": "full",
+                    "selected_depth": "full",
+                    "tokens": 100,
+                    "summary_status": summary_status,
+                    "protected": False,
+                    "available_depths": available,
+                    "token_cost_by_depth": {
+                        "full": 100,
+                        "summary": 30,
+                        "preview": 12,
+                        "metadata": 8,
+                        "stub": 4,
+                        "omit": 0,
+                    },
+                    "gist": "editable history",
+                },
+            ],
+        },
+        "block_detail": {
+            "block_id": "a_free",
+            "summary_status": summary_status,
+            "token_cost_by_depth": {
+                "full": 100,
+                "summary": 30,
+                "preview": 12,
+                "metadata": 8,
+                "stub": 4,
+                "omit": 0,
+            },
+        },
+        "action_preview": {"preview": {"status": "ok"}},
+    }
+    return state
+
+
+class _RecordingSource(DemoDataSource):
+    def __init__(
+        self,
+        *,
+        omit_code: str | None = None,
+        preview_error: Exception | None = None,
+        release_error: Exception | None = None,
+    ) -> None:
+        self.omit_code = omit_code
+        self.preview_error = preview_error
+        self.release_error = release_error
+        self.release_body: dict = {}
+
+    def preview_block_depth(
+        self,
+        request_id: str,
+        block_id: str,
+        *,
+        from_depth: str,
+        to_depth: str,
+    ) -> dict:
+        if self.omit_code:
+            return {
+                "preview": {
+                    "status": "rejected",
+                    "code": self.omit_code,
+                    "effective_depth": from_depth,
+                }
+            }
+        return {"preview": {"status": "ok", "code": None, "effective_depth": to_depth}}
+
+    def preview_draft(self, request_id: str, body: dict) -> dict:
+        if self.preview_error is not None:
+            raise self.preview_error
+        return {"status": "ok", "estimated_tokens_saved": 88, "changed_atoms": ["a_free"]}
+
+    def perform_action(self, action: str, state: TuiState) -> dict:
+        if action == "release":
+            if self.release_error is not None:
+                raise self.release_error
+            self.release_body = state.draft_body()
+            return {"status": "released"}
+        return super().perform_action(action, state)

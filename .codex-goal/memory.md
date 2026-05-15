@@ -35,6 +35,13 @@ Facts, constraints, and context that must survive compaction or new sessions.
   `summary_missing`, `summary_stale`, `rewrite_unavailable`,
   `fallback_transparent`, `cache_risk_unknown`, `store_unavailable`,
   `upstream_error`, `omit_schema_uncertain`, and `protected_atom`.
+- HITL Assembly Lego Editor source of truth is
+  `docs/assembly-lego-editor-design.md`.
+- The Lego editor must release the edited local draft body, not an empty body
+  or unchanged proposed recipe.
+- Omit edits must use deterministic materializer safety validation and must not
+  allow protected atom removal.
+- TUI render code still must not import backend domain models or perform I/O.
 
 ## Current Baseline
 

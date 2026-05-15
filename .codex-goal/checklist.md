@@ -26,6 +26,16 @@ baseline commit `f8eaf24`.
 | F5 | Follow-up Finding 1: live Raw view shows real raw payload when `raw_state=available`, without breaking demo mode or moving I/O into render code. | review finding 1 | `ctxpress/tui/client.py`; `ctxpress/tui/render.py`; existing `/_api/turns/{id}/messages` endpoint | `test_live_raw_view_fetches_full_inspector_raw_payload`; render no-I/O static test; required targeted suite | complete |
 | F6 | Follow-up Finding 2: request and HITL block lists window around the selected item, keep selection visible, show range/scroll hints, and clamp correctly after filtering. | review finding 2 | `ctxpress/tui/render.py`; `tests/test_tui.py` | `test_long_request_list_keeps_selected_request_visible`; `test_long_hitl_block_list_keeps_selected_block_visible`; required targeted suite | complete |
 | F7 | Follow-up commit exists with message `fix tui raw view and list scrolling`. | follow-up objective | git commit | `git log -1 --oneline` | complete |
+| H1 | HITL Assembly Lego Editor can select a pending HITL request and edit block depth choices. | HITL Assembly Lego Editor Goal; assembly lego design | `ctxpress/tui/state.py`; `ctxpress/tui/render.py`; `ctxpress/tui/client.py` | `test_hitl_draft_sets_depth_and_builds_release_body`; `test_live_source_release_uses_edited_draft_body`; live smoke | complete |
+| H2 | Unavailable depth choices are explicitly rejected and do not pollute the local draft body. | assembly lego design acceptance item 2 | `ctxpress/tui/state.py`; `ctxpress/tui/render.py` | `test_hitl_draft_rejects_unavailable_depth_without_polluting_body` | complete |
+| H3 | Pin/unpin affects the draft body and the release body. | assembly lego design acceptance item 3 | `ctxpress/tui/state.py`; `ctxpress/web/routes.py` | `test_hitl_draft_pin_omit_and_release_body_are_sent`; `test_release_pinned_atom_forces_l3` | complete |
+| H4 | Omit/restore uses materializer safety validation and rejects unsafe/protected omissions. | assembly lego design acceptance item 4; AGENTS deterministic materializer invariant | `ctxpress/web/routes.py`; `ctxpress/recipe/materializer.py`; `ctxpress/proxy/server.py` | `test_hitl_draft_rejects_unsafe_omit_and_keeps_draft_clean`; `test_pending_preview_rejects_protected_omit`; `test_release_rejects_protected_omit`; live smoke | complete |
+| H5 | TUI displays dirty count, draft token delta, preview status, effective draft depth, and rejected action details. | assembly lego design acceptance item 5 | `ctxpress/tui/render.py`; `ctxpress/tui/state.py` | `test_hitl_render_shows_dirty_count_and_preview_status`; `test_hitl_draft_rejects_protected_depth_downgrade` | complete |
+| H6 | `POST /_api/hitl/{id}/preview` accepts TUI draft bodies and returns aggregate edited preview. | assembly lego design acceptance item 6 | `ctxpress/web/routes.py`; `ctxpress/tui/client.py` | `test_pending_preview_accepts_tui_draft_omit`; live smoke | complete |
+| H7 | Confirmed `Enter` release submits edited draft body, not an empty body or unchanged proposed recipe. | HITL Assembly Lego Editor Goal; assembly lego design acceptance item 7 | `ctxpress/tui/state.py`; `ctxpress/tui/client.py`; `ctxpress/web/routes.py` | `test_live_source_release_uses_edited_draft_body`; `test_release_carries_tui_draft_omitted_atoms`; live smoke | complete |
+| H8 | Release failure preserves the local draft and surfaces an error. | assembly lego design acceptance item 8 | `ctxpress/tui/state.py` | `test_hitl_release_failure_preserves_local_draft` | complete |
+| H9 | Protected/system blocks cannot be dangerously downgraded or omitted. | assembly lego design acceptance item 9; AGENTS invariants | `ctxpress/tui/state.py`; `ctxpress/web/routes.py` | `test_hitl_draft_rejects_protected_depth_downgrade`; `test_release_protected_downgrade`; `test_pending_preview_rejects_protected_omit`; `test_release_rejects_protected_omit` | complete |
+| H10 | Tests cover state reducer, client body, render dirty state, backend preview, and backend release. | assembly lego design acceptance item 10 | `tests/test_tui.py`; `tests/test_web_routes.py` | targeted and full pytest | complete |
 
 ## Constraints
 
@@ -42,6 +52,7 @@ baseline commit `f8eaf24`.
 | C9 | TUI interfaces remain dense, operational, and inspectable. | AGENTS.md frontend/TUI guidance; style guide | render smoke review and tests | complete |
 | C10 | Missing summaries/raw/rewrite/cache-risk states are explicit and never faked. | AGENTS.md; RFC0005 | demo fixture/render tests and endpoint tests | complete |
 | C11 | Dangerous actions require a confirmation overlay. | TUI agent | state/action tests | complete |
+| C12 | HITL Lego backend changes are additive and do not require client SDK/plugin changes. | AGENTS.md; assembly lego design | Git diff inspection; full regression suite | complete |
 
 ## Tests
 
@@ -59,6 +70,13 @@ baseline commit `f8eaf24`.
 | `git diff --check` | Follow-up whitespace/diff sanity | passed with no output | `.codex-goal/evidence.md` |
 | `.venv/bin/ctxpress tui --demo --once --size 100x30` | Follow-up demo smoke | passed, rendered compact overview with request range hint | `.codex-goal/evidence.md` |
 | `.venv/bin/pytest -q` | Follow-up full Python regression suite | `544 passed, 2 warnings in 48.97s` | `.codex-goal/evidence.md` |
+| `.venv/bin/pytest -q tests/test_tui.py tests/test_web_routes.py -q` | HITL Lego focused TUI/backend validation | `138 passed` | `.codex-goal/evidence.md` |
+| `.venv/bin/pytest -q tests/test_architecture_contracts.py tests/test_sqlite_store.py tests/test_recipe_model.py tests/test_hold.py` | Recipe/materializer/store compatibility after `omitted_atoms` | `85 passed in 1.09s` | `.codex-goal/evidence.md` |
+| `.venv/bin/python -m ctxpress.cli tui --demo --once --size 120x32` | HITL Lego demo smoke baseline | passed, rendered demo overview and required states | `.codex-goal/evidence.md` |
+| `.venv/bin/python -c '...'` | HITL Lego live backend smoke with held request, edited preview, and edited omit release | `live-smoke ok blocks=2 saved=100 omitted=['a_free']` | `.codex-goal/evidence.md` |
+| `.venv/bin/ruff check ctxpress/ tests/` | HITL Lego lint baseline | `All checks passed!` | `.codex-goal/evidence.md` |
+| `.venv/bin/ruff format --check ctxpress/ tests/` | HITL Lego format baseline | `87 files already formatted` | `.codex-goal/evidence.md` |
+| `.venv/bin/pytest -q` | HITL Lego full Python regression suite | `565 passed, 2 warnings in 50.31s` | `.codex-goal/evidence.md` |
 
 ## Completion Audit
 

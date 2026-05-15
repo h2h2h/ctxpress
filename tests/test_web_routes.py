@@ -561,7 +561,7 @@ def test_tui_dto_endpoints_for_completed_turn():
     assert detail.status_code == 200
     detail_data = detail.json()
     assert detail_data["block_id"] == block_id
-    assert detail_data["summary_status"] == "summary_missing"
+    assert detail_data["summary_status"] == "summary_unavailable"
     assert detail_data["cache_risk"] == "cache_risk_unknown"
     assert detail_data["source_refs"]
 
@@ -657,12 +657,12 @@ def test_tui_action_preview_rejects_unavailable_summary_depth():
     assert r.status_code == 200
     preview = r.json()["preview"]
     assert preview["status"] == "rejected"
-    assert preview["code"] == "summary_missing"
+    assert preview["code"] == "summary_unavailable"
     assert preview["requested_depth"] == "summary"
     assert preview["effective_depth"] == "full"
     assert preview["tokens_after"] == preview["tokens_before"]
     assert preview["estimated_tokens_saved"] == 0
-    assert "summary_missing" in preview["warnings"]
+    assert "summary_unavailable" in preview["warnings"]
 
 
 def test_tui_action_preview_rejects_unsafe_tool_use_omit():
@@ -808,8 +808,13 @@ def test_tui_hitl_review_dto_from_pending_review():
     blocks = {block["block_id"]: block for block in data["blocks"]}
     assert blocks[ready_atom_id]["status"] == "ready"
     assert blocks[ready_atom_id]["gist"] == "Runtime ready HITL summary."
+    assert blocks[ready_atom_id]["resolved_atom_ids"] == [ready_atom_id]
+    assert "summary" in blocks[ready_atom_id]["available_depths"]
+    assert blocks[ready_atom_id]["token_cost_by_depth"]["summary"] > 0
+    assert blocks[ready_atom_id]["source_refs"]
     assert blocks[unavailable_atom_id]["status"] == "summary_error"
     assert blocks[unavailable_atom_id]["summary_error"] == "HTTP 429: rate limited"
+    assert blocks[unavailable_atom_id]["protected"] is True
 
     detail = c.get(f"/_api/tui/blocks/{unavailable_atom_id}?request_id=req_pending")
     assert detail.status_code == 200
@@ -2999,6 +3004,86 @@ async def test_pending_preview_reflects_current_edit(hitl_client):
 
 
 @pytest.mark.asyncio
+async def test_pending_preview_accepts_tui_draft_omit(hitl_client):
+    import httpx
+
+    c, bus, store, app = hitl_client
+    coordinator = app.state.coordinator
+    review = _review_for_hold("d_preview_omit")
+    proposed = review.proposed_recipe
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as ac:
+        hold_task = asyncio.ensure_future(
+            coordinator.hold("d_preview_omit", "s1", None, proposed, timeout_s=5.0, review=review)
+        )
+        await asyncio.sleep(0.05)
+
+        r = await ac.post(
+            "/_api/hitl/d_preview_omit/preview",
+            json={
+                "block_levels": {},
+                "pinned_atoms": [],
+                "omitted_atoms": ["a_free"],
+                "operations": [],
+            },
+        )
+
+        assert r.status_code == 200
+        data = r.json()
+        assert data["status"] == "ok"
+        assert data["omitted_atoms"] == ["a_free"]
+        assert data["changed_atoms"] == ["a_free"]
+        assert data["rewritten_request"]["messages"] == []
+        assert data["estimated_tokens_saved"] > 0
+
+        coordinator.cancel("d_preview_omit", proposed)
+        await hold_task
+
+
+@pytest.mark.asyncio
+async def test_pending_preview_rejects_protected_omit(hitl_client):
+    import httpx
+
+    c, bus, store, app = hitl_client
+    coordinator = app.state.coordinator
+    review = _review_for_hold("d_preview_protected_omit")
+    proposed = review.proposed_recipe
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as ac:
+        hold_task = asyncio.ensure_future(
+            coordinator.hold(
+                "d_preview_protected_omit",
+                "s1",
+                None,
+                proposed,
+                timeout_s=5.0,
+                review=review,
+            )
+        )
+        await asyncio.sleep(0.05)
+
+        r = await ac.post(
+            "/_api/hitl/d_preview_protected_omit/preview",
+            json={
+                "block_levels": {},
+                "pinned_atoms": [],
+                "omitted_atoms": ["a_prot"],
+                "operations": [],
+            },
+        )
+
+        assert r.status_code == 400
+        assert r.json()["code"] == "protected_atom"
+
+        coordinator.cancel("d_preview_protected_omit", proposed)
+        await hold_task
+
+
+@pytest.mark.asyncio
 async def test_pending_preview_l2_uses_runtime_ready_summary(hitl_client):
     import httpx
 
@@ -3262,6 +3347,75 @@ async def test_release_success(hitl_client):
         result = await hold_task
         assert result.metadata.source == "hitl_user"
         assert result.request_id == "rel1"
+
+
+@pytest.mark.asyncio
+async def test_release_carries_tui_draft_omitted_atoms(hitl_client):
+    import httpx
+
+    c, bus, store, app = hitl_client
+    coordinator = app.state.coordinator
+    review = _review_for_hold("rel_omit")
+    proposed = review.proposed_recipe
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as ac:
+        hold_task = asyncio.ensure_future(
+            coordinator.hold("rel_omit", "s1", None, proposed, timeout_s=5.0, review=review)
+        )
+        await asyncio.sleep(0.05)
+
+        r = await ac.post(
+            "/_api/hitl/rel_omit/release",
+            json={
+                "block_levels": {"a_free": "L1_PREVIEW"},
+                "pinned_atoms": [],
+                "omitted_atoms": ["a_free"],
+                "operations": [],
+            },
+        )
+        assert r.status_code == 200
+
+        result = await hold_task
+        assert result.metadata.source == "hitl_user"
+        assert result.block_levels[AtomId("a_free")] == Level.L1_PREVIEW
+        assert result.omitted_atoms == {AtomId("a_free")}
+
+
+@pytest.mark.asyncio
+async def test_release_rejects_protected_omit(hitl_client):
+    import httpx
+
+    c, bus, store, app = hitl_client
+    coordinator = app.state.coordinator
+    review = _review_for_hold("rel_protected_omit")
+    proposed = review.proposed_recipe
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as ac:
+        hold_task = asyncio.ensure_future(
+            coordinator.hold(
+                "rel_protected_omit", "s1", None, proposed, timeout_s=5.0, review=review
+            )
+        )
+        await asyncio.sleep(0.05)
+
+        r = await ac.post(
+            "/_api/hitl/rel_protected_omit/release",
+            json={
+                "block_levels": {},
+                "pinned_atoms": [],
+                "omitted_atoms": ["a_prot"],
+                "operations": [],
+            },
+        )
+        assert r.status_code == 400
+        assert r.json()["code"] == "protected_atom"
+
+        coordinator.cancel("rel_protected_omit", proposed)
+        await hold_task
 
 
 @pytest.mark.asyncio

@@ -94,6 +94,28 @@ class TuiClient:
     def release(self, request_id: str, body: JsonDict | None = None) -> JsonDict:
         return self.post_json(f"/_api/hitl/{request_id}/release", body or {})
 
+    def preview_hitl(self, request_id: str, body: JsonDict) -> JsonDict:
+        return self.post_json(f"/_api/hitl/{request_id}/preview", body)
+
+    def action_preview(
+        self,
+        *,
+        request_id: str,
+        block_id: str,
+        from_depth: str,
+        to_depth: str,
+    ) -> JsonDict:
+        return self.post_json(
+            "/_api/tui/action-preview",
+            {
+                "request_id": request_id,
+                "action": "set_depth",
+                "target_block_id": block_id,
+                "from_depth": from_depth,
+                "to_depth": to_depth,
+            },
+        )
+
     def use_auto(self, request_id: str) -> JsonDict:
         return self.post_json(f"/_api/hitl/{request_id}/use-auto", {})
 
@@ -108,15 +130,11 @@ class TuiClient:
 
     def _maybe_preview(self, request_id: str, block_id: str) -> JsonDict:
         try:
-            return self.post_json(
-                "/_api/tui/action-preview",
-                {
-                    "request_id": request_id,
-                    "action": "set_depth",
-                    "target_block_id": block_id,
-                    "from_depth": "full",
-                    "to_depth": "omit",
-                },
+            return self.action_preview(
+                request_id=request_id,
+                block_id=block_id,
+                from_depth="full",
+                to_depth="omit",
             )
         except TuiClientError as exc:
             return {"error": exc.message, "code": "store_unavailable", "endpoint": exc.endpoint}

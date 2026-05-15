@@ -95,6 +95,7 @@ def materialize_recipe_payload(
     summaries: dict[AtomId, str] | None = None,
     *,
     plan_id: str | None = None,
+    omitted_atom_ids: Iterable[AtomId] = (),
     metadata: dict[str, object] | None = None,
 ) -> MaterializedPayload:
     return _materialize_payload(
@@ -105,6 +106,7 @@ def materialize_recipe_payload(
         counter,
         summaries=summaries,
         plan_id=plan_id,
+        omitted_atom_ids=tuple(recipe.omitted_atoms) or tuple(omitted_atom_ids),
         metadata=metadata,
     )
 
@@ -413,6 +415,7 @@ def _recipe_hash(recipe: Recipe) -> str:
         "base_request_id": recipe.base_request_id,
         "block_levels": {str(k): v.name for k, v in sorted(recipe.block_levels.items())},
         "pinned_atoms": sorted(str(atom_id) for atom_id in recipe.pinned_atoms),
+        "omitted_atoms": sorted(str(atom_id) for atom_id in recipe.omitted_atoms),
     }
     digest = hashlib.sha256(_stable_json(payload).encode()).hexdigest()[:24]
     return f"sha256:plan:{digest}"

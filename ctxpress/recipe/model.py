@@ -83,6 +83,7 @@ class Recipe:
     block_levels: dict[AtomId, Level]
     metadata: RecipeMetadata
     pinned_atoms: set[AtomId] = field(default_factory=set)
+    omitted_atoms: set[AtomId] = field(default_factory=set)
     operations: list[RecipeOp] = field(default_factory=list)
 
 
@@ -198,5 +199,6 @@ class AssemblyPlan:
                 apply_status="not_applied",
             ),
             pinned_atoms=set(compat.pinned_atoms),
+            omitted_atoms=set(compat.omitted_atom_ids),
             operations=[],
         )

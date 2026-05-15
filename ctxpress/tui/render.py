@@ -618,12 +618,15 @@ def _hitl_panel(state: TuiState) -> Panel:
     if not review:
         return _panel(
             Text("No HITL review selected.", style=THEME.warning_fg),
-            title="hitl review",
+            title="hitl editor",
             border_style=THEME.warning_fg,
         )
     budget = as_dict(review.get("budget"))
     cache = as_dict(review.get("cache"))
     usage_ratio = _ratio(budget.get("payload_tokens"), budget.get("context_window"))
+    dirty_count = state.draft_dirty_count()
+    token_delta = state.draft_token_delta()
+    delta_style = THEME.proc_misc if token_delta <= 0 else THEME.warning_fg
     header = Group(
         Text.assemble(
             _label("paused"),
@@ -643,6 +646,14 @@ def _hitl_panel(state: TuiState) -> Panel:
             _muted("  "),
             meter(usage_ratio, 12),
         ),
+        Text.assemble(
+            _label("draft"),
+            _value(f"{dirty_count} dirty", THEME.warning_fg if dirty_count else THEME.graph_text),
+            _muted("  delta "),
+            _value(f"{token_delta:+d}", delta_style),
+            _muted("  preview "),
+            badge(state.draft_preview_status()),
+        ),
     )
     return _panel(
         Group(
@@ -652,11 +663,12 @@ def _hitl_panel(state: TuiState) -> Panel:
             _block_detail_panel(state),
             _action_preview_panel(state),
             Text(
-                "↑/↓ or j/k block  Enter apply plan  u accept auto  x send original",
+                "j/k block  Space cycle  f/s/v/m/t depth  o omit  p pin  r reset  "
+                "P preview  Enter release",
                 style=THEME.graph_text,
             ),
         ),
-        title="hitl review",
+        title="hitl assembly editor",
         border_style=THEME.traffic_box,
     )
 
@@ -667,7 +679,7 @@ def _hitl_decision_panel(review: dict[str, Any]) -> Panel:
     can_auto = actions.get("can_use_auto", True)
     can_original = actions.get("can_fallback_transparent", True)
     pieces = [
-        _action_choice("Enter", "apply plan", can_apply, THEME.proc_misc),
+        _action_choice("Enter", "release draft", can_apply, THEME.proc_misc),
         Text("  "),
         _action_choice("u", "auto", can_auto, THEME.assembly_box),
         Text("  "),
@@ -691,27 +703,40 @@ def _hitl_blocks_table(state: TuiState) -> Table:
     table = Table(box=box.SIMPLE, expand=True)
     table.add_column("", width=1)
     table.add_column("block", ratio=2, min_width=18, overflow="ellipsis", no_wrap=True)
-    table.add_column("keep", width=8, no_wrap=True)
+    table.add_column("flags", width=5, no_wrap=True)
+    table.add_column("draft", width=8, no_wrap=True)
     table.add_column("tokens", width=7, justify="right", no_wrap=True)
     table.add_column("summary", width=16, overflow="ellipsis", no_wrap=True)
     table.add_column("risk", width=12, overflow="ellipsis", no_wrap=True)
     table.add_column("gist", ratio=3, overflow="ellipsis")
     blocks = state.hitl_blocks()
+    draft = state.active_draft()
     start, end, selected = _window_for_selection(len(blocks), state.selected_block_index, 8)
     for idx, row in enumerate(blocks[start:end], start=start):
+        block_id = str(row.get("block_id") or "")
+        effective = state.effective_block_depth(row)
+        flags = ""
+        if draft is not None:
+            if block_id in draft.depth_overrides or block_id in draft.omitted_blocks:
+                flags += "*"
+            if block_id in draft.pinned_blocks:
+                flags += "P"
+            if block_id in draft.omitted_blocks:
+                flags += "O"
         style = f"bold {THEME.selected_fg} on {THEME.selected_bg}" if idx == selected else ""
         table.add_row(
             ">" if idx == selected else " ",
             clip(row.get("title") or row.get("block_id"), 36),
-            str(row.get("depth", "")),
+            flags or "-",
+            effective,
             tokens(row.get("tokens")),
-            str(row.get("status", "")),
+            str(row.get("summary_status") or row.get("status") or ""),
             str(row.get("cache_risk", "")),
             clip(row.get("gist"), 72),
             style=style,
         )
     if not blocks:
-        table.add_row("", "no pending blocks", "", "", "", "", "")
+        table.add_row("", "no pending blocks", "", "", "", "", "", "")
     table.caption = _position_hint(start, end, len(blocks))
     return table
 
@@ -719,11 +744,16 @@ def _hitl_blocks_table(state: TuiState) -> Table:
 def _block_detail_panel(state: TuiState) -> Panel:
     detail = as_dict(state.snapshot_data.get("block_detail"))
     selected = _selected_hitl_block_row(state)
-    costs = as_dict(detail.get("token_cost_by_depth"))
-    selected_depth = detail.get("selected_depth") or selected.get("depth")
+    costs = as_dict(selected.get("token_cost_by_depth")) or as_dict(
+        detail.get("token_cost_by_depth")
+    )
+    selected_depth = state.effective_block_depth(selected)
     title = detail.get("title") or selected.get("title") or detail.get("block_id")
-    gist = selected.get("gist") or detail.get("rationale") or ""
+    gist = selected.get("gist") or detail.get("gist") or detail.get("rationale") or ""
     summary_error = selected.get("summary_error") or detail.get("summary_error")
+    available = as_list(selected.get("available_depths")) or as_list(detail.get("available_depths"))
+    draft = state.active_draft()
+    rejected = as_dict(draft.rejected_action) if draft is not None else {}
     lines = [
         Text.assemble(
             _label("block"),
@@ -733,20 +763,35 @@ def _block_detail_panel(state: TuiState) -> Panel:
         ),
         Text.assemble(
             _label("summary"),
-            badge(detail.get("summary_status")),
+            badge(
+                selected.get("summary_status")
+                or selected.get("status")
+                or detail.get("summary_status")
+            ),
             _muted("  cache "),
-            badge(detail.get("cache_risk")),
+            badge(selected.get("cache_risk") or detail.get("cache_risk")),
         ),
         Text.assemble(
             _label("flags"),
             _value(
-                "protected" if detail.get("protected") else "editable",
-                _state_color("protected" if detail.get("protected") else "ok"),
+                "protected" if selected.get("protected") or detail.get("protected") else "editable",
+                _state_color(
+                    "protected" if selected.get("protected") or detail.get("protected") else "ok"
+                ),
             ),
             _muted("  refs "),
-            _value(str(len(as_list(detail.get("source_refs")))), THEME.graph_text),
+            _value(
+                str(
+                    len(as_list(selected.get("source_refs")) or as_list(detail.get("source_refs")))
+                ),
+                THEME.graph_text,
+            ),
         ),
         Text.assemble(_label("gist"), _value(clip(gist, 110), THEME.main_fg)),
+        Text(
+            "available " + ", ".join(str(depth) for depth in available or ["unknown"]),
+            style=THEME.graph_text,
+        ),
         Text(
             "cost " + " ".join(f"{key}:{tokens(value)}" for key, value in sorted(costs.items())),
             style=THEME.graph_text,
@@ -759,10 +804,44 @@ def _block_detail_panel(state: TuiState) -> Panel:
                 _value(clip(summary_error, 110), THEME.warning_fg),
             )
         )
+    if rejected:
+        lines.append(
+            Text.assemble(
+                _label("rejected"),
+                _value(
+                    f"{rejected.get('requested_depth')} {rejected.get('code')}",
+                    THEME.warning_fg,
+                ),
+            )
+        )
     return _panel(Group(*lines), title="selected block", border_style=THEME.context_box)
 
 
 def _action_preview_panel(state: TuiState) -> Panel:
+    draft = state.active_draft()
+    if draft is not None and draft.last_preview is not None:
+        preview = draft.last_preview
+        changed = as_list(preview.get("changed_atoms"))
+        lines = [
+            Text.assemble(
+                _label("draft"),
+                badge(preview.get("status") or "ok"),
+                _muted("  saved "),
+                tokens(preview.get("estimated_tokens_saved")),
+            ),
+            Text.assemble(
+                _label("tokens"),
+                tokens(preview.get("original_tokens")),
+                _muted(" -> "),
+                tokens(preview.get("rewritten_tokens")),
+            ),
+            Text.assemble(
+                _label("changed"),
+                _value(clip(", ".join(str(item) for item in changed) or "none", 86)),
+            ),
+        ]
+        return _panel(Group(*lines), title="draft preview", border_style=THEME.compression_box)
+
     preview_root = as_dict(state.snapshot_data.get("action_preview"))
     preview = as_dict(preview_root.get("preview"))
     lines = [
@@ -814,7 +893,8 @@ def _overlay(state: TuiState) -> Panel | None:
         return _panel(
             Text(
                 "Keys: j/k requests, j/k blocks in HITL, tab screen, w/b/r/a inspector views, "
-                "Enter release, u use-auto, x fallback-transparent, / filter, v view, c config."
+                "Space/f/s/v/m/t edit depth, o omit, p pin, P preview, Enter release, "
+                "u use-auto, x fallback-transparent, / filter, v view, c config."
             ),
             title="help",
             border_style=THEME.title,

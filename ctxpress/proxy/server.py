@@ -580,10 +580,27 @@ def _apply_recipe_to_body(
     parsed, fmt_name, atoms, recipe, body_bytes, counter, store=None, config=None
 ):
     from ctxpress.recipe.apply import apply_recipe
+    from ctxpress.recipe.materializer import materialize_recipe_payload
 
     original_tokens = sum(a.tokens for a in atoms)
     try:
         summaries = _summary_map_for_atoms(store, atoms, config)
+        if recipe.omitted_atoms:
+            materialized = materialize_recipe_payload(
+                parsed,
+                fmt_name,
+                atoms,
+                recipe,
+                counter,
+                summaries,
+                omitted_atom_ids=recipe.omitted_atoms,
+            )
+            if materialized.validation.get("status") != "ok":
+                reason = "; ".join(str(err) for err in materialized.validation.get("errors", []))
+                raise RuntimeError(reason or "materialization failed")
+            effective = json.dumps(materialized.payload, ensure_ascii=False).encode("utf-8")
+            saved = int(materialized.diff_summary.get("estimated_tokens_saved", 0))
+            return effective, materialized.token_estimate, saved, False
         result = apply_recipe(
             parsed,
             fmt_name,

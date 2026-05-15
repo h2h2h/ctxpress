@@ -45,6 +45,25 @@
 - Ran follow-up required validation, recommended demo smoke, and full pytest.
 - Committed the follow-up with message `fix tui raw view and list scrolling`.
 - Completed the follow-up checklist audit.
+- Completed HITL Assembly Lego Editor implementation:
+  - Added local draft state/reducer for block depth overrides, pin/unpin,
+    omit/restore, reset, aggregate preview, dirty count, and token delta.
+  - Wired HITL keys: `Space`, `f/s/v/m/t`, `o`, `p`, `r`, `P`, and confirmed
+    `Enter` release.
+  - Updated live TUI client/source so release submits the edited draft body and
+    preview submits the same draft shape to the backend.
+  - Updated Rich HITL screen to render effective draft depth, flags, dirty
+    count, token delta, preview status, available depths, rejected actions, and
+    draft aggregate preview.
+  - Added additive backend support for `Recipe.omitted_atoms`, TUI review block
+    descriptors, omitted-atom preview/release parsing, materializer safety
+    validation, recipe persistence, and proxy materialization of omitted atoms.
+  - Added focused TUI/backend tests for reducer behavior, unavailable depth
+    rejection, pin/omit body generation, release body submission, preview and
+    release failure preservation, protected/unsafe rejection, dirty render state,
+    TUI client bodies, and backend preview/release.
+  - Ran demo smoke, live backend smoke with a held request and edited
+    omit+preview release, targeted tests, Ruff checks, and full pytest.
 
 ## In Progress
 

@@ -1043,6 +1043,7 @@ def _build_rewrite_visibility(
     from ctxpress.observe.tokens import build_counter
     from ctxpress.proxy.formats.detector import get_format
     from ctxpress.recipe.apply import RecipeApplyError, apply_recipe
+    from ctxpress.recipe.materializer import materialize_recipe_payload
 
     counter = build_counter(config.token_counter.type)
     atoms = group_atoms(
@@ -1055,15 +1056,51 @@ def _build_rewrite_visibility(
     )
     try:
         summaries = _summary_map_for_atoms(store, atoms, config)
-        result = apply_recipe(
-            raw,
-            turn.format,
-            atoms,
-            recipe.block_levels,
-            recipe.pinned_atoms,
-            counter,
-            summaries,
-        )
+        if recipe.omitted_atoms:
+            materialized = materialize_recipe_payload(
+                raw,
+                turn.format,
+                atoms,
+                recipe,
+                counter,
+                summaries,
+                omitted_atom_ids=recipe.omitted_atoms,
+            )
+            if materialized.validation.get("status") != "ok":
+                errors = materialized.validation.get("errors") or ["materialization failed"]
+                return {
+                    "applied_recipe": applied_recipe,
+                    "rewrite_diff": None,
+                    "message_diffs": [],
+                    "rewritten_request": None,
+                    "rewritten_view": None,
+                    "rewrite_error": {
+                        "code": str(errors[0]).split(":", 1)[0],
+                        "message": str(errors[0]),
+                    },
+                }
+            rewritten_payload = materialized.payload
+            original_tokens = int(materialized.diff_summary.get("original_tokens", 0))
+            rewritten_tokens = materialized.token_estimate
+            estimated_tokens_saved = int(materialized.diff_summary.get("estimated_tokens_saved", 0))
+            changed_atoms = [str(aid) for aid in materialized.changed_blocks]
+            per_atom_diff = []
+        else:
+            result = apply_recipe(
+                raw,
+                turn.format,
+                atoms,
+                recipe.block_levels,
+                recipe.pinned_atoms,
+                counter,
+                summaries,
+            )
+            rewritten_payload = result.rewritten
+            original_tokens = result.original_tokens
+            rewritten_tokens = result.rewritten_tokens
+            estimated_tokens_saved = result.estimated_tokens_saved
+            changed_atoms = [str(a) for a in result.changed_atoms]
+            per_atom_diff = result.per_atom_diff
     except RecipeApplyError as exc:
         return {
             "applied_recipe": applied_recipe,
@@ -1088,24 +1125,24 @@ def _build_rewrite_visibility(
             },
         }
 
-    rewritten_analysis = PayloadAnalyzer(counter).analyze(result.rewritten, fmt)
+    rewritten_analysis = PayloadAnalyzer(counter).analyze(rewritten_payload, fmt)
     rewritten_message_tokens = _message_tokens_by_index(
         turn.format,
-        result.rewritten,
+        rewritten_payload,
         rewritten_analysis,
     )
-    applied_recipe = _serialize_applied_recipe(recipe, [str(a) for a in result.changed_atoms])
+    applied_recipe = _serialize_applied_recipe(recipe, changed_atoms)
     message_diffs = _build_message_diffs(
         atoms,
-        result.per_atom_diff,
+        per_atom_diff,
         rewritten_message_tokens=rewritten_message_tokens,
     )
     return {
         "applied_recipe": applied_recipe,
         "rewrite_diff": {
-            "original_tokens": result.original_tokens,
-            "rewritten_tokens": result.rewritten_tokens,
-            "estimated_tokens_saved": result.estimated_tokens_saved,
+            "original_tokens": original_tokens,
+            "rewritten_tokens": rewritten_tokens,
+            "estimated_tokens_saved": estimated_tokens_saved,
             "per_atom_diff": [
                 {
                     "atom_id": d.atom_id,
@@ -1114,12 +1151,12 @@ def _build_rewrite_visibility(
                     "rewritten_tokens": d.rewritten_tokens,
                     "changed": d.changed,
                 }
-                for d in result.per_atom_diff
+                for d in per_atom_diff
             ],
         },
         "message_diffs": message_diffs,
-        "rewritten_request": result.rewritten,
-        "rewritten_view": _build_inspector_context(turn, result.rewritten, rewritten_analysis),
+        "rewritten_request": rewritten_payload,
+        "rewritten_view": _build_inspector_context(turn, rewritten_payload, rewritten_analysis),
     }
 
 
@@ -1132,11 +1169,13 @@ def _get_recipe_for_request(store, request_id: str):
 def _changed_atoms_from_recipe(recipe) -> list[str]:
     from ctxpress.recipe.model import Level
 
-    return [
+    changed = [
         str(aid)
         for aid, level in recipe.block_levels.items()
         if level != Level.L3_FULL and aid not in recipe.pinned_atoms
     ]
+    changed.extend(str(aid) for aid in recipe.omitted_atoms)
+    return list(dict.fromkeys(changed))
 
 
 def _serialize_applied_recipe(recipe, changed_atoms: list[str]) -> dict:
@@ -1148,6 +1187,7 @@ def _serialize_applied_recipe(recipe, changed_atoms: list[str]) -> dict:
         "estimated_tokens_in": md.estimated_tokens_in,
         "estimated_tokens_saved": md.estimated_tokens_saved,
         "changed_atoms": changed_atoms,
+        "omitted_atoms": [str(aid) for aid in sorted(recipe.omitted_atoms)],
     }
 
 
@@ -1620,55 +1660,88 @@ def register_hitl_routes(app, config: Config, coordinator, latch) -> None:
 
         from ctxpress.observe.tokens import build_counter
         from ctxpress.recipe.apply import RecipeApplyError, apply_recipe, validate_operations
-        from ctxpress.recipe.model import AtomId, Level
+        from ctxpress.recipe.materializer import materialize_recipe_payload
+        from ctxpress.recipe.model import Level, Recipe, RecipeMetadata
 
         known_atoms = {a.atom_id for a in review.atoms}
-        proposed_levels = dict(review.proposed_recipe.block_levels)
-
-        raw_levels = body.get("block_levels", {})
-        for aid_str, lev_str in raw_levels.items():
-            aid = AtomId(aid_str)
-            if aid not in known_atoms:
-                return JSONResponse(
-                    {"error": f"unknown atom {aid_str}", "code": "unknown_atom"}, 400
-                )
-            try:
-                proposed_levels[aid] = Level[lev_str]
-            except (KeyError, ValueError):
-                return JSONResponse(
-                    {"error": f"invalid level '{lev_str}'", "code": "invalid_recipe"}, 400
-                )
+        proposed_levels, error = _hitl_parse_level_overrides(
+            body, known_atoms, review.proposed_recipe.block_levels
+        )
+        if error is not None:
+            return error
 
         operations = body.get("operations", [])
-        for op in operations:
-            if op.get("op") != "SET_LEVEL":
-                continue
-            op_aid = op.get("atom_id", "")
-            if not op_aid or AtomId(op_aid) not in known_atoms:
-                return JSONResponse(
-                    {"error": f"unknown atom {op_aid}", "code": "unknown_atom"}, 400
-                )
+        error = _hitl_unknown_operation_response(operations, known_atoms)
+        if error is not None:
+            return error
 
-        pinned_raw = body.get("pinned_atoms", [])
-        pinned_set: set[AtomId] = set()
-        for p in pinned_raw:
-            aid = AtomId(p)
-            if aid not in known_atoms:
-                return JSONResponse(
-                    {"error": f"unknown pinned atom {p}", "code": "unknown_atom"}, 400
-                )
-            pinned_set.add(aid)
+        pinned_set, error = _hitl_parse_atom_set(body, ("pinned_atoms",), known_atoms, "pinned")
+        if error is not None:
+            return error
+        omitted_set, error = _hitl_parse_atom_set(
+            body, ("omitted_atoms", "omitted_atom_ids"), known_atoms, "omitted"
+        )
+        if error is not None:
+            return error
+        error = _hitl_validate_omit(review.raw_body, review.format, review.atoms, omitted_set)
+        if error is not None:
+            return error
 
         try:
             effective = validate_operations(operations, proposed_levels)
+            for aid in pinned_set:
+                effective[aid] = Level.L3_FULL
+            counter = build_counter(config.token_counter.type)
+            summaries = _pending_summary_map(app, review, config)
+            if omitted_set:
+                recipe = Recipe(
+                    recipe_id=f"recipe:hitl_preview:{request_id}",
+                    request_id=request_id,
+                    conversation_id=review.conversation_id,
+                    session_id=review.session_id,
+                    base_request_id=request_id,
+                    block_levels=effective,
+                    metadata=RecipeMetadata(
+                        source="dry_run",
+                        proposed_at=time.time(),
+                        finalized_at=None,
+                        estimated_tokens_in=sum(a.tokens for a in review.atoms),
+                        estimated_tokens_saved=0,
+                        apply_status="not_applied",
+                    ),
+                    pinned_atoms=pinned_set,
+                    omitted_atoms=omitted_set,
+                )
+                materialized = materialize_recipe_payload(
+                    review.raw_body,
+                    review.format,
+                    review.atoms,
+                    recipe,
+                    counter,
+                    summaries,
+                    omitted_atom_ids=omitted_set,
+                )
+                if materialized.validation.get("status") != "ok":
+                    return _materializer_error_response(materialized.validation)
+                return {
+                    "request_id": request_id,
+                    "status": "ok",
+                    "original_tokens": materialized.diff_summary["original_tokens"],
+                    "rewritten_tokens": materialized.diff_summary["materialized_tokens"],
+                    "estimated_tokens_saved": materialized.diff_summary["estimated_tokens_saved"],
+                    "changed_atoms": [str(aid) for aid in materialized.changed_blocks],
+                    "omitted_atoms": [str(aid) for aid in sorted(omitted_set)],
+                    "validation": materialized.validation,
+                    "rewritten_request": materialized.payload,
+                }
             result = apply_recipe(
                 review.raw_body,
                 review.format,
                 review.atoms,
                 effective,
                 pinned_set,
-                build_counter(config.token_counter.type),
-                _pending_summary_map(app, review, config),
+                counter,
+                summaries,
             )
         except RecipeApplyError as e:
             return JSONResponse({"error": e.message, "code": e.code}, 400)
@@ -1708,44 +1781,31 @@ def register_hitl_routes(app, config: Config, coordinator, latch) -> None:
             return JSONResponse({"error": "request not pending", "code": "not_pending"}, 404)
 
         from ctxpress.recipe.apply import RecipeApplyError, validate_operations
-        from ctxpress.recipe.model import AtomId, Level, Recipe, RecipeMetadata
+        from ctxpress.recipe.model import Level, Recipe, RecipeMetadata
 
         known_atoms = {a.atom_id for a in review.atoms}
-        proposed_levels = dict(review.proposed_recipe.block_levels)
+        proposed_levels, error = _hitl_parse_level_overrides(
+            body, known_atoms, review.proposed_recipe.block_levels
+        )
+        if error is not None:
+            return error
 
-        raw_levels = body.get("block_levels", {})
-        for aid_str, lev_str in raw_levels.items():
-            aid = AtomId(aid_str)
-            if aid not in known_atoms:
-                return JSONResponse(
-                    {"error": f"unknown atom {aid_str}", "code": "unknown_atom"}, 400
-                )
-            try:
-                proposed_levels[aid] = Level[lev_str]
-            except (KeyError, ValueError):
-                return JSONResponse(
-                    {"error": f"invalid level '{lev_str}'", "code": "invalid_recipe"}, 400
-                )
-
-        pinned_raw = body.get("pinned_atoms", [])
-        pinned_set: set[AtomId] = set()
-        for p in pinned_raw:
-            aid = AtomId(p)
-            if aid not in known_atoms:
-                return JSONResponse(
-                    {"error": f"unknown pinned atom {p}", "code": "unknown_atom"}, 400
-                )
-            pinned_set.add(aid)
+        pinned_set, error = _hitl_parse_atom_set(body, ("pinned_atoms",), known_atoms, "pinned")
+        if error is not None:
+            return error
+        omitted_set, error = _hitl_parse_atom_set(
+            body, ("omitted_atoms", "omitted_atom_ids"), known_atoms, "omitted"
+        )
+        if error is not None:
+            return error
+        error = _hitl_validate_omit(review.raw_body, review.format, review.atoms, omitted_set)
+        if error is not None:
+            return error
 
         operations = body.get("operations", [])
-        for op in operations:
-            if op.get("op") != "SET_LEVEL":
-                continue
-            op_aid = op.get("atom_id", "")
-            if not op_aid or AtomId(op_aid) not in known_atoms:
-                return JSONResponse(
-                    {"error": f"unknown atom {op_aid}", "code": "unknown_atom"}, 400
-                )
+        error = _hitl_unknown_operation_response(operations, known_atoms)
+        if error is not None:
+            return error
         try:
             effective = validate_operations(operations, proposed_levels)
         except RecipeApplyError as e:
@@ -1765,6 +1825,8 @@ def register_hitl_routes(app, config: Config, coordinator, latch) -> None:
         atom_map = {a.atom_id: a for a in review.atoms}
         for aid, lev in effective.items():
             atom = atom_map.get(aid)
+            if aid in omitted_set:
+                continue
             if atom and atom.protected and lev != Level.L3_FULL:
                 return JSONResponse(
                     {
@@ -1787,6 +1849,8 @@ def register_hitl_routes(app, config: Config, coordinator, latch) -> None:
         )
 
         levels_str = "".join(f"{k}:{v.name}" for k, v in sorted(effective.items()))
+        levels_str += "".join(f"|pin:{aid}" for aid in sorted(pinned_set))
+        levels_str += "".join(f"|omit:{aid}" for aid in sorted(omitted_set))
         levels_hash = hashlib.sha256(levels_str.encode()).hexdigest()[:12]
         recipe_id = f"recipe:hitl_user:{request_id}:{levels_hash}"
 
@@ -1806,6 +1870,7 @@ def register_hitl_routes(app, config: Config, coordinator, latch) -> None:
                 apply_status="not_applied",
             ),
             pinned_atoms=pinned_set,
+            omitted_atoms=omitted_set,
             operations=[],
         )
 
@@ -2046,30 +2111,52 @@ def _turn_summary(turn) -> str:
 
 
 def _tui_hitl_review_dto(review, config: Config, app) -> dict:
+    from ctxpress.blocks.descriptors import context_block_from_atom, descriptor_from_atom
+
     block_rows = []
     levels = review.proposed_recipe.block_levels
     summary_statuses = _summary_statuses_for_atoms(app, review.atoms, config)
+    summaries = _summary_map_from_statuses(summary_statuses)
+    if not summaries:
+        summaries = _summary_map_for_atoms(getattr(app.state, "store", None), review.atoms, config)
     for atom in review.atoms:
         level = levels.get(atom.atom_id)
-        depth = "full" if level is None else _depth_value_for_level(level)
         status_entry = summary_statuses.get(str(atom.atom_id), {})
         summary_status, gist = _tui_summary_status_and_gist(
             atom,
             status_entry,
         )
-        block_rows.append(
+        block, refs, _spans = context_block_from_atom(
+            atom,
+            provider_format=review.format,
+            turn_id=review.request_id,
+            raw_available=review.raw_body is not None,
+        )
+        descriptor = descriptor_from_atom(
+            atom,
+            selected_level=level or _level_full(),
+            summary_text=summaries.get(atom.atom_id),
+            summary_status=summary_status,
+        )
+        row = descriptor.as_dict()
+        row.update(
             {
                 "block_id": str(atom.atom_id),
-                "depth": depth,
+                "depth": descriptor.selected_depth.value,
                 "kind": str(atom.kind),
                 "tokens": atom.tokens,
                 "cache_risk": "cache_risk_unknown",
                 "status": summary_status,
                 "summary_error": status_entry.get("error"),
-                "title": str(atom.kind).replace("_", " ").title(),
                 "gist": gist,
+                "resolved_atom_ids": [str(atom.atom_id)],
+                "source_refs": list(block.source_refs),
+                "source_ref_details": [ref.as_dict() for ref in refs],
+                "raw_state": block.raw_state,
+                "pinned": atom.atom_id in review.proposed_recipe.pinned_atoms,
             }
         )
+        block_rows.append(row)
     preview = review.preview or {}
     original = preview.get("total_original_tokens", sum(a.tokens for a in review.atoms))
     rewritten = preview.get("total_rewritten_tokens", original)
@@ -2100,6 +2187,107 @@ def _depth_value_for_level(level) -> str:
     from ctxpress.recipe.model import level_to_depth
 
     return level_to_depth(level).value
+
+
+def _hitl_parse_level_overrides(body: dict, known_atoms: set, base_levels: dict):
+    from ctxpress.recipe.model import AtomId, Level
+
+    proposed_levels = dict(base_levels)
+    raw_levels = body.get("block_levels", {})
+    if not isinstance(raw_levels, dict):
+        return None, JSONResponse(
+            {"error": "block_levels must be an object", "code": "invalid_recipe"}, 400
+        )
+    for aid_str, lev_str in raw_levels.items():
+        aid = AtomId(str(aid_str))
+        if aid not in known_atoms:
+            return None, JSONResponse(
+                {"error": f"unknown atom {aid_str}", "code": "unknown_atom"}, 400
+            )
+        try:
+            proposed_levels[aid] = Level[str(lev_str)]
+        except (KeyError, ValueError):
+            return None, JSONResponse(
+                {"error": f"invalid level '{lev_str}'", "code": "invalid_recipe"},
+                400,
+            )
+    return proposed_levels, None
+
+
+def _hitl_parse_atom_set(body: dict, keys: tuple[str, ...], known_atoms: set, label: str):
+    from ctxpress.recipe.model import AtomId
+
+    result: set[AtomId] = set()
+    for key in keys:
+        raw = body.get(key, [])
+        if raw is None:
+            continue
+        if not isinstance(raw, list):
+            return None, JSONResponse(
+                {"error": f"{key} must be a list", "code": "invalid_recipe"},
+                400,
+            )
+        for value in raw:
+            aid = AtomId(str(value))
+            if aid not in known_atoms:
+                return None, JSONResponse(
+                    {"error": f"unknown {label} atom {value}", "code": "unknown_atom"},
+                    400,
+                )
+            result.add(aid)
+    return result, None
+
+
+def _hitl_unknown_operation_response(operations: object, known_atoms: set):
+    from ctxpress.recipe.model import AtomId
+
+    if not isinstance(operations, list):
+        return JSONResponse(
+            {"error": "operations must be a list", "code": "invalid_operation"}, 400
+        )
+    for op in operations:
+        if not isinstance(op, dict):
+            return JSONResponse(
+                {"error": "operation must be an object", "code": "invalid_operation"},
+                400,
+            )
+        if op.get("op") != "SET_LEVEL":
+            continue
+        op_aid = op.get("atom_id", "")
+        if not op_aid or AtomId(str(op_aid)) not in known_atoms:
+            return JSONResponse(
+                {"error": f"unknown atom {op_aid}", "code": "unknown_atom"},
+                400,
+            )
+    return None
+
+
+def _hitl_validate_omit(raw_body: dict | None, provider_format: str, atoms, omitted_atoms: set):
+    if not omitted_atoms:
+        return None
+    if raw_body is None:
+        return JSONResponse(
+            {"error": "raw request not available for omit preview", "code": "no_raw_request"},
+            404,
+        )
+    from ctxpress.recipe.apply import RecipeApplyError
+    from ctxpress.recipe.materializer import validate_omit_payload_safety
+
+    try:
+        validate_omit_payload_safety(raw_body, provider_format, atoms, omitted_atoms)
+    except RecipeApplyError as exc:
+        code = "protected_atom" if exc.code == "protected_atom_omit" else exc.code
+        return JSONResponse({"error": exc.message, "code": code}, 400)
+    return None
+
+
+def _materializer_error_response(validation: dict):
+    errors = validation.get("errors") if isinstance(validation, dict) else []
+    message = str(errors[0]) if errors else "materialization failed"
+    code = message.split(":", 1)[0] if ":" in message else "invalid_recipe"
+    if code == "protected_atom_omit":
+        code = "protected_atom"
+    return JSONResponse({"error": message, "code": code}, 400)
 
 
 def _unavailable_action_depth_code(descriptor, to_depth: str) -> str | None:

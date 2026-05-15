@@ -33,3 +33,19 @@ files before making TUI architecture choices.
 - Required validation has been run or explicitly explained.
 - Demo and live smoke evidence is recorded in `evidence.md`.
 - `progress.md`, `decisions.md`, and `evidence.md` are current.
+
+## Active Follow-up Goal: HITL Assembly Lego Editor
+
+Implement the HITL Assembly Lego Editor from `docs/agents/goal-prompts.md` and
+`docs/assembly-lego-editor-design.md`.
+
+Acceptance requires the live TUI/backend path to select a pending HITL request,
+edit block-level depth/pin/omit choices in a local draft, preview the edited
+draft plan through `POST /_api/hitl/{id}/preview`, and release the edited draft
+body through `POST /_api/hitl/{id}/release`.
+
+The implementation must not stop at review-only UI or mock behavior. Backend
+changes must remain additive and contract-shaped, render code must remain pure,
+dangerous actions must still require confirmation, and tests/smoke evidence must
+cover the reducer, client body, render dirty state, backend preview/release, and
+failure preservation behavior.
