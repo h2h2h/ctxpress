@@ -209,6 +209,40 @@ def _inspector_rewrite_raw() -> dict:
     }
 
 
+def _anthropic_tool_linkage_raw() -> dict:
+    return {
+        "model": "claude-sonnet-4",
+        "max_tokens": 1024,
+        "system": "You are helpful.",
+        "messages": [
+            {"role": "user", "content": "list the files"},
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "text", "text": "I will inspect the workspace."},
+                    {
+                        "type": "tool_use",
+                        "id": "toolu_1",
+                        "name": "bash",
+                        "input": {"cmd": "ls"},
+                    },
+                ],
+            },
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "toolu_1",
+                        "content": "README.md",
+                    },
+                ],
+            },
+            {"role": "user", "content": "now summarize"},
+        ],
+    }
+
+
 def _recipe_for_inspector(raw: dict, request_id: str, session_id: str, apply_status: str) -> Recipe:
     from ctxpress.blocks.grouper import group_atoms
     from ctxpress.observe.tokens import build_counter
@@ -544,6 +578,48 @@ def test_tui_dto_endpoints_for_completed_turn():
     assert preview.status_code == 200
     assert preview.json()["preview"]["cache_risk"] == "cache_risk_unknown"
 
+    safe_omit_block_id = next(
+        atom["atom_id"]
+        for atom in atoms
+        if not atom["protected"] and atom["json_paths"] == ["/messages/1"]
+    )
+    safe_omit = c.post(
+        "/_api/tui/action-preview",
+        json={
+            "request_id": "req_tui",
+            "action": "set_depth",
+            "target_block_id": safe_omit_block_id,
+            "from_depth": "full",
+            "to_depth": "omit",
+        },
+    )
+    assert safe_omit.status_code == 200
+    safe_preview = safe_omit.json()["preview"]
+    assert safe_preview["status"] == "ok"
+    assert safe_preview["code"] is None
+    assert safe_preview["effective_depth"] == "omit"
+    assert safe_preview["tokens_after"] == 0
+    assert safe_preview["estimated_tokens_saved"] == safe_preview["tokens_before"]
+
+    protected_omit = c.post(
+        "/_api/tui/action-preview",
+        json={
+            "request_id": "req_tui",
+            "action": "set_depth",
+            "target_block_id": block_id,
+            "from_depth": "full",
+            "to_depth": "omit",
+        },
+    )
+    assert protected_omit.status_code == 200
+    protected_preview = protected_omit.json()["preview"]
+    assert protected_preview["status"] == "rejected"
+    assert protected_preview["code"] == "protected_atom"
+    assert protected_preview["effective_depth"] == "full"
+    assert protected_preview["tokens_after"] == protected_preview["tokens_before"]
+    assert protected_preview["estimated_tokens_saved"] == 0
+    assert "protected_atom" in protected_preview["warnings"]
+
 
 def test_tui_action_preview_rejects_unavailable_summary_depth():
     bus = EventBus()
@@ -587,6 +663,53 @@ def test_tui_action_preview_rejects_unavailable_summary_depth():
     assert preview["tokens_after"] == preview["tokens_before"]
     assert preview["estimated_tokens_saved"] == 0
     assert "summary_missing" in preview["warnings"]
+
+
+def test_tui_action_preview_rejects_unsafe_tool_use_omit():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+        token_counter={"type": "estimate"},
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    raw = _anthropic_tool_linkage_raw()
+    _emit_turn_with_raw(
+        store,
+        "req_tui_unsafe_omit",
+        "sess_tui_unsafe_omit",
+        raw,
+        fmt="anthropic",
+        model="claude-sonnet-4",
+    )
+    atoms = c.get("/_api/turns/req_tui_unsafe_omit/atoms").json()["atoms"]
+    tool_use_block_id = next(
+        atom["atom_id"] for atom in atoms if atom["json_paths"] == ["/messages/1"]
+    )
+
+    r = c.post(
+        "/_api/tui/action-preview",
+        json={
+            "request_id": "req_tui_unsafe_omit",
+            "action": "set_depth",
+            "target_block_id": tool_use_block_id,
+            "from_depth": "full",
+            "to_depth": "omit",
+        },
+    )
+
+    assert r.status_code == 200
+    preview = r.json()["preview"]
+    assert preview["status"] == "rejected"
+    assert preview["code"] == "omit_schema_uncertain"
+    assert preview["requested_depth"] == "omit"
+    assert preview["effective_depth"] == "full"
+    assert preview["tokens_after"] == preview["tokens_before"]
+    assert preview["estimated_tokens_saved"] == 0
+    assert "omit_schema_uncertain" in preview["warnings"]
 
 
 def test_tui_hitl_review_dto_from_pending_review():

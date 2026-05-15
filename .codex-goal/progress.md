@@ -41,6 +41,15 @@
 - Reran the required remediation validation suite, Python lint/format,
   frontend typecheck/build, and full pytest. All passed; full pytest reported
   only the existing websocket deprecation warnings.
+- Completed the unsafe omit action-preview follow-up fix:
+  `/_api/tui/action-preview` now calls the deterministic materializer omit
+  safety helper before reporting `to_depth="omit"` as valid. Anthropic
+  tool-use removal that would orphan a following tool-result now returns
+  `status=rejected`, `code=omit_schema_uncertain`, `effective_depth=full`, and
+  zero token savings. Safe omit remains `ok`, and protected omit still returns
+  `protected_atom`.
+- Added route tests for unsafe tool-use omit rejection plus safe/protected omit
+  assertions, and reran the required targeted pytest and Ruff checks.
 
 ## In Progress
 

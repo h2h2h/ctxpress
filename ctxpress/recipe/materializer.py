@@ -109,6 +109,18 @@ def materialize_recipe_payload(
     )
 
 
+def validate_omit_payload_safety(
+    raw_payload: dict,
+    provider_format: str,
+    atoms: list[Atom],
+    omitted_atom_ids: Iterable[AtomId],
+) -> tuple[str, ...]:
+    """Validate native omit without mutating the original raw payload."""
+    omitted = _validate_omitted_atoms(atoms, omitted_atom_ids)
+    payload = copy.deepcopy(raw_payload)
+    return _omit_atoms_from_payload(payload, provider_format, atoms, omitted)
+
+
 def _materialize_payload(
     raw_payload: dict,
     provider_format: str,

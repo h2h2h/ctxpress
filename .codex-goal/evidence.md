@@ -234,3 +234,38 @@ Result:
 - Full suite warnings were existing dependency deprecations from
   `websockets.legacy` and `uvicorn.protocols.websockets.websockets_impl`.
 - `git diff --check` and `git diff --cached --check`: passed with no output.
+
+## 2026-05-15 - Unsafe Omit Action Preview Follow-up
+
+Purpose:
+
+- Fix the follow-up P2 finding where `/_api/tui/action-preview` still reported
+  unsafe `omit` actions as `ok` even though materialization would fallback
+  transparent.
+
+Changes:
+
+- Added `validate_omit_payload_safety()` in `ctxpress/recipe/materializer.py` to
+  run the existing native omit validation on a deep copy of the raw payload.
+- Updated `/_api/tui/action-preview` to call that helper for
+  `to_depth="omit"` before estimating savings.
+- Added route coverage for Anthropic tool-use omit that would orphan a later
+  `tool_result`, plus safe omit and protected omit assertions.
+- No frontend API type changes were needed; the previous additive
+  `status/code/effective_depth` fields already cover this response.
+
+Commands run:
+
+```bash
+.venv/bin/pytest -q tests/test_web_routes.py tests/test_architecture_contracts.py
+.venv/bin/ruff check ctxpress/ tests/
+.venv/bin/ruff format --check ctxpress/ tests/
+git diff --check
+```
+
+Result:
+
+- Targeted pytest: `116 passed in 18.33s`.
+- `ruff check`: `All checks passed!`.
+- `ruff format --check`: `76 files already formatted`.
+- `git diff --check`: passed with no output.

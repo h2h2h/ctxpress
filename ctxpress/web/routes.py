@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 from fastapi import APIRouter
@@ -20,6 +21,17 @@ from ctxpress.store.sqlite import _scrub_secrets
 _log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/_api")
+
+
+@dataclass(frozen=True)
+class _BlockContext:
+    descriptor: object
+    block: object
+    source_refs: tuple
+    raw_payload: dict | None
+    provider_format: str
+    atoms: list
+    atom: object
 
 
 def _log_background_segment_result(task: asyncio.Task) -> None:
@@ -342,7 +354,9 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
         found = _find_block_context(app, store, config, block_id, request_id=request_id)
         if found is None:
             return JSONResponse({"error": "block not found", "code": "not_found"}, 404)
-        descriptor, block, source_refs = found
+        descriptor = found.descriptor
+        block = found.block
+        source_refs = found.source_refs
         data = descriptor.as_dict()
         data.update(
             {
@@ -363,7 +377,7 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
         found = _find_block_context(app, store, config, target_block_id, request_id=request_id)
         if not request_id or found is None:
             return JSONResponse({"error": "block not found", "code": "not_found"}, 404)
-        descriptor, _block, _source_refs = found
+        descriptor = found.descriptor
         before = descriptor.token_cost_by_depth.get(
             from_depth, descriptor.token_cost_by_depth["full"]
         )
@@ -374,6 +388,8 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
         elif risk == "cache_risk_unknown":
             warnings.append("cache_risk_unknown")
         unavailable_code = _unavailable_action_depth_code(descriptor, to_depth)
+        if unavailable_code is None and to_depth == "omit":
+            unavailable_code = _unsafe_omit_action_preview_code(found)
         if unavailable_code is not None:
             warnings.append(unavailable_code)
             after = before
@@ -2008,6 +2024,26 @@ def _unavailable_action_depth_code(descriptor, to_depth: str) -> str | None:
     return "depth_unavailable"
 
 
+def _unsafe_omit_action_preview_code(context: _BlockContext) -> str | None:
+    if context.raw_payload is None:
+        return "omit_schema_uncertain"
+    from ctxpress.recipe.apply import RecipeApplyError
+    from ctxpress.recipe.materializer import validate_omit_payload_safety
+
+    try:
+        validate_omit_payload_safety(
+            context.raw_payload,
+            context.provider_format,
+            context.atoms,
+            (context.atom.atom_id,),
+        )
+    except RecipeApplyError as exc:
+        if exc.code == "protected_atom_omit":
+            return "protected_atom"
+        return exc.code
+    return None
+
+
 def _summary_statuses_for_atoms(app, atoms, config: Config) -> dict[str, dict]:
     summary_scheduler = getattr(app.state, "summary_scheduler", None)
     if summary_scheduler is not None and hasattr(summary_scheduler, "status_for_atoms"):
@@ -2080,6 +2116,7 @@ def _find_block_context(app, store, config: Config, block_id: str, *, request_id
         atoms = review.atoms
         provider_format = review.format
         turn_id = review.request_id
+        raw = review.raw_body
         summaries = _summary_map_for_atoms(getattr(app.state, "store", None), atoms, config)
         selected = review.proposed_recipe.block_levels
     else:
@@ -2111,7 +2148,15 @@ def _find_block_context(app, store, config: Config, block_id: str, *, request_id
             selected_level=selected.get(atom.atom_id) or _level_full(),
             summary_text=summaries.get(atom.atom_id),
         )
-        return descriptor, block, refs
+        return _BlockContext(
+            descriptor=descriptor,
+            block=block,
+            source_refs=refs,
+            raw_payload=raw,
+            provider_format=provider_format,
+            atoms=atoms,
+            atom=atom,
+        )
     return None
 
 

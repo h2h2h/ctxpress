@@ -29,6 +29,7 @@ transparent and Recipe-based behavior.
 | F1 | TUI action preview must reject or use an effective fallback depth when requested depth is unavailable; missing summaries must not produce fake `tokens_after=0` savings. | acceptance finding 1; RFC0005 explicit missing-summary contract | `ctxpress/web/routes.py`; `frontend/src/api/types.ts`; `tests/test_web_routes.py` | `test_tui_action_preview_rejects_unavailable_summary_depth`; targeted/full pytest; frontend typecheck/build | complete |
 | F2 | `Depth.OMIT` must remain native AssemblyPlan/MaterializedPayload behavior, not compile to `L4_STUB`; protected atoms and unsafe paths fallback transparently. | acceptance finding 2; AGENTS.md Recipe compatibility invariant; docs/01-architecture.md §5 | `ctxpress/recipe/model.py`; `ctxpress/recipe/materializer.py`; `tests/test_architecture_contracts.py` | `test_assembly_plan_recipe_compat_omits_native_depth_without_stub_mapping`; `test_materialized_payload_omits_message_without_stub`; `test_materialized_payload_rejects_protected_omit` | complete |
 | F3 | TUI HITL review block rows must reflect real summary status from scheduler/status cache/store without queuing or blocking LLM work. | acceptance finding 3; RFC0005 explicit summary states; proxy hot-path zero-LLM invariant | `ctxpress/web/routes.py`; `tests/test_web_routes.py` | `test_tui_hitl_review_dto_from_pending_review`; code inspection confirms no `enqueue_on_demand` in TUI HITL review route | complete |
+| F4 | TUI action preview for `omit` must use the same deterministic provider-payload safety checks as materialization, rejecting unsafe tool linkage while preserving safe omit and protected-atom behavior. | follow-up acceptance finding; RFC0005 MaterializedPayload validation/fallback contract | `ctxpress/recipe/materializer.py`; `ctxpress/web/routes.py`; `tests/test_web_routes.py` | `test_tui_action_preview_rejects_unsafe_tool_use_omit`; safe/protected omit assertions in `test_tui_dto_endpoints_for_completed_turn`; targeted pytest | complete |
 
 ## Constraints
 
@@ -63,6 +64,9 @@ transparent and Recipe-based behavior.
 | `cd frontend && npm run typecheck` | Acceptance remediation frontend/API type validation | passed: `tsc --noEmit` | `.codex-goal/evidence.md` |
 | `cd frontend && npm run build` | Acceptance remediation frontend build validation | passed: Vite build completed, 50 modules transformed | `.codex-goal/evidence.md` |
 | `.venv/bin/pytest -q` | Acceptance remediation full Python regression suite | `532 passed, 2 warnings in 48.61s` | `.codex-goal/evidence.md` |
+| `.venv/bin/pytest -q tests/test_web_routes.py tests/test_architecture_contracts.py` | Follow-up unsafe omit action-preview route and contract validation | `116 passed in 18.33s` | `.codex-goal/evidence.md` |
+| `.venv/bin/ruff check ctxpress/ tests/` | Follow-up unsafe omit lint validation | `All checks passed!` | `.codex-goal/evidence.md` |
+| `.venv/bin/ruff format --check ctxpress/ tests/` | Follow-up unsafe omit format validation | `76 files already formatted` | `.codex-goal/evidence.md` |
 
 ## Completion Audit
 
