@@ -50,7 +50,7 @@
 ctxpress = virtual-context 的核心智慧 ÷ 90% 的代码膨胀
          + mem0 的"一行代码接入"DX
          + 任何 Agent 客户端零改动适配
-         + 把上下文窗口可视化、块化、可拖拽的差异化交互
+         + 把上下文窗口可视化、块化、可审阅/可组装的差异化交互
 ```
 
 **一句话**：通过透明 HTTP 代理，**先让用户看清自己的上下文**（Phase 1 ✅），
@@ -63,34 +63,43 @@ ctxpress 提供**两种使用模式**，共享同一个核心抽象 `context rec
 | 模式 | 谁在管理上下文 | 类比 |
 |---|---|---|
 | **Auto** | LLM + 规则自动重写 payload | virtual-context（LLM 作为虚拟内存管理器）|
-| **HITL** | 人通过 Web UI 拖拽组装 | **本项目独有**（人作为虚拟内存管理器）|
+| **HITL** | 人通过 Web UI / TUI 审阅、调整、放行 | **本项目独有**（人作为虚拟内存管理器）|
 
 两模式都基于 `context recipe`——一个声明式的"这一轮该装什么"配方。Auto
 模式由 ctxpress 自动生成 recipe；HITL 模式下 ctxpress 先给一份建议
-recipe，由人通过拖拽编辑后再放行。**HITL 编辑器永远预填 auto 的提议**——
-用户大多数时候是微调，不是从零拖。
+recipe，由人通过 UI 调整后再放行。**HITL 编辑器永远预填 auto 的提议**——
+用户大多数时候是微调，不是从零组装。
 
-### 多 level 块：用户可控的压缩粒度
+### 多粒度 Block 与多 Depth 表示：可理解、可组装、可回退
 
-每条消息 / 每组语义相关的轮次（`block`）在 UI 中呈现为一个**带 level 控制
-的可拖拽元素**：
+ctxpress 不把"块"固定成一条 message，也不让用户直接面对每个 tool call。
+压缩层先把 Layer 0 事实映射为可追溯的 `Atomic Block`，再生成更适合人
+操作的 `Episode Block`；后续 `Semantic Block` 可作为摘要、决策、约束、
+主题等长期语义资产。每个 block 都保留 `source_refs`，因此任何压缩结果都
+可以回到原始上下文。
 
-| Level | 内容 | 来源 |
+每个 block 在组装时可以选择不同的 depth：
+
+| Depth | 内容 | 来源 |
 |---|---|---|
-| L0 metadata | "12 file reads · 8.4K tokens" | 纯统计，0 成本 |
-| L1 preview | 文件路径 / 首 100 字符 / tool 名 | 截断，0 成本 |
-| L2 summary | "调研 auth flow：读了 src/auth 12 个文件…" | LLM 摘要（用户 API key）|
-| L3 full | 原始完整内容 | Layer 0 永存 |
-| L4 stub | `[stub: hash=abcd, 8.4K tokens]` | 占位符，0 成本 |
+| `metadata` | "12 file reads · 8.4K tokens" | 规则确定，0 LLM |
+| `preview` | 文件路径 / 首 100 字符 / tool 名 / 短 gist | 规则确定，0 LLM |
+| `summary` | "调研 auth flow：读了 src/auth 12 个文件..." | 可选异步 LLM，预算受控 |
+| `full` | 原始完整内容 | Layer 0 raw 恢复 |
+| `stub` | `[stub: hash=abcd, 8.4K tokens]` | 规则确定，0 LLM |
+| `omit` | 本轮不装入上下文 | 组装策略或用户选择 |
 
-用户在编辑器里**逐块**选择 level——这一坨 L4 stub 掉、那一坨 L2 摘要、
-最近 3 轮 L3 完整保留。这把"压缩颗粒度"从轮级别细化到块级别。VC 是
-LLM 自动决定，ctxpress 是人决定。
+旧的 `L0_METADATA` / `L1_PREVIEW` / `L2_SUMMARY` / `L3_FULL` / `L4_STUB`
+仍然可以作为当前 `Recipe.block_levels` 的兼容层命名；新的架构和 TUI 表达
+优先使用 `metadata`、`preview`、`summary`、`full`、`stub`、`omit` 这些
+depth。Auto 模式由策略自动选择 depth；HITL 模式让人看懂 block 描述、cache
+风险和推荐理由后进行覆盖。最终 payload 的物理实例化始终由确定性 materializer
+完成，不由 LLM 编译。
 
 ### Prompt cache 经济学可视化
 
 ctxpress 的另一个差异化点：**显式向用户展示每次 recipe 编辑对 prompt
-cache 的影响**。Web UI 实时计算："这一拖会 bust 142K cache，预估增加
+cache 的影响**。UI 实时计算："这一改会 bust 142K cache，预估增加
 $0.42"。recipe 提议算法默认**优先前缀保留型操作**（只 stub/摘要后段，
 不 reorder 早期块）——没用户主动越过线，就一直省钱。
 
@@ -118,14 +127,14 @@ Proxy 的核心代价是**实现复杂度更高**（流式 SSE、多格式适配
 | **mem0** | SDK + Hosted | 有限（需 SDK 集成） | 一般 | 记忆提取（不管窗口） | 中（依赖向量库） |
 | **Letta / MemGPT** | Agent Framework | ❌（绑框架） | 一般 | LLM 自管理 | 中重 |
 | **LangMem** | LangChain 集成 | ❌（仅 LC） | 弱 | 长期记忆 | 中 |
-| **ctxpress** | Proxy | ✅ | **强（Web UI + 拖拽编辑）** | 双模式（Auto + HITL） | **轻（核心 < 5K 行 Python）** |
+| **ctxpress** | Proxy | ✅ | **强（Web UI + TUI + HITL 组装）** | 双模式（Auto + HITL） | **轻（核心 < 5K 行 Python）** |
 
 ctxpress 的独特卡位：**Proxy 的接入便利 + 极致的可观测性 + 人在回路的
 上下文组装**。不与任何一家正面竞争——virtual-context 是企业级 LLM 自管
 理方案，mem0 做记忆而非窗口管理，Letta 是 Agent 框架。
 
 > **关于 HITL 的工程现实**：HITL 模式会暂停一个进行中的请求（最多 N 秒，
-> 可配置，默认 180s），等待人通过 Web UI 完成编辑。我们利用 Anthropic /
+> 可配置，默认 180s），等待人通过 UI 完成编辑。我们利用 Anthropic /
 > OpenAI SSE 协议中的 `ping` 事件保活客户端连接，超时回退到 auto 模式
 > 自动放行——保证最坏情况 = auto 模式，不是请求失败。详见
 > [`rfc/0003-phase2-context-recipe-foundation.md`](rfc/0003-phase2-context-recipe-foundation.md)。
@@ -156,7 +165,7 @@ Phase 1 不做任何上下文修改。先把"上下文里到底有什么"展示�
 **铁律 4：可恢复。**
 任何压缩 / stub / 摘要操作都不能丢失原始信息。Layer 0（原始 messages +
 tool outputs）必须**永久持久化**到 SQLite，使得任何块都能被人或 LLM
-重新展开为 L3 full。这是 HITL 模式下"用户可以反悔"的工程基础。
+重新展开为 `full` depth。这是 HITL 模式下"用户可以反悔"的工程基础。
 
 ### 反铁律：哪些事情明确不做
 
@@ -165,9 +174,9 @@ tool outputs）必须**永久持久化**到 SQLite，使得任何块都能被人
 - **不做记忆提取（事实图谱）**：mem0/Zep 的赛道，不抢。
 - **不绑定任何 Agent 框架**：不出 LangChain/CrewAI 适配器。
 - ~~**不做 Web Dashboard**：TUI 优先~~ — **2026-05-04 该铁律作废**。
-  HITL 拖拽组装本质上需要 2D 鼠标 + 块级布局，TUI 做不到。Web UI 转为
-  正式形态。原 TUI 退化为 60 行的 `--status` 文字状态行（仅 `proxy`
-  子命令可选），不再作为主交互界面。
+  HITL 的精细拖拽编辑需要 Web UI 承载；**2026-05-15 之后重新引入的 TUI**
+  不是旧 Textual dashboard，而是 abtop 风格 operational surface，用于监控、
+  检查和快速 HITL 决策。Web UI 与 TUI 共享后端 contract，不互相复制。
 
 ---
 
@@ -206,14 +215,15 @@ tool outputs）必须**永久持久化**到 SQLite，使得任何块都能被人
 
 1. 用户能在 Web UI 上看到当前轮的语义块分组（基于规则）；
 2. 触发 HITL 时（阈值 ≥70% 或手动"hold next"），proxy 暂停请求、Web UI
-   弹出编辑器、用户拖完点"放行"后请求正常完成；
-3. 提供 L0 / L1 / L4（不含 LLM 摘要 L2）就足以让用户在小上下文（< 30K）
-   场景下完成有意义的编辑——这是 beta 验收。
+   弹出编辑器、用户编辑完成并点"放行"后请求正常完成；
+3. 提供 `metadata` / `preview` / `stub`（不含 LLM `summary`）就足以让用户
+   在小上下文（< 30K）场景下完成有意义的编辑——这是 beta 验收。
 
-### Phase 3（HITL GA + 多 level + cache 可视化）成功标准
+### Phase 3（HITL GA + 多 depth + cache 可视化）成功标准
 
-1. 每个块支持 L0–L4 五档切换；L2 摘要由 ctxpress 在后台 eager 生成
-   （window > 50% 触发），用户开 HITL 时即开即用；
+1. 每个块支持 `metadata` / `preview` / `summary` / `full` / `stub` depth；
+   `summary` 由 ctxpress 在后台 eager 生成（window > 50% 触发），用户开
+   HITL 时即开即用；
 2. cache 破坏型操作（如 reorder 早期块）在 UI 中**显式高亮警告**并预估
    $ 损失；前缀保留型操作不警告；
 3. 一次完整的 100K+ 上下文会话能通过 HITL 编辑组装出有意义的"recipe"
