@@ -174,3 +174,62 @@ Completion:
 - Do not call update_goal(status="complete") until every checklist row is
   complete or explicitly accepted as deferred by the user.
 ```
+
+## HITL Assembly Lego Editor Goal
+
+```text
+/goal
+You are the TUI/assembly editor agent for ctxpress.
+
+Read, in order:
+1. AGENTS.md
+2. docs/agents/tui-agent.md
+3. docs/assembly-lego-editor-design.md
+4. docs/context-observation-compression-assembly-design.md
+5. docs/rfc/0005-contract-freeze-architecture-tui.md
+6. docs/tui-user-guide.md
+
+Objective:
+Implement the missing block-by-block HITL Assembly Editor so the user can
+assemble context like Lego blocks from the TUI. This is not a mockup,
+foundation-only, or docs-only goal. Continue until the editor can modify,
+preview, and release an edited draft plan.
+
+Required implementation scope:
+- Local HITL draft state keyed by request/plan.
+- Block-level depth changes for full, summary, preview, metadata, stub, and
+  omit where available.
+- Pin/unpin and omit/restore actions with visible dirty state.
+- Reuse backend/materializer safety semantics: protected blocks, missing
+  summary, raw unavailable, and unsafe omit must be rejected or degraded
+  explicitly.
+- Aggregate draft preview using the existing HITL preview route or a minimal
+  additive endpoint.
+- Release must submit the edited draft body, including block_levels,
+  pinned_atoms, and operations. It must not silently release an unedited empty
+  body when the user has draft changes.
+- UI must show draft token delta, cache risk, preview status, changed count,
+  and release confirmation based on the edited draft.
+- Demo fixtures must include dirty draft and rejected-action examples.
+- Tests must cover state reducer behavior, client request bodies, render output,
+  backend preview/release validation, and failure preservation of local draft.
+
+Hard constraints:
+- Render/draw functions still perform no I/O.
+- TUI consumes DTOs; keep backend changes additive and contract-shaped.
+- Materializer remains deterministic and never calls an LLM.
+- Request hot path must not wait on summary generation.
+- Do not claim full Lego assembly is complete until release actually sends and
+  applies user-edited block-level choices.
+
+Completion:
+- User can arm HITL, open TUI, select a pending request, change at least one
+  block depth, preview the draft, and release it.
+- The upstream payload reflects the edited draft or shows an explicit validated
+  fallback.
+- Run targeted TUI/backend tests, ruff check/format, demo smoke, and a live
+  smoke with one held request where edited draft release succeeds.
+- Record evidence in `.codex-goal/evidence.md`.
+- Do not call update_goal(status="complete") until every requirement maps to an
+  artifact and verification result.
+```

@@ -38,6 +38,11 @@ L2 summary cache + semantic segments + cache warning + opt-in HITL/auto rewrite�
 
 详细路线图见 [`docs/roadmap.md`](docs/roadmap.md)。
 
+> 2026-05-15 TUI branch note: 新 Rich TUI 目前是 HITL review/release
+> surface，可用于查看 block 并整体 release/use-auto/fallback；它还不是完整的
+> block-by-block “搭积木” Assembly Editor。缺口和下一阶段实现规格见
+> [`docs/assembly-lego-editor-design.md`](docs/assembly-lego-editor-design.md)。
+
 ## 当前功能
 
 - **Web UI 监控**：浏览器实时查看 sessions、turns、budget bar、composition、cache 命中率
@@ -49,7 +54,8 @@ L2 summary cache + semantic segments + cache warning + opt-in HITL/auto rewrite�
 - **Semantic segments**：LLM segments 可用时按语义段展示，不可用时退回 compact view
 - **Cache warning**：对 cache-breaking SET_LEVEL 操作显示 cost/confidence 提示
 - **Recipe preview / auto proposal**：cache-safe 自动建议，支持 cached L2 opt-in
-- **HITL GA editor**：segment view、五档 level、Original/Compare、undo/redo、draft autosave、keyboard controls
+- **Legacy Web HITL editor**：segment view、五档 level、Original/Compare、undo/redo、draft autosave、keyboard controls
+- **Rich TUI HITL review**：abtop 风格监控、Inspector、block review、整体 release/use-auto/fallback；逐块组装编辑仍在后续 Assembly Editor 目标中
 - **预构建 SPA**：wheel 内含前端产物，用户无需安装 Node
 
 ## 快速开始

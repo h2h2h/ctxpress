@@ -1022,6 +1022,17 @@ omit 大，不代表 payload 很满，只代表可恢复历史很多。
 当选中 pending request 并进入 HITL review，主面板从 request list 切换为
 plan editor。此界面是 ctxpress TUI 的核心。
 
+实现状态说明：
+
+```text
+当前已实现的是 HITL review/release surface：
+  block list、block detail、summary/cache 状态、整体 release/use-auto/fallback。
+
+下面的 plan editor 草图是目标形态：
+  block-level depth cycle、pin、edit summary、stage/apply 仍属于后续
+  HITL Assembly Editor 工作，详见 assembly-lego-editor-design.md。
+```
+
 ```text
  ctxpress v0.x  HITL REVIEW  req_a18f  mode:balanced  cache:safe  upstream:anthropic          22:43  1!  4●
 ╭─┐¹budget/cache┌───────────────────────────────────────────────────────────────────────────────────────╮
@@ -1293,7 +1304,9 @@ cache risk
 
 ### 11.13 第一版实现优先级
 
-为了避免一开始就过度复杂，建议 TUI 重构先落这些屏：
+为了避免一开始就过度复杂，TUI 重构应分成两个层次。
+
+当前已落地层次：
 
 ```text
 M1
@@ -1301,19 +1314,39 @@ M1
   requests panel
   context/cache panel
   footer/header
-  help/view overlay
+  help/view/config/filter/confirm overlay
 
 M2
   HITL review block list
-  block detail panel
-  depth cycle / pin / stage / apply actions
-  cache break confirm overlay
+  selected block detail
+  summary/cache/action-preview 状态展示
+  release/use-auto/fallback actions
 
 M3
-  narrow layout
-  compression/assembly/health panels
-  filter mode
-  theme/config overlay
+  inspector wire/blocks/rewrite/raw views
+  fixed-pane desktop/compact/narrow/too-small layouts
+  live backend + demo fixtures
+```
+
+真正“搭积木”的后续层次：
+
+```text
+M4
+  local HITL draft state
+  depth cycle / direct depth keys
+  pin/unpin
+  omit/restore with safety preview
+
+M5
+  aggregate draft preview
+  edited plan release body
+  cache break confirm overlay based on edited draft
+
+M6
+  episode-level editing
+  human summary edit
+  confirm/reject semantic candidates
+  save/stage recipe
 ```
 
 第一版可暂时不做完整 raw diff。TUI 的职责先是“扫视与快速决策”，复杂文本

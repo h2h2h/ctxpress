@@ -3,6 +3,11 @@
 This guide explains how to run ctxpress with OpenCode and how to read each
 section of the terminal UI.
 
+> Current status: the TUI provides a HITL review/release surface. It lets you
+> inspect blocks and choose whole-request actions. It does not yet provide the
+> full block-by-block "Lego assembly" editor described in
+> [`assembly-lego-editor-design.md`](assembly-lego-editor-design.md).
+
 ## Quick Start With OpenCode
 
 Use three terminals while testing.
@@ -164,8 +169,8 @@ ctxpress demo mode=desktop screen=overview proxy=running
 | `1` or `o` | Overview screen. |
 | `2` or `i` | Turn Inspector screen. |
 | `3` or `h` | HITL review screen. |
-| `j` / `k` | Move selected request down/up. |
-| `J` / `K` | Move selected HITL block down/up. |
+| `j` / `k` | Move selected request down/up. On the HITL screen, move selected block. |
+| `J` / `K` | Move selected HITL block down/up from any screen. |
 | `w` | Inspector wire view. |
 | `b` | Inspector block view. |
 | `r` | Inspector rewrite view. |
@@ -347,6 +352,29 @@ states:
 
 The HITL screen appears when the selected request has a pending review.
 
+Current behavior:
+
+```text
+You can inspect the proposed block plan.
+You can move through blocks and inspect the selected block.
+You can release the proposed/current backend plan.
+You can use auto.
+You can cancel HITL and forward the original payload transparently.
+```
+
+Current limitations:
+
+```text
+You cannot yet change a block's depth from the TUI.
+You cannot yet pin/unpin a block from the TUI.
+You cannot yet omit/restore a single block from the TUI.
+The selected block's "omit preview" is read-only.
+Enter releases the backend proposed plan, not a locally edited draft plan.
+```
+
+The intended block-by-block editor is specified in
+[`assembly-lego-editor-design.md`](assembly-lego-editor-design.md).
+
 ### review header
 
 | Field | Meaning |
@@ -362,7 +390,7 @@ The HITL screen appears when the selected request has a pending review.
 |---|---|
 | marker | `>` marks the selected block. |
 | `block` | Human-readable block title. |
-| `depth` | Current depth choice: full, summary, metadata, stub, omit, etc. |
+| `depth` | Current backend-selected depth: full, summary, metadata, stub, omit, etc. In the current TUI this is read-only. |
 | `tokens` | Estimated current block token cost. |
 | `status` | Summary readiness or action state. |
 | `cache` | Cache risk for changing this block. |
@@ -380,13 +408,13 @@ The HITL screen appears when the selected request has a pending review.
 | `refs` | Source refs used to build the block. |
 | final line | Rationale or explanation for this block/action. |
 
-### action preview
+### omit preview
 
 | Field | Meaning |
 |---|---|
-| `status` | Whether the preview is ok, rejected, or degraded. |
+| `status` | Whether omitting the selected block would be ok, rejected, or degraded. |
 | `code` | Machine-readable reason. |
-| `depth requested -> effective` | Requested depth and the depth ctxpress can actually materialize. |
+| `depth requested -> effective` | The read-only omit preview request and the depth ctxpress can actually materialize. |
 | `tokens before -> after` | Estimated token change. |
 | `saved` | Estimated tokens saved. |
 | `warnings` | Non-fatal issues the user should notice before release. |
@@ -395,11 +423,22 @@ The HITL screen appears when the selected request has a pending review.
 
 | Key | Meaning |
 |---|---|
-| `Enter` | Release the held request with the current/proposed plan. |
+| `j/k` or `↑/↓` | Move through blocks on the HITL screen. |
+| `Enter` | Release the held request with the current backend proposed plan. |
 | `u` | Use the auto plan. |
 | `x` | Cancel HITL and forward the original payload transparently. |
 | `y` | Confirm the selected dangerous action. |
 | `Esc` or `n` | Cancel confirmation. |
+
+Planned Lego editor actions, not yet implemented in the current TUI:
+
+| Planned key | Intended meaning |
+|---|---|
+| `Space` | Cycle selected block depth. |
+| `f/s/v/m/t` | Set full/summary/preview/metadata/stub. |
+| `o` | Omit or restore selected block. |
+| `p` | Pin or unpin selected block. |
+| `P` | Preview the whole edited draft plan. |
 
 ## Overlays
 

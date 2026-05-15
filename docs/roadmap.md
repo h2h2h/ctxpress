@@ -7,6 +7,11 @@
 > Web UI 转为正式形态；新增 HITL（人在回路）模式作为差异化点；多 level
 > 块抽象前置进入 Phase 3。原 Phase 2/3/4 全部重新洗牌。修订理由详见
 > [`00-vision.md` § 二](00-vision.md)。
+>
+> **2026-05-15 TUI/Assembly note**：Phase 3 中的 Web UI/legacy editor 叙述
+> 不等于当前 Rich TUI 已具备完整“搭积木”能力。当前 TUI 是 review/release
+> surface；block-by-block Assembly Editor 作为后续目标记录在
+> [`assembly-lego-editor-design.md`](assembly-lego-editor-design.md)。
 
 ---
 
@@ -166,7 +171,7 @@ Codex 已完成本地非消耗式客户端检测；真实 OpenCode/DeepSeek 与 
 
 **当前状态（2026-05-10）**：Phase 3 M0-M12 已施工到 v0.3.0 release-ready。
 L2 summary、LLM semantic segments、cache warning、auto with cached L2 与
-HITL GA editor polish 已完成；100K+ synthetic benchmark 与用户授权的
+legacy Web UI HITL editor polish 已完成；100K+ synthetic benchmark 与用户授权的
 OpenCode/DeepSeek 真实付费 smoke 已通过。
 
 ### 核心交付
@@ -179,8 +184,8 @@ OpenCode/DeepSeek 真实付费 smoke 已通过。
   策略 = **每 5 turn 增量 + HITL 触发时同步补齐**；segment 数量由 LLM
   自由发挥（不硬约束 N）；持久化到 SQLite；LLM 不可用时**优雅退化为
   Phase 2 compact view**——recipe 编辑功能完全不受影响；
-- **多 level UI 控制**：每个 atom 带 L0/L1/L2/L3/L4 五档切换器；HITL
-  编辑器按 segment 折叠展示，逐 atom 调 level；
+- **多 level UI 控制（legacy Web UI）**：每个 atom 带 L0/L1/L2/L3/L4
+  五档切换器；HITL 编辑器按 segment 折叠展示，逐 atom 调 level；
 - **Cache 经济学可视化**：**只标"会破坏 cache 的操作"**——把 recipe
   操作分为前缀保留型（safe）和前缀破坏型（warning）；前者无视觉提示，
   后者在切换 level 时实时显示"这一改会 bust 142K cache，预估增加 $0.42"；

@@ -10,6 +10,7 @@ architecture work plus an abtop-inspired TUI.
 | [`../AGENTS.md`](../AGENTS.md) | Shared `/goal` automation rules and project invariants. |
 | [`rfc/0005-contract-freeze-architecture-tui.md`](rfc/0005-contract-freeze-architecture-tui.md) | Frozen boundary contracts for architecture/TUI parallel work. |
 | [`context-observation-compression-assembly-design.md`](context-observation-compression-assembly-design.md) | Observation, Compression, and Assembly architecture design. |
+| [`assembly-lego-editor-design.md`](assembly-lego-editor-design.md) | Design for the missing block-by-block HITL Assembly Editor. |
 | [`abtop-tui-style-guide.md`](abtop-tui-style-guide.md) | TUI visual language, layout, and interaction guide. |
 | [`tui-user-guide.md`](tui-user-guide.md) | How to run the TUI with OpenCode and read every UI pane. |
 | [`01-architecture.md`](01-architecture.md) | Current architecture overview; should be updated as RFC0005 lands. |
@@ -80,6 +81,15 @@ For architecture work:
 3. `rfc/0005-contract-freeze-architecture-tui.md`
 4. `context-observation-compression-assembly-design.md`
 5. Relevant code and tests for the slice being changed
+
+For the HITL Assembly Editor / "Lego" work:
+
+1. `../AGENTS.md`
+2. `agents/tui-agent.md`
+3. `assembly-lego-editor-design.md`
+4. `context-observation-compression-assembly-design.md`
+5. `rfc/0005-contract-freeze-architecture-tui.md`
+6. Current TUI state/client/render code and HITL preview/release routes
 
 For TUI work:
 

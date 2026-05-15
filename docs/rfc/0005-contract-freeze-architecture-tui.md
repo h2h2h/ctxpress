@@ -8,6 +8,15 @@
 | Scope | Observation / Compression / Assembly / TUI boundary contracts |
 | Related | `docs/context-observation-compression-assembly-design.md`, `docs/abtop-tui-style-guide.md`, `docs/01-architecture.md`, `docs/rfc/0003-phase2-context-recipe-foundation.md`, `docs/rfc/0004-phase3-multilevel-hitl-ga.md` |
 
+Implementation status note:
+
+```text
+The contract below describes the target boundary. The current Rich TUI has
+implemented the review/release subset, but not yet the full block-by-block
+AssemblyPlan editor. The missing editor work is tracked in
+docs/assembly-lego-editor-design.md.
+```
+
 ## 1. Purpose
 
 This RFC freezes the minimum contract set needed for architecture-agent and

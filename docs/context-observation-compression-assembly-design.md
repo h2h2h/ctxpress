@@ -3,6 +3,7 @@
 > Status: discussion draft.
 > Related: [`archive/design/context-assembly-vision.md`](archive/design/context-assembly-vision.md),
 > [`01-architecture.md`](01-architecture.md),
+> [`assembly-lego-editor-design.md`](assembly-lego-editor-design.md),
 > [`rfc/0004-phase3-multilevel-hitl-ga.md`](rfc/0004-phase3-multilevel-hitl-ga.md)
 >
 > Purpose: 将“像搭乐高一样组装上下文”的产品愿景落成一套可实施的三层架构：
@@ -56,6 +57,21 @@ Cache Planner
 Auto mode: 系统生成 AssemblyPlan 并直接执行。
 HITL mode: 系统生成 draft AssemblyPlan，human 修改/确认后执行。
 ```
+
+当前实现状态需要诚实区分：
+
+```text
+已实现：HITL Review / Release Surface
+  用户可以看 block、看 detail、看 summary/cache/preview 状态，
+  并对整条 pending request 执行 release/use-auto/fallback。
+
+未完成：HITL Assembly Editor
+  用户还不能逐块改变 depth、pin/unpin、omit/restore、预览整份 draft plan，
+  也不能 release 自己编辑后的 block-level draft。
+```
+
+本文描述的是三层架构目标模型；真正“搭积木”的 UI/实现规格见
+[`assembly-lego-editor-design.md`](assembly-lego-editor-design.md)。
 
 ---
 
@@ -1160,6 +1176,56 @@ sequenceDiagram
   Obs->>Comp: persist human confirmations/summary edits
 ```
 
+### 9.1 当前 Review 流程
+
+当前 TUI 只实现了 HITL 的 review/release 子集：
+
+```text
+request facts
+-> deterministic extraction
+-> assembly builds proposed recipe/plan
+-> TUI displays block list + selected block detail
+-> human chooses one whole-request action:
+     release proposed/current plan
+     use auto
+     fallback transparent
+```
+
+这条路径能解决“我看一下再放行”的问题，但还不能解决“我亲手组装上下文”的问题。
+它缺少：
+
+```text
+本地 draft plan
+block-level set_depth/pin/omit operations
+aggregate draft preview
+edited plan release body
+```
+
+因此文档和 UI 不应该把当前能力称作完整的 plan editor。
+
+### 9.2 目标 Editor 流程
+
+目标 HITL Assembly Editor 应该在 review 基础上增加一层 draft editing：
+
+```text
+backend proposed plan
+-> TUI creates local AssemblyDraft
+-> human changes block depth/pin/omit
+-> TUI previews whole draft plan
+-> human confirms release
+-> TUI submits draft as block_levels/pinned_atoms/operations
+-> materializer validates and sends provider-valid payload
+```
+
+关键点：
+
+```text
+用户编辑的是 AssemblyDraft，不是 raw payload。
+每个 UI 操作必须能翻译成 AssemblyPlan patch。
+release body 必须携带用户编辑后的 block_levels/pinned_atoms/operations。
+不可用 depth、protected block、unsafe omit 必须在 preview/release 两处都被验证。
+```
+
 HITL UI 默认展示：
 
 ```text
@@ -1187,6 +1253,24 @@ reject candidate
 save recipe
 stage plan
 apply now
+```
+
+这些操作分两批落地：
+
+```text
+第一批必须实现：
+  change depth
+  pin/unpin
+  omit/restore
+  preview draft
+  release edited draft
+
+第二批可以后续实现：
+  edit summary
+  confirm decision
+  reject candidate
+  save recipe
+  stage plan
 ```
 
 这些操作反哺压缩层：

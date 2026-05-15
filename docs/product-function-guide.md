@@ -10,6 +10,9 @@
 > 和 [`01-architecture.md`](01-architecture.md) 为准；新架构优先使用
 > `metadata` / `preview` / `summary` / `full` / `stub` / `omit` depth。
 > 后续 agent 可以用本文理解兼容行为，但不要把它当成新的 contract source。
+> 当前 Rich TUI 只实现 HITL review/release surface；真正 block-by-block
+> “搭积木”编辑器的缺口和实现规格见
+> [`assembly-lego-editor-design.md`](assembly-lego-editor-design.md)。
 
 ctxpress 是一个本地 LLM 上下文管理代理。它运行在 Claude Code、OpenCode
 等客户端和上游模型 provider 之间。默认情况下，它只观察和可视化请求，不改

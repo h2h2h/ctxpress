@@ -6,6 +6,8 @@
 > [`rfc/0005-contract-freeze-architecture-tui.md`](rfc/0005-contract-freeze-architecture-tui.md)；
 > 三层架构的详细设计见
 > [`context-observation-compression-assembly-design.md`](context-observation-compression-assembly-design.md)。
+> 组装层“搭积木”编辑器的目标规格见
+> [`assembly-lego-editor-design.md`](assembly-lego-editor-design.md)。
 >
 > Phase 1-3 RFC 仍可作为历史参考；当它们和 RFC0005 或本文冲突时，以 RFC0005
 > 和本文为准。
@@ -235,6 +237,10 @@ TUI 可以先基于 fixture/demo DTO 开发，再接入 live backend。
 TUI 必须显式展示 unavailable/fallback states。
 ```
 
+当前 TUI 已实现的是监控、Inspector 和 HITL review/release surface。它还不是完整
+HITL Assembly Editor：用户尚不能逐块改变 depth、pin/unpin、omit/restore 或
+release edited draft plan。该能力应作为独立后续目标推进。
+
 ### 6.3 Status Line
 
 `status_line.py` 保留为轻量终端状态辅助。它不是目标 TUI 架构。
@@ -406,6 +412,7 @@ No client SDK/plugin changes are required.
 - [`00-vision.md`](00-vision.md)
 - [`rfc/0005-contract-freeze-architecture-tui.md`](rfc/0005-contract-freeze-architecture-tui.md)
 - [`context-observation-compression-assembly-design.md`](context-observation-compression-assembly-design.md)
+- [`assembly-lego-editor-design.md`](assembly-lego-editor-design.md)
 - [`abtop-tui-style-guide.md`](abtop-tui-style-guide.md)
 - [`agents/architecture-agent.md`](agents/architecture-agent.md)
 - [`agents/tui-agent.md`](agents/tui-agent.md)

@@ -70,6 +70,11 @@ ctxpress 提供**两种使用模式**，共享同一个核心抽象 `context rec
 recipe，由人通过 UI 调整后再放行。**HITL 编辑器永远预填 auto 的提议**——
 用户大多数时候是微调，不是从零组装。
 
+实现状态注记：上述 HITL 是产品目标。当前 Rich TUI 已实现的是 review/release
+surface，还不能逐块改变 depth、pin/unpin、omit/restore 或 release edited
+draft plan；完整“搭积木”编辑器见
+[`assembly-lego-editor-design.md`](assembly-lego-editor-design.md)。
+
 ### 多粒度 Block 与多 Depth 表示：可理解、可组装、可回退
 
 ctxpress 不把"块"固定成一条 message，也不让用户直接面对每个 tool call。
@@ -176,7 +181,8 @@ tool outputs）必须**永久持久化**到 SQLite，使得任何块都能被人
 - ~~**不做 Web Dashboard**：TUI 优先~~ — **2026-05-04 该铁律作废**。
   HITL 的精细拖拽编辑需要 Web UI 承载；**2026-05-15 之后重新引入的 TUI**
   不是旧 Textual dashboard，而是 abtop 风格 operational surface，用于监控、
-  检查和快速 HITL 决策。Web UI 与 TUI 共享后端 contract，不互相复制。
+  检查和快速 HITL 决策。当前 TUI 仍处在 review/release 阶段，后续再补
+  block-by-block Assembly Editor。Web UI 与 TUI 共享后端 contract，不互相复制。
 
 ---
 

@@ -144,6 +144,8 @@ Overview
 
 HITL Review
   block list + block detail + budget/cache strip.
+  Current baseline supports review/release. Block-by-block AssemblyPlan editing
+  is a follow-up extension documented in `docs/assembly-lego-editor-design.md`.
 
 Turn Inspector
   Wire / Blocks / Rewrite / Raw tabs.
@@ -251,6 +253,24 @@ For the TUI Full Goal, completion means all of the following are true:
 9. draw/render functions perform no I/O and are covered by tests where practical.
 10. .codex-goal/checklist.md maps every requirement to artifact, verification,
     and final status.
+```
+
+## Follow-Up: HITL Assembly Editor
+
+If the user asks for the real "Lego" assembly behavior, do not treat the
+existing TUI Full Goal as sufficient. Start a new focused goal against
+`docs/assembly-lego-editor-design.md`.
+
+That follow-up goal must add:
+
+```text
+local HITL draft state
+block-level set_depth actions
+pin/unpin
+omit/restore with the same safety validation as materializer
+aggregate draft preview
+release edited draft body
+tests proving release sends the user's edits
 ```
 
 ## Do Not
