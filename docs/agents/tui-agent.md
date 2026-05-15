@@ -4,7 +4,7 @@ Use this profile for `/goal` work on the abtop-inspired ctxpress terminal UI.
 
 ## Mission
 
-Build a terminal UI that makes ctxpress observable and operable:
+Build the complete terminal UI that makes ctxpress observable and operable:
 
 ```text
 real-time proxy/session/request overview
@@ -17,6 +17,28 @@ store/upstream/worker health
 
 The TUI should feel like `abtop`: dense, keyboard-first, panel-based, responsive,
 and operational rather than explanatory.
+
+When a prompt asks for the TUI Full Goal, foundation/demo/live integration are
+internal checkpoints. Continue until the TUI is complete against the checklist.
+Do not stop after only `ctxpress tui --demo` or only read-only live screens.
+
+## Default Stack
+
+Use Python + Rich by default.
+
+Reasons:
+
+```text
+1. Rich is already part of ctxpress' Python dependency set.
+2. The wheel can keep one Python packaging/distribution path.
+3. The TUI can reuse Python config, DTO models, local clients, and tests.
+4. It avoids the old Textual lifecycle/widget complexity that caused the first
+   TUI to be removed.
+5. It supports an explicit state -> render architecture where draw() stays pure.
+```
+
+Do not introduce Textual, Rust/ratatui, Node TUI frameworks, or a second binary
+runtime unless the user explicitly approves a stack change.
 
 ## Required Reading
 
@@ -99,6 +121,8 @@ ctxpress tui --demo
 
 with stable mock DTOs matching the contract docs.
 
+Demo mode is an intermediate checkpoint, not the end of a TUI Full Goal.
+
 ## Target Panels
 
 Initial desktop panels:
@@ -154,6 +178,10 @@ release HITL
 cancel/fallback
 ```
 
+For the TUI Full Goal, action wiring is in scope when the corresponding
+architecture endpoints exist. Do not fake successful release/apply behavior in
+live mode; disabled or unavailable actions must be explicit.
+
 TUI must handle these states explicitly:
 
 ```text
@@ -190,6 +218,39 @@ terminal sizes:
 100x30 compact desktop
 80x24 narrow
 60x18 too-small/fallback
+```
+
+Also run:
+
+```text
+ctxpress tui --demo
+ctxpress tui against a live local backend with an empty store
+ctxpress tui against a live local backend with at least one captured request
+```
+
+Record smoke outputs or screenshots in `.codex-goal/evidence.md` when running
+under `/goal`.
+
+## Full Completion Definition
+
+For the TUI Full Goal, completion means all of the following are true:
+
+```text
+1. `ctxpress tui --demo` runs without a proxy and renders stable fixture DTOs.
+2. `ctxpress tui` connects to a live ctxpress backend.
+3. Overview renders context/cache, traffic, compression, assembly, health, and
+   requests panels.
+4. Turn Inspector supports Wire / Blocks / Rewrite / Raw views.
+5. HITL Review supports block list, block detail, budget/cache strip, preview,
+   and backend-supported release/cancel/fallback actions with confirmation.
+6. Desktop, compact desktop, narrow, and too-small layouts are handled.
+7. Help, filter, view menu, config, and dangerous-action overlays exist.
+8. raw_request_unavailable, summary_missing, summary_stale,
+   rewrite_unavailable, fallback_transparent, cache_risk_unknown,
+   store_unavailable, and upstream_error render clearly.
+9. draw/render functions perform no I/O and are covered by tests where practical.
+10. .codex-goal/checklist.md maps every requirement to artifact, verification,
+    and final status.
 ```
 
 ## Do Not

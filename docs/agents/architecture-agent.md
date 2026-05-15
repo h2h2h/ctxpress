@@ -5,7 +5,8 @@ Assembly layers.
 
 ## Mission
 
-Implement the three-layer architecture while preserving current proxy behavior:
+Implement the complete three-layer architecture while preserving current proxy
+behavior:
 
 ```text
 Observation
@@ -20,6 +21,11 @@ Assembly
   AssemblyPlan, depth selection, cache planning, deterministic materialization,
   auto/HITL compatibility.
 ```
+
+When a prompt asks for the Architecture Full Goal, migration steps are internal
+checkpoints. Continue until the complete architecture contract is implemented,
+tested, and documented. Do not stop after only SourceRef, only Inspector, or only
+AssemblyPlan.
 
 ## Required Reading
 
@@ -58,6 +64,9 @@ frontend/src/api/types.ts only when API types change
 
 Avoid broad TUI work. If a TUI change is needed, keep it minimal or coordinate
 through `docs/agents/tui-agent.md`.
+
+TUI-facing DTO schemas and read/action endpoints are architecture-owned. TUI
+rendering, terminal layout, keyboard handling, and Rich components are not.
 
 ## Work Streams
 
@@ -152,6 +161,30 @@ Run frontend checks if API TypeScript types or Web UI behavior changed:
 ```bash
 cd frontend && npm run typecheck
 cd frontend && npm run build
+```
+
+## Full Completion Definition
+
+For the Architecture Full Goal, completion means all of the following are true:
+
+```text
+1. SourceRef / SourceSpan models exist and raw-unavailable states are explicit.
+2. ContextBlock / BlockDescriptor models exist with token_cost_by_depth,
+   available_depths, summary_status, provenance, confidence, and source refs.
+3. TurnContextInspector adapter/API can show selected-turn wire view,
+   composition view, block overlay, and rewrite/fallback view.
+4. AssemblyPlan / AssemblyItem exist above Recipe and can emit deterministic
+   recipe_compat using only atom_id keys.
+5. MaterializedPayload wrapper exists and records validation, changed paths,
+   omitted refs, fallback_transparent, and provider payload metadata.
+6. TUI-facing DTO endpoints or fixture-backed adapters exist for overview,
+   context/cache, request list, HITL review, block detail, and action preview.
+7. Existing Web UI/API compatibility impact is handled or documented.
+8. Privacy deletion covers derived summaries/descriptors/plans required by the
+   new contracts.
+9. Transparent path and existing Recipe-based flows still pass regression tests.
+10. .codex-goal/checklist.md maps every requirement to artifact, verification,
+    and final status.
 ```
 
 ## Do Not

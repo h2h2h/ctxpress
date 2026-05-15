@@ -3,6 +3,13 @@
 > 状态：Phase 3 v0.3.0 release-ready 使用手册
 > 读者：实际手测用户、产品 reviewer、后续实施 agent
 > 目标：解释当前产品能做什么、每个 UI 区域是什么意思、如何验证功能是否符合预期，以及反馈时应该带哪些信息。
+>
+> **Architecture/TUI baseline note, 2026-05-15**：本文描述的是当前已交付的
+> Web UI 行为和 legacy `L0`-`L4` level 语义。新的实现契约以
+> [`rfc/0005-contract-freeze-architecture-tui.md`](rfc/0005-contract-freeze-architecture-tui.md)
+> 和 [`01-architecture.md`](01-architecture.md) 为准；新架构优先使用
+> `metadata` / `preview` / `summary` / `full` / `stub` / `omit` depth。
+> 后续 agent 可以用本文理解兼容行为，但不要把它当成新的 contract source。
 
 ctxpress 是一个本地 LLM 上下文管理代理。它运行在 Claude Code、OpenCode
 等客户端和上游模型 provider 之间。默认情况下，它只观察和可视化请求，不改

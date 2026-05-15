@@ -1,8 +1,16 @@
 # `/goal` Prompt Templates
 
-Copy these templates when starting new Codex `/goal` sessions.
+Copy these templates when starting Codex `/goal` sessions.
 
-## Contract Goal
+Important: these are full-goal prompts. The agent should continue through the
+internal checkpoints until the full completion definition is satisfied. It
+should not return merely because one migration step, demo, or foundation slice
+is complete.
+
+## Contract Revision Goal
+
+Use this only when the shared contracts need another revision before
+implementation continues.
 
 ```text
 /goal
@@ -16,27 +24,30 @@ Read, in order:
 5. docs/abtop-tui-style-guide.md
 
 Objective:
-Revise or extend the minimal contracts needed for parallel architecture and TUI work:
-TurnContextInspector, SourceRef, ContextBlock/BlockDescriptor, AssemblyPlan,
-MaterializedPayload, and TUI DTOs.
+Revise or extend the shared contracts needed by architecture and TUI work:
+TurnContextInspector, SourceRef/SourceSpan, ContextBlock/BlockDescriptor,
+AssemblyPlan/AssemblyItem, MaterializedPayload, and TUI DTOs.
 
 Constraints:
 - Do not implement broad backend or TUI features.
 - Prefer docs and small schema/model stubs only when necessary.
 - Preserve current Recipe compatibility.
-- Represent raw_request_unavailable, summary_missing, rewrite_unavailable,
-  fallback_transparent, and cache_risk_unknown explicitly.
-- Initialize or update `.codex-goal/` from `docs/agents/templates/`, especially
-  the checklist table mapping each requirement to artifact and verification.
+- Represent raw_request_unavailable, summary_missing, summary_stale,
+  rewrite_unavailable, fallback_transparent, and cache_risk_unknown explicitly.
+- Initialize or update `.codex-goal/` from `docs/agents/templates/`.
+- Every checklist requirement must map to artifact, verification, and status.
 
 Deliverables:
-- A concise implementation RFC under docs/.
-- JSON examples for the key API responses.
+- A concise RFC or RFC patch under docs/.
+- JSON examples for changed API responses.
 - Ownership notes for architecture vs TUI agents.
 - Acceptance tests each implementation agent should add.
 ```
 
-## Architecture Goal
+## Architecture Full Goal
+
+Use this for the complete backend/contract implementation goal. Start from
+`codex/architecture-tui-base` and usually work on `codex/architecture-full`.
 
 ```text
 /goal
@@ -46,35 +57,60 @@ Read, in order:
 1. AGENTS.md
 2. docs/agents/architecture-agent.md
 3. docs/agents/contract-first.md
-4. docs/rfc/0005-contract-freeze-architecture-tui.md
-5. docs/context-observation-compression-assembly-design.md
-6. docs/01-architecture.md
+4. docs/00-vision.md
+5. docs/01-architecture.md
+6. docs/rfc/0005-contract-freeze-architecture-tui.md
+7. docs/context-observation-compression-assembly-design.md
+8. docs/product-function-guide.md
 
 Objective:
-Implement the next slice of the Observation/Compression/Assembly architecture:
-<replace with exact slice>.
+Fully implement the Observation / Compression / Assembly architecture contracts
+needed by RFC0005 and the TUI. This is not a slice goal. Continue until the
+complete architecture checklist is satisfied.
 
-Scope:
-- Own backend architecture, persistence, APIs, tests.
-- Do not implement the abtop-style TUI.
-- If TUI needs a new field, expose a stable DTO and document it.
+Required implementation scope:
+- SourceRef / SourceSpan models and raw_request_unavailable handling.
+- ContextBlock / BlockDescriptor models with source refs, token_cost_by_depth,
+  available_depths, summary_status, provenance, confidence, protected state,
+  cache risk, selected depth, and rationale.
+- TurnContextInspector adapter and API/read model covering wire view,
+  composition view, block overlay, and rewrite/fallback view.
+- AssemblyPlan / AssemblyItem above current Recipe, including recipe_compat that
+  keeps atom_id keys.
+- MaterializedPayload wrapper for deterministic provider payload compilation,
+  validation, changed paths, omitted refs, fallback_transparent, and metadata.
+- TUI-facing DTOs/endpoints or adapters for overview, context/cache, request
+  list, HITL review, block detail, and action preview.
+- Persistence/privacy fixes required by the contracts, including derived summary
+  and descriptor cleanup when sessions are deleted.
+- Backward-compatible Web UI/API behavior unless explicitly documented.
 
 Hard constraints:
-- Transparent mode remains byte-identical.
+- Transparent mode remains byte-identical unless rewrite is explicitly enabled.
 - Layer 0 raw request is never overwritten.
 - Materializer/compiler does not call LLM.
-- Request hot path defaults to 0 extra LLM calls.
-- Missing raw/summary/rewrite states are explicit.
+- Proxy request hot path defaults to 0 extra LLM calls.
+- Missing raw/summary/rewrite/cache-risk states are explicit.
+- Current Recipe-based flows continue to work.
+- Do not implement the abtop-style TUI renderer in this goal.
 - Maintain `.codex-goal/checklist.md` using the template contract:
   requirement -> artifact -> verification -> status.
 
-Validation:
-- Run targeted tests for the slice.
-- Before goal completion, run relevant ruff/pytest checks.
-- Update .codex-goal evidence/progress/checklist if present.
+Completion:
+- Satisfy `docs/agents/architecture-agent.md` Full Completion Definition.
+- Run targeted tests during implementation.
+- Before completion, run relevant ruff/pytest checks and frontend checks if API
+  TypeScript types changed.
+- Record commands, failures, fixes, and final evidence in `.codex-goal/evidence.md`.
+- Do not call update_goal(status="complete") until every checklist row is
+  complete or explicitly accepted as deferred by the user.
 ```
 
-## TUI Foundation Goal
+## TUI Full Goal
+
+Use this after Architecture Full Goal has landed or the needed DTO fixtures and
+live endpoints are available. Start from `codex/architecture-tui-base` plus the
+architecture branch/merge, and usually work on `codex/tui-full`.
 
 ```text
 /goal
@@ -83,101 +119,58 @@ You are the TUI agent for ctxpress.
 Read, in order:
 1. AGENTS.md
 2. docs/agents/tui-agent.md
-3. docs/rfc/0005-contract-freeze-architecture-tui.md
-4. docs/abtop-tui-style-guide.md
-5. docs/context-observation-compression-assembly-design.md
+3. docs/agents/contract-first.md
+4. docs/00-vision.md
+5. docs/01-architecture.md
+6. docs/rfc/0005-contract-freeze-architecture-tui.md
+7. docs/context-observation-compression-assembly-design.md
+8. docs/abtop-tui-style-guide.md
+
+Also inspect abtop source files listed in docs/agents/tui-agent.md before making
+rendering architecture choices.
 
 Objective:
-Build the first abtop-inspired ctxpress TUI foundation using demo/mock data:
-theme, panel block, header/footer, context/cache panel, requests panel,
-desktop layout, narrow layout, help/view overlays.
+Fully implement the abtop-inspired ctxpress TUI using the default Python + Rich
+stack. This is not a foundation-only or demo-only goal. Continue until the
+complete TUI checklist is satisfied.
 
-Scope:
-- Prefer ctxpress/tui/* and minimal cli wiring.
-- Do not change backend API schemas.
-- Demo mode must work without a running proxy.
+Required implementation scope:
+- `ctxpress tui --demo` with stable fixture DTOs.
+- `ctxpress tui` live mode connecting to a local ctxpress backend.
+- TUI app state, polling/tick loop, pure render functions, action dispatcher,
+  and keyboard modes.
+- Header/footer, btop-style panels, theme, meters/sparklines, clipping, and
+  responsive layout primitives.
+- Overview with context/cache, traffic, compression, assembly, health, and
+  requests panels.
+- Turn Inspector with Wire / Blocks / Rewrite / Raw views.
+- HITL Review with block list, block detail, budget/cache strip, preview, and
+  backend-supported release/cancel/fallback actions with confirmation.
+- Help, filter, view menu, config, and dangerous-action overlays.
+- Desktop, compact desktop, narrow, and too-small layouts.
+- Explicit rendering for raw_request_unavailable, summary_missing,
+  summary_stale, rewrite_unavailable, fallback_transparent, cache_risk_unknown,
+  store_unavailable, and upstream_error.
 
 Hard constraints:
-- draw/render functions do no I/O.
-- TUI is dense, keyboard-first, and responsive.
-- Overview is a dashboard, not a documentation page.
-- Dangerous actions can be mocked but must use confirmation flow.
+- Use Python + Rich unless the user explicitly approves a different stack.
+- Do not use Textual.
+- draw/render functions do no I/O, network, sleeps, database reads, or LLM calls.
+- TUI consumes DTOs and does not depend on internal Python domain dataclasses.
+- Do not casually change backend schemas; request or add minimal endpoints only
+  when they match the frozen contracts.
+- Dangerous actions require confirmation overlays.
 - Maintain `.codex-goal/checklist.md` using the template contract:
   requirement -> artifact -> verification -> status.
 
-Validation:
-- Add tests for pure formatting/layout helpers where practical.
-- Run the TUI demo smoke command.
-- Update .codex-goal evidence/progress/checklist if present.
-```
-
-## TUI Integration Goal
-
-```text
-/goal
-You are the TUI integration agent for ctxpress.
-
-Read, in order:
-1. AGENTS.md
-2. docs/agents/tui-agent.md
-3. docs/agents/contract-first.md
-4. docs/rfc/0005-contract-freeze-architecture-tui.md
-5. docs/abtop-tui-style-guide.md
-6. docs/context-observation-compression-assembly-design.md
-
-Objective:
-Connect the TUI to real ctxpress read-only APIs for overview, request list,
-context/cache, Turn Context Inspector, and block overlay.
-
-Scope:
-- Start read-only.
-- Do not add HITL release/apply actions until read-only states are stable.
-- If an API field is missing, document it first; add minimal backend support only
-  when the contract is clear.
-
-Required states:
-- raw_request_unavailable
-- summary_missing / summary_queued / summary_stale
-- rewrite_unavailable
-- fallback_transparent
-- cache_risk_unknown
-- store/upstream unavailable
-- Maintain `.codex-goal/checklist.md` using the template contract:
-  requirement -> artifact -> verification -> status.
-
-Validation:
-- Demo mode still works.
-- Real API mode handles empty store, raw unavailable, and at least one normal
+Completion:
+- Satisfy `docs/agents/tui-agent.md` Full Completion Definition.
+- Run targeted tests for formatting/layout/state/action helpers.
+- Run `ctxpress tui --demo` smoke.
+- Run live TUI smoke against an empty backend and a backend with at least one
   captured request.
-- Update .codex-goal evidence/progress/checklist if present.
-```
-
-## Assembly Goal
-
-```text
-/goal
-You are the architecture agent for ctxpress, focused on Assembly.
-
-Read:
-1. AGENTS.md
-2. docs/agents/architecture-agent.md
-3. docs/agents/contract-first.md
-4. docs/rfc/0005-contract-freeze-architecture-tui.md
-5. docs/context-observation-compression-assembly-design.md
-
-Objective:
-Introduce or extend AssemblyPlan above the current Recipe compatibility layer,
-including cache-safe/balanced/freeform policy, depth resolution, preview/apply
-trace, and deterministic materialization.
-
-Hard constraints:
-- Current Recipe-based flows continue to work.
-- Materializer does not call LLM.
-- Layer 0 raw payload remains untouched.
-- Fallback transparent is explicit and test-covered.
-- TUI-facing DTO impact is documented.
-
-Validation:
-- Add tests for AssemblyPlan -> Recipe/materializer compatibility.
-- Add tests for cache policy and fallback behavior.
+- Record commands, failures, fixes, screenshots/output, and final evidence in
+  `.codex-goal/evidence.md`.
+- Do not call update_goal(status="complete") until every checklist row is
+  complete or explicitly accepted as deferred by the user.
 ```

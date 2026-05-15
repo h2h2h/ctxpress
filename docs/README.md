@@ -15,6 +15,19 @@ architecture work plus an abtop-inspired TUI.
 | [`00-vision.md`](00-vision.md) | Product vision, positioning, and non-negotiable invariants. |
 | [`product-function-guide.md`](product-function-guide.md) | Existing user-facing behavior and Web UI/HITL function reference. |
 
+The next implementation wave should run as two full `/goal` sessions:
+
+```text
+1. Architecture Full Goal
+   Finish the RFC0005 backend/contracts/DTOs first.
+
+2. TUI Full Goal
+   Build the complete Python + Rich abtop-style TUI against those contracts.
+```
+
+Internal migration steps and demo/foundation screens are progress checkpoints,
+not completion points for these goals.
+
 ## Agent Profiles
 
 | Profile | Use When |

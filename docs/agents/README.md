@@ -21,7 +21,8 @@ tui-agent.md
   and eventual API integration.
 
 goal-prompts.md
-  Copyable /goal prompt templates for common work streams.
+  Copyable /goal prompt templates. The default implementation templates are
+  full-goal prompts, not slice prompts.
 
 templates/
   Reusable `.codex-goal/` ledger templates. Copy these into `.codex-goal/`
@@ -30,3 +31,17 @@ templates/
 
 Use one primary role per `/goal`. If a task crosses roles, prefer splitting it
 into separate goals and coordinating through the contract docs/API schema.
+
+Recommended implementation order:
+
+```text
+1. Architecture Full Goal
+   Use architecture-agent.md and finish the full RFC0005 backend/DTO contract.
+
+2. TUI Full Goal
+   Use tui-agent.md after architecture contracts are available and finish the
+   complete Python + Rich terminal UI.
+```
+
+Do not treat internal migration steps, foundation screens, or demo mode as goal
+completion unless the user explicitly narrows the objective.

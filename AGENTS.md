@@ -49,6 +49,32 @@ TUI
   fast HITL decisions.
 ```
 
+## Continuous Goal Semantics
+
+`/goal` work in this repo is expected to continue until the stated objective is
+actually complete. Milestones, migration order entries, and checklist sections
+are internal progress markers, not stopping points.
+
+The next wave is split into two full implementation goals:
+
+```text
+Architecture Full Goal
+  Implement the complete Observation/Compression/Assembly contract surface from
+  RFC0005: SourceRef/SourceSpan, BlockDescriptor, TurnContextInspector,
+  AssemblyPlan/Recipe compatibility, MaterializedPayload, TUI-facing DTOs,
+  persistence/privacy fixes required by those contracts, and tests.
+
+TUI Full Goal
+  Implement the complete abtop-style terminal UI after the architecture
+  contract is available: demo mode, live mode, overview, context/cache, request
+  list, inspector, HITL review, overlays, responsive layouts, actions supported
+  by the backend contract, and tests/smoke validation.
+```
+
+Do not call `update_goal(status="complete")` merely because one migration step,
+foundation, or demo screen is done. Completion requires satisfying the full
+goal's checklist and leaving no unaccepted required work.
+
 ## Non-Negotiable Invariants
 
 - Transparent mode must remain byte-identical unless auto/HITL rewrite is
@@ -135,6 +161,8 @@ changing code:
   tests.
 - For SQLite changes, add migrations and test old database upgrade paths.
 - For frontend/TUI changes, keep interfaces dense, operational, and inspectable.
+- The default TUI implementation stack is Python + Rich, with no Textual or
+  cross-language runtime unless the user explicitly approves a different stack.
 
 ## Goal Ledger Rules
 
@@ -215,10 +243,10 @@ cd frontend && npm run typecheck
 cd frontend && npm run build
 ```
 
-TUI checks depend on the implementation stack. If TUI is Python/Textual or
-Python/Rich, add targeted unit tests and a demo smoke command. If TUI becomes a
-separate Rust binary, add the corresponding `cargo test` / `cargo build` checks
-to the role profile before marking the goal complete.
+TUI checks assume the default Python + Rich stack: add targeted unit tests for
+pure render/state helpers and a demo/live smoke command. If the user explicitly
+approves a different stack, add the corresponding validation commands to the
+role profile before marking the goal complete.
 
 Record every validation command and result in `.codex-goal/evidence.md` when
 working under `/goal`.
@@ -226,22 +254,16 @@ working under `/goal`.
 ## Recommended Branches
 
 Use `codex/architecture-tui-base` as the integration base for the next wave of
-work. Then split implementation branches by ownership:
+work. Split implementation branches by full goal:
 
 ```text
-codex/observation-inspector
-codex/compression-blocks
-codex/assembly-plan
-codex/tui-foundation
-codex/tui-integration
+codex/architecture-full
+codex/tui-full
 ```
 
 Prefer merging in this order:
 
 ```text
-observation-inspector
--> compression-blocks
--> assembly-plan
--> tui-foundation
--> tui-integration
+architecture-full
+-> tui-full
 ```
