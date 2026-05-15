@@ -442,6 +442,243 @@ def test_full_inspector_no_raw_body():
     assert data["raw_request"] is None
 
 
+def test_turn_context_inspector_raw_unavailable_state():
+    bus = EventBus()
+    mem = MemoryStore()
+    _emit_turn(mem, "r1", "s1")
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+    )
+    app = create_app(cfg, bus, mem)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    r = c.get("/_api/turns/r1/inspector")
+
+    assert r.status_code == 200
+    data = r.json()
+    assert data["raw_state"] == "raw_request_unavailable"
+    assert data["wire_view"]["messages"] == []
+    assert data["rewrite_view"]["rewrite_state"] == "none"
+    assert data["block_overlay"]["state"] == "raw_request_unavailable"
+
+
+def test_turn_context_inspector_rewrite_and_block_overlay():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+        token_counter={"type": "estimate"},
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    raw = _inspector_rewrite_raw()
+    request_id = "inspect_contract"
+    session_id = "sess_contract"
+    _emit_turn_with_raw(
+        store, request_id, session_id, raw, fmt="anthropic", model="claude-sonnet-4"
+    )
+    recipe = _recipe_for_inspector(raw, request_id, session_id, "applied")
+    store.get_recipe_for_request = lambda rid: recipe if rid == request_id else None
+
+    r = c.get(f"/_api/turns/{request_id}/inspector")
+
+    assert r.status_code == 200
+    data = r.json()
+    assert data["raw_state"] == "available"
+    assert data["wire_view"]["messages"]
+    assert data["block_overlay"]["view_mode"] == "atomic"
+    assert data["block_overlay"]["blocks"]
+    assert data["rewrite_view"]["rewrite_state"] == "rewritten"
+    assert data["rewrite_view"]["changed_blocks"]
+
+
+def test_tui_dto_endpoints_for_completed_turn():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+        token_counter={"type": "estimate"},
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    raw = _inspector_rewrite_raw()
+    _emit_turn_with_raw(store, "req_tui", "sess_tui", raw, fmt="anthropic", model="claude-sonnet-4")
+
+    overview = c.get("/_api/tui/overview")
+    assert overview.status_code == 200
+    assert overview.json()["proxy"]["status"] == "running"
+
+    cache = c.get("/_api/tui/context-cache")
+    assert cache.status_code == 200
+    assert cache.json()["window"]["used_tokens"] > 0
+
+    reqs = c.get("/_api/tui/requests")
+    assert reqs.status_code == 200
+    assert reqs.json()["requests"][0]["request_id"] == "req_tui"
+
+    atoms = c.get("/_api/turns/req_tui/atoms").json()["atoms"]
+    block_id = atoms[0]["atom_id"]
+    detail = c.get(f"/_api/tui/blocks/{block_id}?request_id=req_tui")
+    assert detail.status_code == 200
+    detail_data = detail.json()
+    assert detail_data["block_id"] == block_id
+    assert detail_data["summary_status"] == "summary_missing"
+    assert detail_data["cache_risk"] == "cache_risk_unknown"
+    assert detail_data["source_refs"]
+
+    preview = c.post(
+        "/_api/tui/action-preview",
+        json={
+            "request_id": "req_tui",
+            "action": "set_depth",
+            "target_block_id": block_id,
+            "from_depth": "full",
+            "to_depth": "preview",
+        },
+    )
+    assert preview.status_code == 200
+    assert preview.json()["preview"]["cache_risk"] == "cache_risk_unknown"
+
+
+def test_tui_action_preview_rejects_unavailable_summary_depth():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+        token_counter={"type": "estimate"},
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    raw = _inspector_rewrite_raw()
+    _emit_turn_with_raw(
+        store,
+        "req_tui_summary_missing",
+        "sess_tui_summary_missing",
+        raw,
+        fmt="anthropic",
+        model="claude-sonnet-4",
+    )
+    block_id = c.get("/_api/turns/req_tui_summary_missing/atoms").json()["atoms"][0]["atom_id"]
+
+    r = c.post(
+        "/_api/tui/action-preview",
+        json={
+            "request_id": "req_tui_summary_missing",
+            "action": "set_depth",
+            "target_block_id": block_id,
+            "from_depth": "full",
+            "to_depth": "summary",
+        },
+    )
+
+    assert r.status_code == 200
+    preview = r.json()["preview"]
+    assert preview["status"] == "rejected"
+    assert preview["code"] == "summary_missing"
+    assert preview["requested_depth"] == "summary"
+    assert preview["effective_depth"] == "full"
+    assert preview["tokens_after"] == preview["tokens_before"]
+    assert preview["estimated_tokens_saved"] == 0
+    assert "summary_missing" in preview["warnings"]
+
+
+def test_tui_hitl_review_dto_from_pending_review():
+    from ctxpress.blocks.compact import build_compact_view
+    from ctxpress.blocks.grouper import group_atoms
+    from ctxpress.observe.tokens import build_counter
+
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+        token_counter={"type": "estimate"},
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    raw = _inspector_rewrite_raw()
+    counter = build_counter("estimate")
+    atoms = group_atoms(raw, "anthropic", "req_pending", "sess_pending", counter)
+    recipe = Recipe(
+        recipe_id="plan_req_pending",
+        request_id="req_pending",
+        conversation_id=None,
+        session_id="sess_pending",
+        base_request_id="req_pending",
+        block_levels={atoms[0].atom_id: Level.L3_FULL},
+        metadata=RecipeMetadata(
+            source="auto",
+            proposed_at=1.0,
+            finalized_at=None,
+            estimated_tokens_in=100,
+            estimated_tokens_saved=0,
+            apply_status="not_applied",
+        ),
+    )
+    app.state.coordinator._reviews["req_pending"] = PendingReview(
+        request_id="req_pending",
+        session_id="sess_pending",
+        conversation_id=None,
+        format="anthropic",
+        model="claude-sonnet-4",
+        proposed_recipe=recipe,
+        atoms=atoms,
+        compact_groups=build_compact_view(atoms),
+        preview={
+            "total_original_tokens": 100,
+            "total_rewritten_tokens": 90,
+            "estimated_tokens_saved": 10,
+            "changed_atoms": [],
+            "per_atom_diff": [],
+        },
+        raw_body=raw,
+    )
+    ready_atom_id = str(next(atom for atom in atoms if not atom.protected).atom_id)
+    unavailable_atom_id = str(next(atom for atom in atoms if atom.protected).atom_id)
+
+    class FakeSummaryScheduler:
+        def status_for_atoms(self, atoms):
+            return {
+                str(atom.atom_id): {
+                    "atom_id": str(atom.atom_id),
+                    "content_hash": atom.content_hash,
+                    "model_key": "static:static-summary-v1",
+                    "status": "ready" if str(atom.atom_id) == ready_atom_id else "unavailable",
+                    "source": "cache" if str(atom.atom_id) == ready_atom_id else "config",
+                    "updated_at": 123.0,
+                    "summary_text": "Runtime ready HITL summary."
+                    if str(atom.atom_id) == ready_atom_id
+                    else None,
+                    "error": None
+                    if str(atom.atom_id) == ready_atom_id
+                    else "summary provider unavailable",
+                }
+                for atom in atoms
+            }
+
+    app.state.summary_scheduler = FakeSummaryScheduler()
+
+    r = c.get("/_api/tui/hitl-review/req_pending")
+
+    assert r.status_code == 200
+    data = r.json()
+    assert data["plan_id"] == "plan_req_pending"
+    assert data["actions"]["can_fallback_transparent"] is True
+    assert data["blocks"]
+    blocks = {block["block_id"]: block for block in data["blocks"]}
+    assert blocks[ready_atom_id]["status"] == "ready"
+    assert blocks[ready_atom_id]["gist"] == "Runtime ready HITL summary."
+    assert blocks[unavailable_atom_id]["status"] == "summary_unavailable"
+
+
 def test_turn_messages_content_and_preview():
     """M5/M9: messages endpoint returns full content, truncated preview, blocks, raw."""
     import tempfile

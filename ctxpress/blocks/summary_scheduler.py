@@ -265,7 +265,7 @@ class SummaryScheduler:
                 provider=self.provider.provider,
                 model=self.provider.model,
             )
-            self.store.write_summary(record)
+            self.store.write_summary(record, session_id=session_id, block_id=str(atom.atom_id))
             self._set_status(atom, "ready", source, summary_text=summary_text)
         except SummaryProviderError as exc:
             self._set_status(atom, "error", source, error=str(exc))

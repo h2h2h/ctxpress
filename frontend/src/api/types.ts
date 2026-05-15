@@ -218,6 +218,62 @@ export interface TurnMessagesResponse {
   };
 }
 
+export interface TurnContextInspectorResponse {
+  turn_id: string;
+  request_id: string;
+  session_id: string;
+  conversation_id: string | null;
+  provider_format: string;
+  model: string;
+  stream: boolean;
+  timestamp: number;
+  raw_state: "available" | "raw_request_unavailable" | "redacted" | string;
+  wire_view: {
+    system: {
+      tokens: number;
+      blocks: Array<{
+        index: number;
+        tokens: number;
+        cache_control: boolean;
+        preview: string;
+        raw_ref: string | null;
+      }>;
+    };
+    tools: Array<{
+      name: string;
+      tokens: number;
+      cache_control: boolean;
+      is_mcp: boolean;
+      raw_ref: string | null;
+    }>;
+    messages: Array<{
+      index: number;
+      role: string;
+      tokens: number;
+      preview: string;
+      cache_control: boolean;
+      raw_ref: string | null;
+    }>;
+    metadata: Record<string, unknown>;
+  };
+  composition: Record<string, unknown>;
+  block_overlay: Record<string, unknown>;
+  rewrite_view: {
+    rewrite_state:
+      | "none"
+      | "rewritten"
+      | "rewrite_unavailable"
+      | "fallback_transparent"
+      | string;
+    applied_plan_id: string | null;
+    materialized_payload_id: string | null;
+    original_tokens: number;
+    rewritten_tokens: number | null;
+    changed_blocks: string[];
+    fallback_reason: string | null;
+  };
+}
+
 export interface AtomEntry {
   atom_id: string;
   content_hash: string;
@@ -459,4 +515,108 @@ export interface ReleaseResponse {
   request_id: string;
   recipe_id: string;
   action?: string;
+}
+
+export interface TuiOverviewDto {
+  proxy: { status: string; listen: string; upstream: string };
+  counters: {
+    active_sessions: number;
+    requests_per_minute: number;
+    pending_hitl: number;
+    errors_5m: number;
+  };
+  summary_workers: { enabled: boolean; queued: number; running: number; budget_state: string };
+}
+
+export interface TuiContextCacheDto {
+  window: {
+    used_tokens: number;
+    context_window: number;
+    usage_ratio: number;
+    growth_tokens_per_minute: number;
+  };
+  cache: {
+    read_ratio: number;
+    frontier_position: number | null;
+    risk: "safe" | "breaking" | "cache_risk_unknown" | string;
+    confidence: "high" | "medium" | "low" | "unknown" | string;
+  };
+  mix: Record<string, number>;
+  outside: { omitted_recoverable_tokens: number; staged_plan_count: number };
+  selected_session_id?: string | null;
+  selected_request_id?: string | null;
+}
+
+export interface TuiRequestListDto {
+  requests: Array<{
+    request_id: string;
+    session_id: string;
+    conversation_id: string | null;
+    client: string;
+    state: string;
+    model: string;
+    tokens: number;
+    cache_read_ratio: number;
+    plan_state: string;
+    summary: string;
+    selected: boolean;
+  }>;
+  selected_request_id: string | null;
+}
+
+export interface TuiHitlReviewDto {
+  request_id: string;
+  plan_id: string;
+  mode: string;
+  budget: { payload_tokens: number; context_window: number; saved_tokens: number };
+  cache: {
+    risk: string;
+    invalidated_cached_tokens: number;
+    estimated_extra_cost_usd: number | null;
+  };
+  blocks: Array<{
+    block_id: string;
+    depth: string;
+    kind: string;
+    tokens: number;
+    cache_risk: string;
+    status: string;
+    title: string;
+    gist: string;
+  }>;
+  actions: { can_apply: boolean; can_stage: boolean; can_fallback_transparent: boolean };
+}
+
+export interface TuiBlockDetailDto {
+  block_id: string;
+  kind: string;
+  selected_depth: string;
+  title: string;
+  gist: string;
+  source_refs: string[];
+  token_cost_by_depth: Record<string, number>;
+  summary_status: string;
+  provenance: Record<string, unknown>;
+  rationale: string;
+  raw_state: string;
+}
+
+export interface TuiActionPreviewDto {
+  request_id: string;
+  action: string;
+  target_block_id: string;
+  from_depth: string;
+  to_depth: string;
+  preview: {
+    status: "ok" | "rejected" | string;
+    code: string | null;
+    requested_depth: string;
+    effective_depth: string;
+    tokens_before: number;
+    tokens_after: number;
+    estimated_tokens_saved: number;
+    cache_risk: string;
+    invalidated_cached_tokens: number;
+    warnings: string[];
+  };
 }

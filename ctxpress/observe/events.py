@@ -137,7 +137,7 @@ class SummaryStatusUpdated(Event):
     atom_id: str
     content_hash: str
     model_key: str
-    status: Literal["missing", "queued", "running", "ready", "error", "unavailable"]
+    status: Literal["missing", "queued", "running", "ready", "stale", "error", "unavailable"]
     source: Literal["cache", "eager", "on_demand", "config"]
     timestamp: float
     summary_text: str | None = None

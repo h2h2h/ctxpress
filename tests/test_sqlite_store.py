@@ -79,16 +79,18 @@ def store(db_path: Path) -> SqliteStore:
     s.close()
 
 
-def test_fresh_db_creates_v3_schema(store: SqliteStore, db_path: Path) -> None:
-    assert store.user_version() == 3
+def test_fresh_db_creates_v4_schema(store: SqliteStore, db_path: Path) -> None:
+    assert store.user_version() == 4
     assert store.journal_mode().lower() == "wal"
     count = store._conn.execute(
         "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN "
         "('events','sessions','canonical_turns','_schema_version','recipes','summary_cache',"
-        "'segments','segment_atoms')"
+        "'segments','segment_atoms','source_refs','source_spans','context_blocks',"
+        "'block_sources','block_descriptors','summary_cache_refs','assembly_plans',"
+        "'assembly_items','materialized_payloads')"
     ).fetchone()[0]
-    assert count == 8
-    vrow = store._conn.execute("SELECT version FROM _schema_version WHERE version = 3").fetchone()
+    assert count == 17
+    vrow = store._conn.execute("SELECT version FROM _schema_version WHERE version = 4").fetchone()
     assert vrow is not None
 
 
@@ -159,7 +161,7 @@ def test_fresh_db_segment_tables_exist(store: SqliteStore) -> None:
     assert pk_cols == ["segment_id", "atom_id"]
 
 
-def test_v1_db_migrates_to_v3(db_path: Path) -> None:
+def test_v1_db_migrates_to_v4(db_path: Path) -> None:
     import sqlite3
 
     conn = sqlite3.connect(str(db_path))
@@ -189,7 +191,7 @@ def test_v1_db_migrates_to_v3(db_path: Path) -> None:
     conn.close()
 
     s = SqliteStore(db_path)
-    assert s.user_version() == 3
+    assert s.user_version() == 4
 
     event_count = s._conn.execute("SELECT count(*) FROM events").fetchone()[0]
     assert event_count == 1
@@ -201,13 +203,15 @@ def test_v1_db_migrates_to_v3(db_path: Path) -> None:
     assert len(summary_cols) > 0, "summary_cache table not created during migration"
     segment_cols = s._conn.execute("PRAGMA table_info(segments)").fetchall()
     assert len(segment_cols) > 0, "segments table not created during migration"
+    source_ref_cols = s._conn.execute("PRAGMA table_info(source_refs)").fetchall()
+    assert len(source_ref_cols) > 0, "source_refs table not created during migration"
 
-    vrow = s._conn.execute("SELECT version FROM _schema_version WHERE version = 3").fetchone()
+    vrow = s._conn.execute("SELECT version FROM _schema_version WHERE version = 4").fetchone()
     assert vrow is not None
     s.close()
 
 
-def test_v2_db_migrates_to_v3_preserves_recipes(db_path: Path) -> None:
+def test_v2_db_migrates_to_v4_preserves_recipes(db_path: Path) -> None:
     import sqlite3
 
     conn = sqlite3.connect(str(db_path))
@@ -245,17 +249,19 @@ def test_v2_db_migrates_to_v3_preserves_recipes(db_path: Path) -> None:
     conn.close()
 
     s = SqliteStore(db_path)
-    assert s.user_version() == 3
+    assert s.user_version() == 4
     recipe_count = s._conn.execute("SELECT count(*) FROM recipes").fetchone()[0]
     assert recipe_count == 1
     summary_cols = s._conn.execute("PRAGMA table_info(summary_cache)").fetchall()
     assert len(summary_cols) > 0
     segment_cols = s._conn.execute("PRAGMA table_info(segments)").fetchall()
     assert len(segment_cols) > 0
+    plan_cols = s._conn.execute("PRAGMA table_info(assembly_plans)").fetchall()
+    assert len(plan_cols) > 0
     s.close()
 
 
-def test_existing_v3_db_without_segments_backfills_m5_tables(db_path: Path) -> None:
+def test_existing_v3_db_backfills_architecture_contract_tables(db_path: Path) -> None:
     import sqlite3
 
     conn = sqlite3.connect(str(db_path))
@@ -292,9 +298,12 @@ def test_existing_v3_db_without_segments_backfills_m5_tables(db_path: Path) -> N
     conn.close()
 
     s = SqliteStore(db_path)
-    assert s.user_version() == 3
+    assert s.user_version() == 4
     assert s._conn.execute("PRAGMA table_info(segments)").fetchall()
     assert s._conn.execute("PRAGMA table_info(segment_atoms)").fetchall()
+    assert s._conn.execute("PRAGMA table_info(source_refs)").fetchall()
+    assert s._conn.execute("PRAGMA table_info(block_descriptors)").fetchall()
+    assert s._conn.execute("PRAGMA table_info(assembly_plans)").fetchall()
     s.close()
 
 
@@ -399,6 +408,118 @@ def test_summary_cache_upserts_same_hash_and_model(store: SqliteStore) -> None:
     store.write_summary(new)
 
     assert store.get_summary("hash-a", "static:model") == new
+
+
+def test_delete_sessions_cleans_architecture_derived_artifacts(store: SqliteStore) -> None:
+    from ctxpress.blocks.descriptors import contract_blocks_from_atoms
+    from ctxpress.blocks.grouper import group_atoms
+    from ctxpress.observe.tokens import EstimateCounter
+    from ctxpress.recipe.materializer import materialize_recipe_payload
+    from ctxpress.recipe.model import (
+        AssemblyItem,
+        AssemblyPlan,
+        Depth,
+        Level,
+        Recipe,
+        RecipeMetadata,
+    )
+
+    raw = {
+        "model": "claude-sonnet-4",
+        "system": "You are helpful.",
+        "messages": [
+            {"role": "user", "content": "old question"},
+            {"role": "assistant", "content": "old answer"},
+            {"role": "user", "content": "current"},
+        ],
+        "max_tokens": 16,
+    }
+    counter = EstimateCounter()
+    atoms = group_atoms(raw, "anthropic", "req_del", "sess_del", counter)
+    blocks, descriptors, refs, spans = contract_blocks_from_atoms(
+        atoms,
+        provider_format="anthropic",
+        turn_id="req_del",
+    )
+    store.write_source_refs(refs, spans, session_id="sess_del")
+    store.write_block_descriptors(
+        blocks,
+        descriptors,
+        session_id="sess_del",
+        request_id="req_del",
+    )
+
+    target = [atom for atom in atoms if not atom.protected][0]
+    recipe = Recipe(
+        recipe_id="recipe:delete",
+        request_id="req_del",
+        conversation_id=None,
+        session_id="sess_del",
+        base_request_id="req_del",
+        block_levels={target.atom_id: Level.L1_PREVIEW},
+        metadata=RecipeMetadata(
+            source="auto",
+            proposed_at=1.0,
+            finalized_at=2.0,
+            estimated_tokens_in=10,
+            estimated_tokens_saved=1,
+            apply_status="applied",
+        ),
+    )
+    store.write_recipe(recipe)
+    plan = AssemblyPlan(
+        plan_id="plan_delete",
+        request_id="req_del",
+        base_request_id="req_del",
+        session_id="sess_del",
+        conversation_id=None,
+        items=(
+            AssemblyItem(
+                item_id="item_delete",
+                block_id=str(target.atom_id),
+                resolved_atom_ids=(target.atom_id,),
+                depth=Depth.PREVIEW,
+            ),
+        ),
+    )
+    store.write_assembly_plan(plan)
+    mat = materialize_recipe_payload(raw, "anthropic", atoms, recipe, counter)
+    store.write_materialized_payload(mat, session_id="sess_del")
+
+    deleted_summary = SummaryRecord(
+        content_hash="hash-del",
+        model_key="static:model",
+        block_kind="USER_MSG",
+        summary_text="delete me",
+        tokens=2,
+        provider="static",
+        model="model",
+        generated_at=1.0,
+    )
+    kept_summary = SummaryRecord(
+        content_hash="hash-keep",
+        model_key="static:model",
+        block_kind="USER_MSG",
+        summary_text="keep me",
+        tokens=2,
+        provider="static",
+        model="model",
+        generated_at=1.0,
+    )
+    store.write_summary(deleted_summary, session_id="sess_del", block_id="blk_del")
+    store.write_summary(kept_summary, session_id="sess_keep", block_id="blk_keep")
+
+    store.delete_sessions(["sess_del"])
+
+    assert store._conn.execute("SELECT count(*) FROM source_refs").fetchone()[0] == 0
+    assert store._conn.execute("SELECT count(*) FROM source_spans").fetchone()[0] == 0
+    assert store._conn.execute("SELECT count(*) FROM context_blocks").fetchone()[0] == 0
+    assert store._conn.execute("SELECT count(*) FROM block_descriptors").fetchone()[0] == 0
+    assert store._conn.execute("SELECT count(*) FROM assembly_plans").fetchone()[0] == 0
+    assert store._conn.execute("SELECT count(*) FROM materialized_payloads").fetchone()[0] == 0
+    assert store._conn.execute("SELECT count(*) FROM recipes").fetchone()[0] == 0
+    assert store.get_summary("hash-del", "static:model") is None
+    assert store.get_summary("hash-keep", "static:model") == kept_summary
 
 
 def test_segments_round_trip_and_replace(store: SqliteStore) -> None:

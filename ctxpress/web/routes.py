@@ -180,6 +180,15 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
         raw = _get_raw_request(store, turn_id)
         return _build_inspector_response(turn, raw, store, config, session_id)
 
+    @app.get("/_api/turns/{turn_id}/inspector")
+    async def get_turn_context_inspector(turn_id: str) -> dict:
+        found = _find_turn(store, turn_id)
+        if found is None:
+            return JSONResponse({"error": "turn not found", "code": "not_found"}, 404)
+        turn, session_id = found
+        raw = _get_raw_request(store, turn_id)
+        return _build_turn_context_inspector(turn, raw, store, config, session_id)
+
     @app.get("/_api/turns/{turn_id}/atoms")
     async def get_turn_atoms(turn_id: str) -> dict:
         turn = None
@@ -230,6 +239,171 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
                 "segment_count": len(segment_view["segments"]),
                 "group_count": len(compact_groups),
                 "total_tokens": sum(a.tokens for a in atoms),
+            },
+        }
+
+    @app.get("/_api/tui/overview")
+    async def tui_overview() -> dict:
+        sessions = store.list_sessions()
+        pending = _pending_entries(app)
+        return {
+            "proxy": {
+                "status": "running",
+                "listen": f"{config.listen.host}:{config.listen.port}",
+                "upstream": config.upstream.url,
+            },
+            "counters": {
+                "active_sessions": len(sessions),
+                "requests_per_minute": 0.0,
+                "pending_hitl": len(pending),
+                "errors_5m": _recent_error_count(store, within_seconds=300),
+            },
+            "summary_workers": {
+                "enabled": config.blocks.summarizer.enabled,
+                "queued": _summary_worker_count(app, "queued"),
+                "running": _summary_worker_count(app, "running"),
+                "budget_state": "ok",
+            },
+        }
+
+    @app.get("/_api/tui/context-cache")
+    async def tui_context_cache() -> dict:
+        latest = _latest_turn(store)
+        if latest is None:
+            return _empty_tui_context_cache()
+        turn, session_id = latest
+        used = budget_mod.used_tokens(turn, turn.analysis)
+        cw = budget_mod.context_window(turn, cw_cfg)
+        cache_read = turn.usage.cache_hit_ratio if turn.usage else 0.0
+        return {
+            "window": {
+                "used_tokens": used,
+                "context_window": cw,
+                "usage_ratio": round(used / cw, 4) if cw > 0 else 0.0,
+                "growth_tokens_per_minute": 0,
+            },
+            "cache": {
+                "read_ratio": cache_read,
+                "frontier_position": turn.analysis.system_tokens
+                + turn.analysis.tool_definitions_tokens,
+                "risk": "safe" if turn.analysis.cache_hint.expects_cache else "cache_risk_unknown",
+                "confidence": "high" if turn.analysis.cache_hint.expects_cache else "unknown",
+            },
+            "mix": {
+                "protected": turn.analysis.system_tokens + turn.analysis.tool_definitions_tokens,
+                "recent": turn.analysis.current_message_tokens,
+                "active_topic": turn.analysis.history_messages_tokens,
+                "memory": 0,
+                "manifest": 0,
+            },
+            "outside": {
+                "omitted_recoverable_tokens": 0,
+                "staged_plan_count": 0,
+            },
+            "selected_session_id": session_id,
+            "selected_request_id": turn.request_id,
+        }
+
+    @app.get("/_api/tui/requests")
+    async def tui_requests(selected_request_id: str | None = None) -> dict:
+        pending_ids = {p["request_id"] for p in _pending_entries(app)}
+        rows = []
+        latest_id = selected_request_id
+        for sess in store.list_sessions():
+            for turn in reversed(sess.turns):
+                if latest_id is None:
+                    latest_id = turn.request_id
+                rows.append(
+                    {
+                        "request_id": turn.request_id,
+                        "session_id": sess.session_id,
+                        "conversation_id": None,
+                        "client": "proxy",
+                        "state": "hitl_pending" if turn.request_id in pending_ids else "completed",
+                        "model": turn.model,
+                        "tokens": turn.analysis.total_tokens,
+                        "cache_read_ratio": turn.usage.cache_hit_ratio if turn.usage else 0.0,
+                        "plan_state": _plan_state_for_request(store, turn.request_id),
+                        "summary": _turn_summary(turn),
+                        "selected": turn.request_id == latest_id,
+                    }
+                )
+        return {"requests": rows[:100], "selected_request_id": latest_id}
+
+    @app.get("/_api/tui/hitl-review/{request_id}")
+    async def tui_hitl_review(request_id: str) -> dict:
+        review = _pending_review(app, request_id)
+        if review is None:
+            return JSONResponse({"error": "request not pending", "code": "not_pending"}, 404)
+        return _tui_hitl_review_dto(review, config, app)
+
+    @app.get("/_api/tui/blocks/{block_id}")
+    async def tui_block_detail(block_id: str, request_id: str | None = None) -> dict:
+        found = _find_block_context(app, store, config, block_id, request_id=request_id)
+        if found is None:
+            return JSONResponse({"error": "block not found", "code": "not_found"}, 404)
+        descriptor, block, source_refs = found
+        data = descriptor.as_dict()
+        data.update(
+            {
+                "source_refs": list(block.source_refs),
+                "source_ref_details": [ref.as_dict() for ref in source_refs],
+                "raw_state": block.raw_state,
+            }
+        )
+        return data
+
+    @app.post("/_api/tui/action-preview")
+    async def tui_action_preview(body: dict) -> dict:
+        request_id = str(body.get("request_id") or "")
+        action = str(body.get("action") or "set_depth")
+        target_block_id = str(body.get("target_block_id") or "")
+        to_depth = str(body.get("to_depth") or "preview")
+        from_depth = str(body.get("from_depth") or "full")
+        found = _find_block_context(app, store, config, target_block_id, request_id=request_id)
+        if not request_id or found is None:
+            return JSONResponse({"error": "block not found", "code": "not_found"}, 404)
+        descriptor, _block, _source_refs = found
+        before = descriptor.token_cost_by_depth.get(
+            from_depth, descriptor.token_cost_by_depth["full"]
+        )
+        risk = descriptor.cache_risk
+        warnings = []
+        if risk == "breaking":
+            warnings.append("cache_breaking")
+        elif risk == "cache_risk_unknown":
+            warnings.append("cache_risk_unknown")
+        unavailable_code = _unavailable_action_depth_code(descriptor, to_depth)
+        if unavailable_code is not None:
+            warnings.append(unavailable_code)
+            after = before
+            effective_depth = from_depth
+            status = "rejected"
+            code = unavailable_code
+        else:
+            after = descriptor.token_cost_by_depth.get(
+                to_depth, descriptor.token_cost_by_depth["preview"]
+            )
+            effective_depth = to_depth
+            status = "ok"
+            code = None
+        return {
+            "request_id": request_id,
+            "action": action,
+            "target_block_id": target_block_id,
+            "from_depth": from_depth,
+            "to_depth": to_depth,
+            "preview": {
+                "status": status,
+                "code": code,
+                "requested_depth": to_depth,
+                "effective_depth": effective_depth,
+                "tokens_before": before,
+                "tokens_after": after,
+                "estimated_tokens_saved": max(0, before - after),
+                "cache_risk": risk,
+                "invalidated_cached_tokens": before if risk == "breaking" else 0,
+                "warnings": warnings,
             },
         }
 
@@ -567,6 +741,218 @@ def _build_inspector_response(
     }
     response.update(_build_rewrite_visibility(turn, raw, store, config, session_id))
     return response
+
+
+def _build_turn_context_inspector(
+    turn,
+    raw: dict | None,
+    store,
+    config: Config,
+    session_id: str,
+) -> dict:
+    context = _build_inspector_context(turn, raw)
+    raw_state = "available" if raw is not None else "raw_request_unavailable"
+    return {
+        "turn_id": turn.request_id,
+        "request_id": turn.request_id,
+        "session_id": session_id,
+        "conversation_id": None,
+        "provider_format": turn.format,
+        "model": turn.model,
+        "stream": turn.is_streaming,
+        "timestamp": turn.timestamp,
+        "raw_state": raw_state,
+        "wire_view": _wire_view_for_context(turn, context, raw_state),
+        "composition": _composition_view_for_turn(turn),
+        "block_overlay": _block_overlay_for_turn(turn, raw, store, config, session_id),
+        "rewrite_view": _rewrite_view_for_turn(turn, raw, store, config, session_id),
+    }
+
+
+def _wire_view_for_context(turn, context: dict, raw_state: str) -> dict:
+    system_blocks = []
+    for block in context["system"]["blocks"]:
+        path = "/system" if len(context["system"]["blocks"]) == 1 else f"/system/{block['index']}"
+        system_blocks.append(
+            {
+                "index": block["index"],
+                "tokens": block["tokens"],
+                "cache_control": block["cache_control"],
+                "preview": block.get("text", "")[:200],
+                "raw_ref": _wire_source_ref_id(turn.request_id, path, raw_state),
+            }
+        )
+    tools = []
+    for index, tool in enumerate(context["tools"]):
+        tools.append(
+            {
+                "name": tool["name"],
+                "tokens": tool["tokens"],
+                "cache_control": tool["cache_control"],
+                "is_mcp": tool["is_mcp"],
+                "raw_ref": _wire_source_ref_id(turn.request_id, f"/tools/{index}", raw_state),
+            }
+        )
+    messages = []
+    for message in context["messages"]:
+        path = f"/messages/{message['index']}"
+        messages.append(
+            {
+                "index": message["index"],
+                "role": message["role"],
+                "tokens": message["tokens"],
+                "preview": message["preview"],
+                "cache_control": bool(message.get("cache_control")),
+                "raw_ref": _wire_source_ref_id(turn.request_id, path, raw_state),
+            }
+        )
+    return {
+        "system": {"tokens": context["system"]["tokens"], "blocks": system_blocks},
+        "tools": tools,
+        "messages": messages,
+        "metadata": {
+            "upstream_url": turn.upstream_url,
+            "content_type": "application/json" if raw_state == "available" else None,
+        },
+    }
+
+
+def _wire_source_ref_id(request_id: str, json_path: str, raw_state: str) -> str | None:
+    if raw_state != "available":
+        return None
+    from ctxpress.observe.sources import source_ref_id_for_path
+
+    return source_ref_id_for_path(request_id, json_path)
+
+
+def _composition_view_for_turn(turn) -> dict:
+    analysis = turn.analysis
+    usage = turn.usage
+    return {
+        "total_tokens": analysis.total_tokens,
+        "system_tokens": analysis.system_tokens,
+        "tool_definitions_tokens": analysis.tool_definitions_tokens,
+        "history_messages_tokens": analysis.history_messages_tokens,
+        "current_message_tokens": analysis.current_message_tokens,
+        "cache_hint": {
+            "breakpoints": analysis.cache_hint.breakpoints,
+            "expects_cache": analysis.cache_hint.expects_cache,
+        },
+        "usage": {
+            "input_tokens": usage.input_tokens if usage else 0,
+            "output_tokens": usage.output_tokens if usage else 0,
+            "cache_creation_input_tokens": usage.cache_creation_input_tokens if usage else 0,
+            "cache_read_input_tokens": usage.cache_read_input_tokens if usage else 0,
+        },
+    }
+
+
+def _block_overlay_for_turn(
+    turn,
+    raw: dict | None,
+    store,
+    config: Config,
+    session_id: str,
+) -> dict:
+    if raw is None:
+        return {
+            "view_mode": "unavailable",
+            "blocks": [],
+            "state": "raw_request_unavailable",
+        }
+    from ctxpress.blocks.descriptors import contract_blocks_from_atoms
+    from ctxpress.blocks.grouper import group_atoms
+    from ctxpress.observe.tokens import build_counter
+
+    counter = build_counter(config.token_counter.type)
+    atoms = group_atoms(raw, turn.format, turn.request_id, session_id, counter)
+    recipe = _get_recipe_for_request(store, turn.request_id)
+    selected = dict(recipe.block_levels) if recipe is not None else {}
+    summaries = _summary_map_for_atoms(store, atoms, config)
+    blocks, descriptors, _refs, _spans = contract_blocks_from_atoms(
+        atoms,
+        provider_format=turn.format,
+        turn_id=turn.request_id,
+        summaries=summaries,
+        selected_levels=selected,
+        raw_available=True,
+    )
+    descriptors_by_id = {d.block_id: d for d in descriptors}
+    return {
+        "view_mode": "atomic",
+        "blocks": [
+            {
+                "block_id": block.block_id,
+                "wire_refs": list(block.source_refs),
+                "source_spans": list(block.source_spans),
+                "selected_depth": descriptors_by_id[block.block_id].selected_depth.value,
+                "summary_status": descriptors_by_id[block.block_id].summary_status,
+                "cache_risk": descriptors_by_id[block.block_id].cache_risk,
+            }
+            for block in blocks
+        ],
+    }
+
+
+def _rewrite_view_for_turn(
+    turn,
+    raw: dict | None,
+    store,
+    config: Config,
+    session_id: str,
+) -> dict:
+    recipe = _get_recipe_for_request(store, turn.request_id)
+    if recipe is None:
+        return {
+            "rewrite_state": "none",
+            "applied_plan_id": None,
+            "materialized_payload_id": None,
+            "original_tokens": turn.analysis.total_tokens,
+            "rewritten_tokens": None,
+            "changed_blocks": [],
+            "fallback_reason": None,
+        }
+    if recipe.metadata.apply_status == "fallback_transparent":
+        return {
+            "rewrite_state": "fallback_transparent",
+            "applied_plan_id": recipe.recipe_id,
+            "materialized_payload_id": None,
+            "original_tokens": turn.analysis.total_tokens,
+            "rewritten_tokens": turn.analysis.total_tokens,
+            "changed_blocks": [],
+            "fallback_reason": "transparent payload was sent upstream",
+        }
+    if raw is None:
+        return {
+            "rewrite_state": "rewrite_unavailable",
+            "applied_plan_id": recipe.recipe_id,
+            "materialized_payload_id": None,
+            "original_tokens": turn.analysis.total_tokens,
+            "rewritten_tokens": None,
+            "changed_blocks": _changed_atoms_from_recipe(recipe),
+            "fallback_reason": "raw_request_unavailable",
+        }
+    visibility = _build_rewrite_visibility(turn, raw, store, config, session_id)
+    if visibility.get("rewrite_error"):
+        return {
+            "rewrite_state": "rewrite_unavailable",
+            "applied_plan_id": recipe.recipe_id,
+            "materialized_payload_id": None,
+            "original_tokens": turn.analysis.total_tokens,
+            "rewritten_tokens": None,
+            "changed_blocks": _changed_atoms_from_recipe(recipe),
+            "fallback_reason": visibility["rewrite_error"]["code"],
+        }
+    diff = visibility.get("rewrite_diff") or {}
+    return {
+        "rewrite_state": "rewritten",
+        "applied_plan_id": recipe.recipe_id,
+        "materialized_payload_id": None,
+        "original_tokens": diff.get("original_tokens", turn.analysis.total_tokens),
+        "rewritten_tokens": diff.get("rewritten_tokens"),
+        "changed_blocks": visibility.get("applied_recipe", {}).get("changed_atoms", []),
+        "fallback_reason": None,
+    }
 
 
 def _build_inspector_context(turn, raw: dict | None, analysis=None) -> dict:
@@ -1458,6 +1844,281 @@ def register_root_redirect(app) -> None:
     @app.get("/")
     async def root_redirect():
         return RedirectResponse(url="/_ui/")
+
+
+def _find_turn(store, turn_id: str):
+    for sess in store.list_sessions():
+        for turn in sess.turns:
+            if turn.request_id == turn_id:
+                return turn, sess.session_id
+    return None
+
+
+def _latest_turn(store):
+    best = None
+    for sess in store.list_sessions():
+        if not sess.turns:
+            continue
+        turn = sess.turns[-1]
+        if best is None or turn.timestamp > best[0].timestamp:
+            best = (turn, sess.session_id)
+    return best
+
+
+def _pending_entries(app) -> list[dict]:
+    coordinator = getattr(app.state, "coordinator", None)
+    if coordinator is None or not hasattr(coordinator, "snapshot_with_elapsed"):
+        return []
+    return list(coordinator.snapshot_with_elapsed())
+
+
+def _pending_review(app, request_id: str):
+    coordinator = getattr(app.state, "coordinator", None)
+    if coordinator is None or not hasattr(coordinator, "get_review"):
+        return None
+    return coordinator.get_review(request_id)
+
+
+def _recent_error_count(store, *, within_seconds: int) -> int:
+    cutoff = time.time() - within_seconds
+    count = 0
+    for sess in store.list_sessions():
+        for turn in sess.turns:
+            if turn.timestamp >= cutoff and (turn.error or turn.status_code >= 400):
+                count += 1
+    return count
+
+
+def _summary_worker_count(app, state: str) -> int:
+    scheduler = getattr(app.state, "summary_scheduler", None)
+    statuses = getattr(scheduler, "_statuses", {}) if scheduler is not None else {}
+    return sum(1 for item in statuses.values() if getattr(item, "status", None) == state)
+
+
+def _empty_tui_context_cache() -> dict:
+    return {
+        "window": {
+            "used_tokens": 0,
+            "context_window": 0,
+            "usage_ratio": 0.0,
+            "growth_tokens_per_minute": 0,
+        },
+        "cache": {
+            "read_ratio": 0.0,
+            "frontier_position": None,
+            "risk": "cache_risk_unknown",
+            "confidence": "unknown",
+        },
+        "mix": {"protected": 0, "recent": 0, "active_topic": 0, "memory": 0, "manifest": 0},
+        "outside": {"omitted_recoverable_tokens": 0, "staged_plan_count": 0},
+        "selected_session_id": None,
+        "selected_request_id": None,
+    }
+
+
+def _plan_state_for_request(store, request_id: str) -> str:
+    recipe = _get_recipe_for_request(store, request_id)
+    if recipe is None:
+        return "none"
+    if recipe.metadata.apply_status == "applied":
+        return "applied"
+    if recipe.metadata.apply_status == "fallback_transparent":
+        return "fallback"
+    return "draft"
+
+
+def _turn_summary(turn) -> str:
+    if turn.analysis.per_message:
+        return turn.analysis.per_message[-1].preview
+    return turn.response_preview or turn.request_id
+
+
+def _tui_hitl_review_dto(review, config: Config, app) -> dict:
+    block_rows = []
+    levels = review.proposed_recipe.block_levels
+    summary_statuses = _summary_statuses_for_atoms(app, review.atoms, config)
+    for atom in review.atoms:
+        level = levels.get(atom.atom_id)
+        depth = "full" if level is None else _depth_value_for_level(level)
+        summary_status, gist = _tui_summary_status_and_gist(
+            atom,
+            summary_statuses.get(str(atom.atom_id), {}),
+        )
+        block_rows.append(
+            {
+                "block_id": str(atom.atom_id),
+                "depth": depth,
+                "kind": str(atom.kind),
+                "tokens": atom.tokens,
+                "cache_risk": "cache_risk_unknown",
+                "status": summary_status,
+                "title": str(atom.kind).replace("_", " ").title(),
+                "gist": gist,
+            }
+        )
+    preview = review.preview or {}
+    original = preview.get("total_original_tokens", sum(a.tokens for a in review.atoms))
+    rewritten = preview.get("total_rewritten_tokens", original)
+    return {
+        "request_id": review.request_id,
+        "plan_id": review.proposed_recipe.recipe_id,
+        "mode": "balanced",
+        "budget": {
+            "payload_tokens": rewritten,
+            "context_window": config.context_window.default,
+            "saved_tokens": preview.get("estimated_tokens_saved", 0),
+        },
+        "cache": {
+            "risk": "cache_risk_unknown",
+            "invalidated_cached_tokens": 0,
+            "estimated_extra_cost_usd": 0.0,
+        },
+        "blocks": block_rows,
+        "actions": {
+            "can_apply": True,
+            "can_stage": True,
+            "can_fallback_transparent": True,
+        },
+    }
+
+
+def _depth_value_for_level(level) -> str:
+    from ctxpress.recipe.model import level_to_depth
+
+    return level_to_depth(level).value
+
+
+def _unavailable_action_depth_code(descriptor, to_depth: str) -> str | None:
+    available = {depth.value for depth in descriptor.available_depths}
+    if to_depth == "omit" and descriptor.protected:
+        return "protected_atom"
+    if to_depth in available:
+        return None
+    if to_depth == "summary":
+        status = descriptor.summary_status
+        if status in {
+            "summary_missing",
+            "summary_stale",
+            "summary_error",
+            "summary_unavailable",
+        }:
+            return status
+        if status in {"missing", "stale", "error", "unavailable"}:
+            return f"summary_{status}"
+    return "depth_unavailable"
+
+
+def _summary_statuses_for_atoms(app, atoms, config: Config) -> dict[str, dict]:
+    summary_scheduler = getattr(app.state, "summary_scheduler", None)
+    if summary_scheduler is not None and hasattr(summary_scheduler, "status_for_atoms"):
+        return summary_scheduler.status_for_atoms(atoms)
+
+    store = getattr(app.state, "store", None)
+    model_key = _summary_model_key(config)
+    statuses: dict[str, dict] = {}
+    for atom in atoms:
+        record = None
+        if store is not None and hasattr(store, "get_summary"):
+            record = store.get_summary(atom.content_hash, model_key)
+        if record is not None and record.summary_text:
+            statuses[str(atom.atom_id)] = {
+                "atom_id": str(atom.atom_id),
+                "content_hash": atom.content_hash,
+                "model_key": model_key,
+                "status": "ready",
+                "source": "cache",
+                "updated_at": record.generated_at,
+                "summary_text": record.summary_text,
+                "error": None,
+            }
+        elif not config.blocks.summarizer.enabled:
+            statuses[str(atom.atom_id)] = {
+                "atom_id": str(atom.atom_id),
+                "content_hash": atom.content_hash,
+                "model_key": model_key,
+                "status": "unavailable",
+                "source": "config",
+                "updated_at": time.time(),
+                "summary_text": None,
+                "error": "summarizer disabled",
+            }
+        else:
+            statuses[str(atom.atom_id)] = {
+                "atom_id": str(atom.atom_id),
+                "content_hash": atom.content_hash,
+                "model_key": model_key,
+                "status": "missing",
+                "source": "config",
+                "updated_at": time.time(),
+                "summary_text": None,
+                "error": None,
+            }
+    return statuses
+
+
+def _tui_summary_status_and_gist(atom, status_entry: dict) -> tuple[str, str]:
+    raw_status = str(status_entry.get("status") or "missing")
+    summary_text = status_entry.get("summary_text")
+    if raw_status == "ready":
+        return "ready", summary_text or atom.summary_l1
+    aliases = {
+        "missing": "summary_missing",
+        "stale": "summary_stale",
+        "error": "summary_error",
+        "unavailable": "summary_unavailable",
+    }
+    return aliases.get(raw_status, raw_status), atom.summary_l1
+
+
+def _find_block_context(app, store, config: Config, block_id: str, *, request_id: str | None):
+    from ctxpress.blocks.descriptors import context_block_from_atom, descriptor_from_atom
+    from ctxpress.blocks.grouper import group_atoms
+    from ctxpress.observe.tokens import build_counter
+
+    review = _pending_review(app, request_id) if request_id else None
+    if review is not None:
+        atoms = review.atoms
+        provider_format = review.format
+        turn_id = review.request_id
+        summaries = _summary_map_for_atoms(getattr(app.state, "store", None), atoms, config)
+        selected = review.proposed_recipe.block_levels
+    else:
+        found = _find_turn(store, request_id) if request_id else _latest_turn(store)
+        if found is None:
+            return None
+        turn, session_id = found
+        raw = _get_raw_request(store, turn.request_id)
+        if raw is None:
+            return None
+        counter = build_counter(config.token_counter.type)
+        atoms = group_atoms(raw, turn.format, turn.request_id, session_id, counter)
+        provider_format = turn.format
+        turn_id = turn.request_id
+        summaries = _summary_map_for_atoms(store, atoms, config)
+        recipe = _get_recipe_for_request(store, turn.request_id)
+        selected = dict(recipe.block_levels) if recipe is not None else {}
+    for atom in atoms:
+        if str(atom.atom_id) != block_id:
+            continue
+        block, refs, _spans = context_block_from_atom(
+            atom,
+            provider_format=provider_format,
+            turn_id=turn_id,
+            raw_available=True,
+        )
+        descriptor = descriptor_from_atom(
+            atom,
+            selected_level=selected.get(atom.atom_id) or _level_full(),
+            summary_text=summaries.get(atom.atom_id),
+        )
+        return descriptor, block, refs
+    return None
+
+
+def _level_full():
+    from ctxpress.recipe.model import Level
+
+    return Level.L3_FULL
 
 
 def _get_raw_request(store, turn_id: str) -> dict | None:

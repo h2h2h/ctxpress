@@ -36,7 +36,7 @@ from ctxpress.store.memory import MemoryStore
 
 _log = logging.getLogger(__name__)
 
-_CURRENT_VERSION = 3
+_CURRENT_VERSION = 4
 
 _SCHEMA_V1 = """\
 CREATE TABLE IF NOT EXISTS _schema_version (
@@ -148,6 +148,129 @@ CREATE INDEX IF NOT EXISTS idx_segment_atoms_atom
     ON segment_atoms(atom_id);
 """
 
+_SCHEMA_V4_MIGRATION = """\
+CREATE TABLE IF NOT EXISTS source_refs (
+    source_ref_id  TEXT PRIMARY KEY,
+    request_id     TEXT NOT NULL,
+    turn_id        TEXT,
+    session_id     TEXT,
+    source_kind    TEXT NOT NULL,
+    provider_format TEXT NOT NULL,
+    raw_state      TEXT NOT NULL,
+    content_hash   TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_source_refs_session
+    ON source_refs(session_id);
+CREATE INDEX IF NOT EXISTS idx_source_refs_request
+    ON source_refs(request_id);
+
+CREATE TABLE IF NOT EXISTS source_spans (
+    source_span_id TEXT PRIMARY KEY,
+    source_ref_id  TEXT NOT NULL,
+    json_path      TEXT NOT NULL,
+    span_start     INTEGER,
+    span_end       INTEGER,
+    token_estimate INTEGER NOT NULL,
+    preview        TEXT NOT NULL,
+    FOREIGN KEY (source_ref_id) REFERENCES source_refs(source_ref_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_source_spans_ref
+    ON source_spans(source_ref_id);
+
+CREATE TABLE IF NOT EXISTS context_blocks (
+    block_id          TEXT PRIMARY KEY,
+    session_id        TEXT,
+    conversation_id   TEXT,
+    request_id        TEXT,
+    block_type        TEXT NOT NULL,
+    atom_ids_json     TEXT NOT NULL,
+    content_hash      TEXT NOT NULL,
+    created_from      TEXT NOT NULL,
+    provenance_json   TEXT NOT NULL,
+    raw_state         TEXT NOT NULL,
+    created_at        REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_context_blocks_session
+    ON context_blocks(session_id);
+CREATE INDEX IF NOT EXISTS idx_context_blocks_request
+    ON context_blocks(request_id);
+
+CREATE TABLE IF NOT EXISTS block_sources (
+    block_id      TEXT NOT NULL,
+    source_ref_id TEXT NOT NULL,
+    PRIMARY KEY (block_id, source_ref_id),
+    FOREIGN KEY (block_id) REFERENCES context_blocks(block_id),
+    FOREIGN KEY (source_ref_id) REFERENCES source_refs(source_ref_id)
+);
+
+CREATE TABLE IF NOT EXISTS block_descriptors (
+    block_id        TEXT PRIMARY KEY,
+    descriptor_json TEXT NOT NULL,
+    updated_at      REAL NOT NULL,
+    FOREIGN KEY (block_id) REFERENCES context_blocks(block_id)
+);
+
+CREATE TABLE IF NOT EXISTS summary_cache_refs (
+    content_hash TEXT NOT NULL,
+    model_key    TEXT NOT NULL,
+    session_id   TEXT NOT NULL,
+    block_id     TEXT NOT NULL,
+    PRIMARY KEY (content_hash, model_key, session_id, block_id),
+    FOREIGN KEY (content_hash, model_key)
+        REFERENCES summary_cache(content_hash, model_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_summary_cache_refs_session
+    ON summary_cache_refs(session_id);
+
+CREATE TABLE IF NOT EXISTS assembly_plans (
+    plan_id          TEXT PRIMARY KEY,
+    request_id       TEXT NOT NULL,
+    base_request_id  TEXT NOT NULL,
+    session_id       TEXT NOT NULL,
+    conversation_id  TEXT,
+    mode             TEXT NOT NULL,
+    status           TEXT NOT NULL,
+    generated_by     TEXT NOT NULL,
+    plan_json        TEXT NOT NULL,
+    created_at       REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_assembly_plans_session
+    ON assembly_plans(session_id);
+CREATE INDEX IF NOT EXISTS idx_assembly_plans_request
+    ON assembly_plans(request_id);
+
+CREATE TABLE IF NOT EXISTS assembly_items (
+    plan_id    TEXT NOT NULL,
+    item_id    TEXT NOT NULL,
+    block_id   TEXT NOT NULL,
+    position   INTEGER NOT NULL,
+    item_json  TEXT NOT NULL,
+    PRIMARY KEY (plan_id, item_id),
+    FOREIGN KEY (plan_id) REFERENCES assembly_plans(plan_id)
+);
+
+CREATE TABLE IF NOT EXISTS materialized_payloads (
+    materialized_payload_id TEXT PRIMARY KEY,
+    plan_id                 TEXT NOT NULL,
+    request_id              TEXT NOT NULL,
+    session_id              TEXT,
+    provider_format         TEXT NOT NULL,
+    payload_hash            TEXT NOT NULL,
+    metadata_json           TEXT NOT NULL,
+    created_at              REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_materialized_payloads_session
+    ON materialized_payloads(session_id);
+CREATE INDEX IF NOT EXISTS idx_materialized_payloads_request
+    ON materialized_payloads(request_id);
+"""
+
 _SECRET_HEADERS = frozenset({"authorization", "x-api-key", "anthropic-api-key", "api-key"})
 
 _KEY_PATTERNS = (
@@ -204,6 +327,62 @@ class SqliteStore:
             return
         placeholders = ",".join("?" * len(session_ids))
         with self._lock:
+            self._conn.execute(
+                f"DELETE FROM assembly_items WHERE plan_id IN ("
+                f"SELECT plan_id FROM assembly_plans WHERE session_id IN ({placeholders})"
+                f")",
+                session_ids,
+            )
+            self._conn.execute(
+                f"DELETE FROM assembly_plans WHERE session_id IN ({placeholders})",
+                session_ids,
+            )
+            self._conn.execute(
+                f"DELETE FROM materialized_payloads WHERE session_id IN ({placeholders})",
+                session_ids,
+            )
+            self._conn.execute(
+                f"DELETE FROM block_descriptors WHERE block_id IN ("
+                f"SELECT block_id FROM context_blocks WHERE session_id IN ({placeholders})"
+                f")",
+                session_ids,
+            )
+            self._conn.execute(
+                f"DELETE FROM block_sources WHERE block_id IN ("
+                f"SELECT block_id FROM context_blocks WHERE session_id IN ({placeholders})"
+                f")",
+                session_ids,
+            )
+            self._conn.execute(
+                f"DELETE FROM context_blocks WHERE session_id IN ({placeholders})",
+                session_ids,
+            )
+            self._conn.execute(
+                f"DELETE FROM source_spans WHERE source_ref_id IN ("
+                f"SELECT source_ref_id FROM source_refs WHERE session_id IN ({placeholders})"
+                f")",
+                session_ids,
+            )
+            self._conn.execute(
+                f"DELETE FROM source_refs WHERE session_id IN ({placeholders})",
+                session_ids,
+            )
+            self._conn.execute(
+                f"DELETE FROM summary_cache_refs WHERE session_id IN ({placeholders})",
+                session_ids,
+            )
+            self._conn.execute(
+                "DELETE FROM summary_cache "
+                "WHERE NOT EXISTS ("
+                "  SELECT 1 FROM summary_cache_refs r "
+                "  WHERE r.content_hash = summary_cache.content_hash "
+                "    AND r.model_key = summary_cache.model_key"
+                ")"
+            )
+            self._conn.execute(
+                f"DELETE FROM recipes WHERE session_id IN ({placeholders})",
+                session_ids,
+            )
             self._conn.execute(
                 f"DELETE FROM canonical_turns WHERE session_id IN ({placeholders})",
                 session_ids,
@@ -363,7 +542,13 @@ class SqliteStore:
             generated_at=row[7],
         )
 
-    def write_summary(self, summary) -> None:
+    def write_summary(
+        self,
+        summary,
+        *,
+        session_id: str | None = None,
+        block_id: str | None = None,
+    ) -> None:
         from ctxpress.blocks.summarizer import SummaryRecord
 
         if not isinstance(summary, SummaryRecord):
@@ -383,6 +568,188 @@ class SqliteStore:
                     summary.provider,
                     summary.model,
                     summary.generated_at,
+                ),
+            )
+            if session_id and block_id:
+                self._conn.execute(
+                    "INSERT OR REPLACE INTO summary_cache_refs "
+                    "(content_hash, model_key, session_id, block_id) VALUES (?, ?, ?, ?)",
+                    (summary.content_hash, summary.model_key, session_id, block_id),
+                )
+            self._conn.commit()
+
+    def write_source_refs(
+        self,
+        source_refs,
+        source_spans=(),
+        *,
+        session_id: str | None = None,
+    ) -> None:
+        from ctxpress.observe.sources import SourceRef, SourceSpan
+
+        refs = list(source_refs)
+        spans = list(source_spans)
+        with self._lock:
+            for ref in refs:
+                if not isinstance(ref, SourceRef):
+                    continue
+                self._conn.execute(
+                    "INSERT OR REPLACE INTO source_refs "
+                    "(source_ref_id, request_id, turn_id, session_id, source_kind, "
+                    "provider_format, raw_state, content_hash) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        ref.source_ref_id,
+                        ref.request_id,
+                        ref.turn_id,
+                        session_id,
+                        ref.source_kind.value,
+                        ref.provider_format,
+                        ref.raw_state.value,
+                        ref.content_hash,
+                    ),
+                )
+            for span in spans:
+                if not isinstance(span, SourceSpan):
+                    continue
+                self._conn.execute(
+                    "INSERT OR REPLACE INTO source_spans "
+                    "(source_span_id, source_ref_id, json_path, span_start, span_end, "
+                    "token_estimate, preview) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        span.source_span_id,
+                        span.source_ref_id,
+                        span.json_path,
+                        span.span_start,
+                        span.span_end,
+                        span.token_estimate,
+                        span.preview,
+                    ),
+                )
+            self._conn.commit()
+
+    def write_block_descriptors(
+        self,
+        blocks,
+        descriptors,
+        *,
+        session_id: str | None = None,
+        conversation_id: str | None = None,
+        request_id: str | None = None,
+    ) -> None:
+        from ctxpress.blocks.model import BlockDescriptor, ContextBlock
+
+        block_list = list(blocks)
+        descriptor_by_id = {
+            descriptor.block_id: descriptor
+            for descriptor in descriptors
+            if isinstance(descriptor, BlockDescriptor)
+        }
+        now = _now()
+        with self._lock:
+            for block in block_list:
+                if not isinstance(block, ContextBlock):
+                    continue
+                self._conn.execute(
+                    "INSERT OR REPLACE INTO context_blocks "
+                    "(block_id, session_id, conversation_id, request_id, block_type, "
+                    "atom_ids_json, content_hash, created_from, provenance_json, raw_state, "
+                    "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        block.block_id,
+                        session_id,
+                        conversation_id,
+                        request_id,
+                        block.block_type,
+                        json.dumps([str(atom_id) for atom_id in block.atom_ids]),
+                        block.content_hash,
+                        block.created_from,
+                        json.dumps(block.provenance, ensure_ascii=False, default=str),
+                        block.raw_state,
+                        now,
+                    ),
+                )
+                self._conn.execute(
+                    "DELETE FROM block_sources WHERE block_id = ?",
+                    (block.block_id,),
+                )
+                for source_ref_id in block.source_refs:
+                    self._conn.execute(
+                        "INSERT OR IGNORE INTO block_sources (block_id, source_ref_id) "
+                        "VALUES (?, ?)",
+                        (block.block_id, source_ref_id),
+                    )
+                descriptor = descriptor_by_id.get(block.block_id)
+                if descriptor is not None:
+                    self._conn.execute(
+                        "INSERT OR REPLACE INTO block_descriptors "
+                        "(block_id, descriptor_json, updated_at) VALUES (?, ?, ?)",
+                        (
+                            descriptor.block_id,
+                            json.dumps(descriptor.as_dict(), ensure_ascii=False, default=str),
+                            now,
+                        ),
+                    )
+            self._conn.commit()
+
+    def write_assembly_plan(self, plan) -> None:
+        from ctxpress.recipe.model import AssemblyPlan
+
+        if not isinstance(plan, AssemblyPlan):
+            return
+        created_at = plan.created_at or _now()
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO assembly_plans "
+                "(plan_id, request_id, base_request_id, session_id, conversation_id, mode, "
+                "status, generated_by, plan_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    plan.plan_id,
+                    plan.request_id,
+                    plan.base_request_id,
+                    plan.session_id,
+                    plan.conversation_id,
+                    plan.mode,
+                    plan.status,
+                    plan.generated_by,
+                    json.dumps(dataclasses.asdict(plan), ensure_ascii=False, default=str),
+                    created_at,
+                ),
+            )
+            self._conn.execute("DELETE FROM assembly_items WHERE plan_id = ?", (plan.plan_id,))
+            for index, item in enumerate(plan.items):
+                self._conn.execute(
+                    "INSERT INTO assembly_items (plan_id, item_id, block_id, position, item_json) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (
+                        plan.plan_id,
+                        item.item_id,
+                        item.block_id,
+                        index,
+                        json.dumps(dataclasses.asdict(item), ensure_ascii=False, default=str),
+                    ),
+                )
+            self._conn.commit()
+
+    def write_materialized_payload(self, payload, *, session_id: str | None = None) -> None:
+        from ctxpress.recipe.materializer import MaterializedPayload
+
+        if not isinstance(payload, MaterializedPayload):
+            return
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO materialized_payloads "
+                "(materialized_payload_id, plan_id, request_id, session_id, provider_format, "
+                "payload_hash, metadata_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    payload.materialized_payload_id,
+                    payload.plan_id,
+                    payload.request_id,
+                    session_id,
+                    payload.provider_format,
+                    payload.materialized_payload_hash,
+                    json.dumps(payload.as_dict(), ensure_ascii=False, default=str),
+                    _now(),
                 ),
             )
             self._conn.commit()
@@ -499,6 +866,7 @@ class SqliteStore:
             conn.executescript(_SCHEMA_V1)
             conn.executescript(_SCHEMA_V2_MIGRATION)
             conn.executescript(_SCHEMA_V3_MIGRATION)
+            conn.executescript(_SCHEMA_V4_MIGRATION)
             conn.execute(
                 "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
                 (_CURRENT_VERSION, _now()),
@@ -508,14 +876,16 @@ class SqliteStore:
         elif version == 1:
             conn.executescript(_SCHEMA_V2_MIGRATION)
             conn.executescript(_SCHEMA_V3_MIGRATION)
+            conn.executescript(_SCHEMA_V4_MIGRATION)
             conn.execute(
                 "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
                 (_CURRENT_VERSION, _now()),
             )
             conn.execute(f"PRAGMA user_version = {_CURRENT_VERSION}")
             conn.commit()
-        elif version == 2:
+        elif version in (2, 3):
             conn.executescript(_SCHEMA_V3_MIGRATION)
+            conn.executescript(_SCHEMA_V4_MIGRATION)
             conn.execute(
                 "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
                 (_CURRENT_VERSION, _now()),
@@ -524,6 +894,7 @@ class SqliteStore:
             conn.commit()
         elif version == _CURRENT_VERSION:
             conn.executescript(_SCHEMA_V3_MIGRATION)
+            conn.executescript(_SCHEMA_V4_MIGRATION)
             conn.commit()
         elif version < _CURRENT_VERSION:
             raise RuntimeError(
@@ -676,9 +1047,15 @@ class WriteAheadStore:
     def get_summary(self, content_hash: str, model_key: str):
         return self._sqlite.get_summary(content_hash, model_key)
 
-    def write_summary(self, summary) -> None:
+    def write_summary(
+        self,
+        summary,
+        *,
+        session_id: str | None = None,
+        block_id: str | None = None,
+    ) -> None:
         try:
-            self._sqlite.write_summary(summary)
+            self._sqlite.write_summary(summary, session_id=session_id, block_id=block_id)
         except Exception:
             _log.exception(
                 "sqlite write_summary failed for %s",
@@ -699,6 +1076,49 @@ class WriteAheadStore:
         if not segment_list:
             return
         self.write_segments(segment_list[0].session_id, segment_list)
+
+    def write_source_refs(self, source_refs, source_spans=(), *, session_id: str | None = None):
+        try:
+            self._sqlite.write_source_refs(source_refs, source_spans, session_id=session_id)
+        except Exception:
+            _log.exception("sqlite write_source_refs failed")
+
+    def write_block_descriptors(
+        self,
+        blocks,
+        descriptors,
+        *,
+        session_id: str | None = None,
+        conversation_id: str | None = None,
+        request_id: str | None = None,
+    ) -> None:
+        try:
+            self._sqlite.write_block_descriptors(
+                blocks,
+                descriptors,
+                session_id=session_id,
+                conversation_id=conversation_id,
+                request_id=request_id,
+            )
+        except Exception:
+            _log.exception("sqlite write_block_descriptors failed")
+
+    def write_assembly_plan(self, plan) -> None:
+        try:
+            self._sqlite.write_assembly_plan(plan)
+        except Exception:
+            _log.exception(
+                "sqlite write_assembly_plan failed for %s", getattr(plan, "plan_id", "?")
+            )
+
+    def write_materialized_payload(self, payload, *, session_id: str | None = None) -> None:
+        try:
+            self._sqlite.write_materialized_payload(payload, session_id=session_id)
+        except Exception:
+            _log.exception(
+                "sqlite write_materialized_payload failed for %s",
+                getattr(payload, "materialized_payload_id", "?"),
+            )
 
     def clear(self) -> None:
         self._mem.clear()
