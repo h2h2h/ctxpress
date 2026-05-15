@@ -68,7 +68,7 @@ class TuiClient:
         requests = self.get_json("/_api/tui/requests", params=req_params)
         snapshot["requests"] = requests
 
-        request_id = selected_request_id or requests.get("selected_request_id")
+        request_id = requests.get("selected_request_id") or selected_request_id
         if request_id:
             inspector = self._maybe_get(f"/_api/turns/{request_id}/inspector")
             if inspector.get("raw_state") == "available":

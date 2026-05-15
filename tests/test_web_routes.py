@@ -768,13 +768,19 @@ def test_tui_hitl_review_dto_from_pending_review():
     unavailable_atom_id = str(next(atom for atom in atoms if atom.protected).atom_id)
 
     class FakeSummaryScheduler:
+        def __init__(self):
+            self.enqueue_calls = []
+
+        def enqueue_on_demand(self, raw_body, atoms, request_id, session_id):
+            self.enqueue_calls.append((raw_body, atoms, request_id, session_id))
+
         def status_for_atoms(self, atoms):
             return {
                 str(atom.atom_id): {
                     "atom_id": str(atom.atom_id),
                     "content_hash": atom.content_hash,
                     "model_key": "static:static-summary-v1",
-                    "status": "ready" if str(atom.atom_id) == ready_atom_id else "unavailable",
+                    "status": "ready" if str(atom.atom_id) == ready_atom_id else "error",
                     "source": "cache" if str(atom.atom_id) == ready_atom_id else "config",
                     "updated_at": 123.0,
                     "summary_text": "Runtime ready HITL summary."
@@ -782,16 +788,19 @@ def test_tui_hitl_review_dto_from_pending_review():
                     else None,
                     "error": None
                     if str(atom.atom_id) == ready_atom_id
-                    else "summary provider unavailable",
+                    else "HTTP 429: rate limited",
                 }
                 for atom in atoms
             }
 
-    app.state.summary_scheduler = FakeSummaryScheduler()
+    scheduler = FakeSummaryScheduler()
+    app.state.summary_scheduler = scheduler
 
     r = c.get("/_api/tui/hitl-review/req_pending")
 
     assert r.status_code == 200
+    assert len(scheduler.enqueue_calls) == 1
+    assert scheduler.enqueue_calls[0][2:] == ("req_pending", "sess_pending")
     data = r.json()
     assert data["plan_id"] == "plan_req_pending"
     assert data["actions"]["can_fallback_transparent"] is True
@@ -799,7 +808,15 @@ def test_tui_hitl_review_dto_from_pending_review():
     blocks = {block["block_id"]: block for block in data["blocks"]}
     assert blocks[ready_atom_id]["status"] == "ready"
     assert blocks[ready_atom_id]["gist"] == "Runtime ready HITL summary."
-    assert blocks[unavailable_atom_id]["status"] == "summary_unavailable"
+    assert blocks[unavailable_atom_id]["status"] == "summary_error"
+    assert blocks[unavailable_atom_id]["summary_error"] == "HTTP 429: rate limited"
+
+    detail = c.get(f"/_api/tui/blocks/{unavailable_atom_id}?request_id=req_pending")
+    assert detail.status_code == 200
+    assert detail.json()["summary_status"] == "summary_error"
+
+    assert c.get("/_api/tui/hitl-review/req_pending").status_code == 200
+    assert len(scheduler.enqueue_calls) == 1
 
 
 def test_hitl_cancel_endpoint_releases_pending_as_transparent_fallback():
@@ -2853,6 +2870,53 @@ def _review_for_hold(
             "messages": [{"role": "assistant", "content": "free atom raw body"}],
         },
     )
+
+
+@pytest.mark.asyncio
+async def test_tui_requests_prioritize_active_pending_review(hitl_client):
+    import httpx
+
+    c, bus, store, app = hitl_client
+    _emit_turn(store, "done1", "sess_done")
+    coordinator = app.state.coordinator
+    review = _review_for_hold("pending_tui", session_id="sess_pending")
+    proposed = review.proposed_recipe
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as ac:
+        hold_task = asyncio.ensure_future(
+            coordinator.hold(
+                "pending_tui",
+                "sess_pending",
+                None,
+                proposed,
+                timeout_s=5.0,
+                review=review,
+            )
+        )
+        await asyncio.sleep(0.05)
+        try:
+            r = await ac.get(
+                "/_api/tui/requests",
+                params={"selected_request_id": "done1"},
+            )
+            assert r.status_code == 200
+            data = r.json()
+            assert data["selected_request_id"] == "pending_tui"
+            assert data["requests"][0]["request_id"] == "pending_tui"
+            assert data["requests"][0]["state"] == "hitl_pending"
+            assert data["requests"][0]["plan_state"] == "draft"
+            assert data["requests"][0]["model"] == "claude-3-opus"
+            assert data["requests"][0]["tokens"] == 200
+            assert data["requests"][1]["request_id"] == "done1"
+
+            review_response = await ac.get("/_api/tui/hitl-review/pending_tui")
+            assert review_response.status_code == 200
+            assert review_response.json()["request_id"] == "pending_tui"
+        finally:
+            coordinator.cancel("pending_tui", proposed)
+            await hold_task
 
 
 @pytest.mark.asyncio

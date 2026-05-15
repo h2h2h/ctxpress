@@ -176,6 +176,10 @@ class TuiState:
             self.screen = "hitl"
         elif key == "tab":
             self._next_screen()
+        elif key in {"j", "down"} and self.screen == "hitl":
+            self._move_block(1)
+        elif key in {"k", "up"} and self.screen == "hitl":
+            self._move_block(-1)
         elif key in {"j", "down"}:
             self._move_request(1)
         elif key in {"k", "up"}:

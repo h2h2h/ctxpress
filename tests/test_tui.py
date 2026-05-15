@@ -212,6 +212,55 @@ def test_client_fetches_live_snapshot_and_actions() -> None:
     assert ("POST", "/_api/hitl/req1/cancel") in calls
 
 
+def test_client_prefers_backend_selected_pending_request() -> None:
+    calls: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.url.path))
+        path = request.url.path
+        if path == "/_api/health":
+            return _json({"status": "ok", "version": "test"})
+        if path == "/_api/tui/overview":
+            return _json(
+                {
+                    "proxy": {"status": "running"},
+                    "counters": {"pending_hitl": 1},
+                    "summary_workers": {},
+                }
+            )
+        if path == "/_api/tui/context-cache":
+            return _json({"window": {}, "cache": {"risk": "cache_risk_unknown"}})
+        if path == "/_api/tui/requests":
+            return _json(
+                {
+                    "selected_request_id": "req_pending",
+                    "requests": [
+                        {"request_id": "req_pending", "state": "hitl_pending"},
+                        {"request_id": "req_old", "state": "completed"},
+                    ],
+                }
+            )
+        if path == "/_api/turns/req_pending/inspector":
+            return httpx.Response(404, json={"code": "not_found", "error": "pending"})
+        if path == "/_api/tui/hitl-review/req_pending":
+            return _json({"request_id": "req_pending", "blocks": [{"block_id": "block1"}]})
+        if path == "/_api/tui/blocks/block1":
+            return _json({"block_id": "block1", "summary_status": "summary_missing"})
+        if path == "/_api/tui/action-preview":
+            return _json({"preview": {"status": "ok", "code": None}})
+        return httpx.Response(404, json={"code": "not_found", "error": path})
+
+    client = TuiClient("http://testserver", transport=httpx.MockTransport(handler))
+    try:
+        snapshot = client.fetch_snapshot(selected_request_id="req_old")
+    finally:
+        client.close()
+
+    assert snapshot["hitl_review"]["request_id"] == "req_pending"
+    assert ("GET", "/_api/tui/hitl-review/req_pending") in calls
+    assert ("GET", "/_api/tui/hitl-review/req_old") not in calls
+
+
 def test_live_raw_view_fetches_full_inspector_raw_payload() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -339,6 +388,91 @@ def test_long_hitl_block_list_keeps_selected_block_visible() -> None:
     assert "11-18/20" in rendered
     assert "Block 00" not in rendered
     assert re.search(r">\s+Block 14", rendered)
+
+
+def test_hitl_screen_uses_plain_navigation_for_blocks() -> None:
+    state = TuiState(screen="hitl")
+    state.snapshot_data = {
+        "hitl_review": {
+            "blocks": [
+                {"block_id": "block-0"},
+                {"block_id": "block-1"},
+                {"block_id": "block-2"},
+            ]
+        },
+        "requests": {
+            "requests": [
+                {"request_id": "req-0"},
+                {"request_id": "req-1"},
+            ]
+        },
+    }
+
+    state.dispatch_key("j")
+    assert state.selected_block_index == 1
+    assert state.selected_request_index == 0
+
+    state.dispatch_key("down")
+    assert state.selected_block_index == 2
+    assert state.selected_request_index == 0
+
+    state.dispatch_key("k")
+    assert state.selected_block_index == 1
+    state.dispatch_key("up")
+    assert state.selected_block_index == 0
+
+
+def test_hitl_review_renders_decision_and_readable_block_gists() -> None:
+    source = DemoDataSource()
+    state = TuiState(demo=True, screen="hitl")
+    state.refresh(source)
+
+    rendered = _render_text(state, 140, 40)
+
+    assert "decision" in rendered
+    assert "Enter apply plan" in rendered
+    assert "x original" in rendered
+    assert "gist" in rendered
+    assert "selected block" in rendered
+    assert "omit preview" in rendered
+
+
+def test_hitl_selected_block_shows_summary_error_detail() -> None:
+    state = TuiState(screen="hitl")
+    state.snapshot_data = {
+        "overview": {"proxy": {"status": "running"}, "counters": {}, "summary_workers": {}},
+        "context_cache": {"window": {}, "cache": {}, "mix": {}, "outside": {}},
+        "health": {"status": "ok"},
+        "requests": {"requests": [{"request_id": "req", "summary": "selected"}]},
+        "hitl_review": {
+            "request_id": "req",
+            "plan_id": "plan",
+            "budget": {"payload_tokens": 100, "context_window": 200, "saved_tokens": 10},
+            "cache": {"risk": "cache_risk_unknown"},
+            "blocks": [
+                {
+                    "block_id": "block-0",
+                    "title": "Tools Def",
+                    "depth": "full",
+                    "tokens": 9000,
+                    "status": "summary_error",
+                    "summary_error": "HTTP 429: rate limited",
+                    "cache_risk": "cache_risk_unknown",
+                    "gist": "large tool schema",
+                }
+            ],
+        },
+        "block_detail": {
+            "block_id": "block-0",
+            "summary_status": "summary_error",
+            "cache_risk": "cache_risk_unknown",
+        },
+        "action_preview": {"preview": {"status": "ok"}},
+    }
+
+    rendered = _render_text(state, 140, 40)
+
+    assert "HTTP 429: rate limited" in rendered
 
 
 def test_render_modules_have_no_io_or_backend_domain_imports() -> None:

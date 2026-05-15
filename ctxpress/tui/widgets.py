@@ -43,14 +43,17 @@ def meter(ratio: object, width: int = 18) -> Text:
     except (TypeError, ValueError):
         value = 0.0
     filled = int(round(value * width))
-    body = "#" * filled + "-" * (width - filled)
-    text = Text(f"[{body}] {value * 100:5.1f}%")
     if value >= 0.85:
-        text.stylize(f"bold {THEME.hi_fg}")
+        fill_style = f"bold {THEME.hi_fg}"
     elif value >= 0.7:
-        text.stylize(THEME.warning_fg)
+        fill_style = THEME.warning_fg
     else:
-        text.stylize(THEME.proc_misc)
+        fill_style = THEME.proc_misc
+    text = Text("[", style=THEME.graph_text)
+    text.append("■" * filled, style=fill_style)
+    text.append("■" * (width - filled), style=THEME.meter_bg)
+    text.append("] ", style=THEME.graph_text)
+    text.append(f"{value * 100:5.1f}%", style=fill_style)
     return text
 
 

@@ -121,6 +121,16 @@ def test_render_summary_prompt_uses_raw_text_and_metadata() -> None:
     assert "raw code output" in prompt
 
 
+def test_render_summary_prompt_truncates_large_atom_body() -> None:
+    request = SummaryRequest.from_atom(_atom(tokens=20_000), text="x" * 20_000)
+
+    prompt = render_summary_prompt(request)
+
+    assert len(prompt) < 13_500
+    assert "truncated summary input" in prompt
+    assert "characters omitted" in prompt
+
+
 async def test_anthropic_provider_uses_messages_api_with_mock_transport() -> None:
     seen: dict[str, object] = {}
 
@@ -262,8 +272,12 @@ async def test_provider_http_error_is_wrapped() -> None:
         transport=httpx.MockTransport(handler),
     )
 
-    with pytest.raises(SummaryProviderError):
+    with pytest.raises(SummaryProviderError) as exc:
         await provider.summarize(SummaryRequest.from_atom(_atom(), text="raw text"))
+
+    message = str(exc.value)
+    assert "HTTP 429" in message
+    assert "rate limited" in message
 
 
 async def test_http_provider_respects_max_concurrent_with_mock_transport() -> None:

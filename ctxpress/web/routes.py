@@ -318,11 +318,19 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
 
     @app.get("/_api/tui/requests")
     async def tui_requests(selected_request_id: str | None = None) -> dict:
-        pending_ids = {p["request_id"] for p in _pending_entries(app)}
+        pending = _pending_entries(app)
+        pending_ids = {p["request_id"] for p in pending}
         rows = []
         latest_id = selected_request_id
+        for entry in pending:
+            row = _pending_tui_request_row(app, entry)
+            rows.append(row)
+            if latest_id is None or latest_id not in pending_ids:
+                latest_id = row["request_id"]
         for sess in store.list_sessions():
             for turn in reversed(sess.turns):
+                if turn.request_id in pending_ids:
+                    continue
                 if latest_id is None:
                     latest_id = turn.request_id
                 rows.append(
@@ -340,6 +348,8 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
                         "selected": turn.request_id == latest_id,
                     }
                 )
+        for row in rows:
+            row["selected"] = row["request_id"] == latest_id
         return {"requests": rows[:100], "selected_request_id": latest_id}
 
     @app.get("/_api/tui/hitl-review/{request_id}")
@@ -347,6 +357,7 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
         review = _pending_review(app, request_id)
         if review is None:
             return JSONResponse({"error": "request not pending", "code": "not_pending"}, 404)
+        _queue_tui_on_demand_summaries_once(app, review)
         return _tui_hitl_review_dto(review, config, app)
 
     @app.get("/_api/tui/blocks/{block_id}")
@@ -1913,11 +1924,71 @@ def _pending_entries(app) -> list[dict]:
     return list(coordinator.snapshot_with_elapsed())
 
 
+def _pending_tui_request_row(app, entry: dict) -> dict:
+    request_id = str(entry.get("request_id") or "")
+    review = _pending_review(app, request_id) if request_id else None
+    preview = getattr(review, "preview", None) or {}
+    atoms = list(getattr(review, "atoms", []) or [])
+    tokens = preview.get("total_original_tokens")
+    if tokens is None:
+        tokens = sum(getattr(atom, "tokens", 0) for atom in atoms)
+    summary = _pending_tui_summary(review, entry)
+    return {
+        "request_id": request_id,
+        "session_id": entry.get("session_id") or getattr(review, "session_id", ""),
+        "conversation_id": entry.get("conversation_id") or getattr(review, "conversation_id", None),
+        "client": "proxy",
+        "state": "hitl_pending",
+        "model": getattr(review, "model", ""),
+        "tokens": tokens or 0,
+        "cache_read_ratio": 0.0,
+        "plan_state": "draft",
+        "summary": summary,
+        "selected": False,
+    }
+
+
+def _pending_tui_summary(review, entry: dict) -> str:
+    if review is None:
+        request_id = str(entry.get("request_id") or "pending")
+        return f"HITL pending {request_id}"
+    atoms = list(getattr(review, "atoms", []) or [])
+    for atom in reversed(atoms):
+        preview = getattr(atom, "summary_l1", "")
+        if preview:
+            return preview
+    return f"HITL pending {review.request_id}"
+
+
 def _pending_review(app, request_id: str):
     coordinator = getattr(app.state, "coordinator", None)
     if coordinator is None or not hasattr(coordinator, "get_review"):
         return None
     return coordinator.get_review(request_id)
+
+
+def _queue_tui_on_demand_summaries_once(app, review) -> None:
+    summary_scheduler = getattr(app.state, "summary_scheduler", None)
+    if summary_scheduler is None or not hasattr(summary_scheduler, "enqueue_on_demand"):
+        return
+    if getattr(review, "raw_body", None) is None:
+        return
+    request_id = str(getattr(review, "request_id", ""))
+    if not request_id:
+        return
+    queued = getattr(app.state, "tui_on_demand_summary_requests", None)
+    if queued is None:
+        queued = set()
+        app.state.tui_on_demand_summary_requests = queued
+    if request_id in queued:
+        return
+    queued.add(request_id)
+    summary_scheduler.enqueue_on_demand(
+        review.raw_body,
+        review.atoms,
+        review.request_id,
+        review.session_id,
+    )
 
 
 def _recent_error_count(store, *, within_seconds: int) -> int:
@@ -1981,9 +2052,10 @@ def _tui_hitl_review_dto(review, config: Config, app) -> dict:
     for atom in review.atoms:
         level = levels.get(atom.atom_id)
         depth = "full" if level is None else _depth_value_for_level(level)
+        status_entry = summary_statuses.get(str(atom.atom_id), {})
         summary_status, gist = _tui_summary_status_and_gist(
             atom,
-            summary_statuses.get(str(atom.atom_id), {}),
+            status_entry,
         )
         block_rows.append(
             {
@@ -1993,6 +2065,7 @@ def _tui_hitl_review_dto(review, config: Config, app) -> dict:
                 "tokens": atom.tokens,
                 "cache_risk": "cache_risk_unknown",
                 "status": summary_status,
+                "summary_error": status_entry.get("error"),
                 "title": str(atom.kind).replace("_", " ").title(),
                 "gist": gist,
             }
@@ -2142,7 +2215,10 @@ def _find_block_context(app, store, config: Config, block_id: str, *, request_id
         provider_format = review.format
         turn_id = review.request_id
         raw = review.raw_body
-        summaries = _summary_map_for_atoms(getattr(app.state, "store", None), atoms, config)
+        summary_statuses = _summary_statuses_for_atoms(app, atoms, config)
+        summaries = _summary_map_from_statuses(summary_statuses)
+        if not summaries:
+            summaries = _summary_map_for_atoms(getattr(app.state, "store", None), atoms, config)
         selected = review.proposed_recipe.block_levels
     else:
         found = _find_turn(store, request_id) if request_id else _latest_turn(store)
@@ -2156,12 +2232,19 @@ def _find_block_context(app, store, config: Config, block_id: str, *, request_id
         atoms = group_atoms(raw, turn.format, turn.request_id, session_id, counter)
         provider_format = turn.format
         turn_id = turn.request_id
-        summaries = _summary_map_for_atoms(store, atoms, config)
+        summary_statuses = _summary_statuses_for_atoms(app, atoms, config)
+        summaries = _summary_map_from_statuses(summary_statuses)
+        if not summaries:
+            summaries = _summary_map_for_atoms(store, atoms, config)
         recipe = _get_recipe_for_request(store, turn.request_id)
         selected = dict(recipe.block_levels) if recipe is not None else {}
     for atom in atoms:
         if str(atom.atom_id) != block_id:
             continue
+        summary_status, _gist = _tui_summary_status_and_gist(
+            atom,
+            summary_statuses.get(str(atom.atom_id), {}),
+        )
         block, refs, _spans = context_block_from_atom(
             atom,
             provider_format=provider_format,
@@ -2172,6 +2255,7 @@ def _find_block_context(app, store, config: Config, block_id: str, *, request_id
             atom,
             selected_level=selected.get(atom.atom_id) or _level_full(),
             summary_text=summaries.get(atom.atom_id),
+            summary_status=summary_status,
         )
         return _BlockContext(
             descriptor=descriptor,

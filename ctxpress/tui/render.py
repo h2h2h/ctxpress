@@ -177,6 +177,87 @@ def _request_limit(height: int) -> int:
     return max(3, min(12, height - 5))
 
 
+def _label(value: str) -> Text:
+    return Text(f"{value} ", style=THEME.graph_text)
+
+
+def _muted(value: object) -> Text:
+    return Text(str(value), style=THEME.graph_text)
+
+
+def _value(value: object, style: str | None = None) -> Text:
+    return Text(str(value), style=style or THEME.title)
+
+
+def _rule(width: int) -> Text:
+    return Text("─" * width, style=THEME.div_line)
+
+
+def _chip(label: str, color: str) -> Text:
+    return Text(f"{label} ", style=f"bold {color}")
+
+
+def _status_line(label: str, value: str, color: str) -> Text:
+    return Text.assemble(
+        Text("● ", style=color),
+        _label(label),
+        _value(value, color),
+    )
+
+
+def _state_color(value: object) -> str:
+    label = "" if value is None else str(value)
+    if any(word in label for word in ("error", "rejected", "protected", "upstream_error")):
+        return THEME.hi_fg
+    if any(word in label for word in ("unknown", "missing", "stale", "fallback", "unavailable")):
+        return THEME.warning_fg
+    if label in {"ok", "running", "ready", "available", "completed", "rewritten", "draft"}:
+        return THEME.proc_misc
+    return THEME.main_fg
+
+
+def _summary_chips(state: TuiState) -> list[Text]:
+    codes = _summary_codes(state)
+    if not codes:
+        return [_value("none", THEME.graph_text)]
+    chips: list[Text] = []
+    for index, code in enumerate(codes[:3]):
+        if index:
+            chips.append(_muted(" "))
+        label = code.removeprefix("summary_")
+        chips.append(_value(label, _state_color(code)))
+    return chips
+
+
+def _stack_bar(parts: list[tuple[object, str]], width: int) -> Text:
+    values: list[tuple[int, str]] = []
+    for raw, style in parts:
+        try:
+            value = max(0, int(raw))
+        except (TypeError, ValueError):
+            value = 0
+        values.append((value, style))
+    total = sum(value for value, _ in values)
+    text = Text("[", style=THEME.graph_text)
+    if total <= 0:
+        text.append("■" * width, style=THEME.meter_bg)
+    else:
+        used = 0
+        for index, (value, style) in enumerate(values):
+            if index == len(values) - 1:
+                cells = width - used
+            else:
+                cells = int(round((value / total) * width))
+                cells = min(cells, width - used)
+            if cells > 0:
+                text.append("■" * cells, style=style)
+                used += cells
+        if used < width:
+            text.append("■" * (width - used), style=THEME.meter_bg)
+    text.append("]", style=THEME.graph_text)
+    return text
+
+
 def _overview_panel(state: TuiState, *, compact: bool = False) -> Panel:
     group = Group(
         _context_cache_panel(state),
@@ -199,34 +280,60 @@ def _context_cache_panel(state: TuiState) -> Panel:
     cache = as_dict(data.get("cache"))
     mix = as_dict(data.get("mix"))
     outside = as_dict(data.get("outside"))
+    omitted = integer(outside.get("omitted_recoverable_tokens"))
+    staged = integer(outside.get("staged_plan_count"))
     lines = [
         Text.assemble(
-            "window ", tokens(window.get("used_tokens")), "/", tokens(window.get("context_window"))
-        ),
-        meter(window.get("usage_ratio"), 16),
-        Text.assemble("growth ", tokens(window.get("growth_tokens_per_minute")), "/min"),
-        Text.assemble(
-            "cache read ", pct(cache.get("read_ratio")), " risk ", badge(cache.get("risk"))
+            _label("window"),
+            _value(tokens(window.get("used_tokens"))),
+            _muted("/"),
+            _muted(tokens(window.get("context_window"))),
         ),
         Text.assemble(
-            "mix P ",
-            tokens(mix.get("protected")),
-            " R ",
-            tokens(mix.get("recent")),
-            " A ",
-            tokens(mix.get("active_topic")),
+            meter(window.get("usage_ratio"), 14),
+            " ",
+            _muted("growth "),
+            _value(f"{tokens(window.get('growth_tokens_per_minute'))}/min", THEME.warning_fg),
         ),
         Text.assemble(
-            "mix M ",
-            tokens(mix.get("memory")),
-            " Man ",
-            tokens(mix.get("manifest")),
+            _label("cache"),
+            _value(pct(cache.get("read_ratio")), THEME.proc_misc),
+            " ",
+            badge(cache.get("risk")),
+        ),
+        _rule(24),
+        Text.assemble(
+            _chip("P", THEME.hi_fg),
+            _value(tokens(mix.get("protected"))),
+            " ",
+            _chip("R", THEME.proc_misc),
+            _value(tokens(mix.get("recent"))),
+            " ",
+            _chip("A", THEME.context_box),
+            _value(tokens(mix.get("active_topic"))),
         ),
         Text.assemble(
-            "outside omitted ",
-            tokens(outside.get("omitted_recoverable_tokens")),
-            " staged ",
-            str(integer(outside.get("staged_plan_count"))),
+            _chip("M", THEME.traffic_box),
+            _value(tokens(mix.get("memory"))),
+            " ",
+            _chip("Man", THEME.compression_box),
+            _value(tokens(mix.get("manifest"))),
+        ),
+        _stack_bar(
+            [
+                (mix.get("protected"), THEME.hi_fg),
+                (mix.get("recent"), THEME.proc_misc),
+                (mix.get("active_topic"), THEME.context_box),
+                (mix.get("memory"), THEME.traffic_box),
+                (mix.get("manifest"), THEME.compression_box),
+            ],
+            18,
+        ),
+        Text.assemble(
+            _label("outside"),
+            _value(f"omit {tokens(omitted)}", THEME.warning_fg if omitted else THEME.graph_text),
+            _muted("  staged "),
+            _value(str(staged), THEME.warning_fg if staged else THEME.graph_text),
         ),
     ]
     return _panel(Group(*lines), title="context/cache", border_style=THEME.context_box)
@@ -234,22 +341,45 @@ def _context_cache_panel(state: TuiState) -> Panel:
 
 def _traffic_panel(state: TuiState) -> Panel:
     counters = as_dict(as_dict(state.snapshot_data.get("overview")).get("counters"))
+    active = integer(counters.get("active_sessions"))
+    rpm = number(counters.get("requests_per_minute"))
+    pending = integer(counters.get("pending_hitl"))
+    errors = integer(counters.get("errors_5m"))
     lines = [
-        Text(f"active sessions {integer(counters.get('active_sessions'))}"),
-        Text(f"requests/min {number(counters.get('requests_per_minute')):.1f}"),
-        Text(f"pending HITL {integer(counters.get('pending_hitl'))}"),
-        Text(f"errors 5m {integer(counters.get('errors_5m'))}"),
+        _status_line("sessions", str(active), THEME.proc_misc if active else THEME.graph_text),
+        _status_line("req/min", f"{rpm:.1f}", THEME.proc_misc if rpm else THEME.graph_text),
+        meter(min(rpm / 20.0, 1.0), 10),
+        _rule(16),
+        _status_line("HITL", str(pending), THEME.warning_fg if pending else THEME.proc_misc),
+        _status_line("errors", str(errors), THEME.hi_fg if errors else THEME.proc_misc),
     ]
     return _panel(Group(*lines), title="traffic", border_style=THEME.traffic_box)
 
 
 def _compression_panel(state: TuiState) -> Panel:
     workers = as_dict(as_dict(state.snapshot_data.get("overview")).get("summary_workers"))
+    queued = integer(workers.get("queued"))
+    running = integer(workers.get("running"))
+    enabled = workers.get("enabled")
     lines = [
-        Text.assemble("enabled ", badge(workers.get("enabled"))),
-        Text(f"queued {integer(workers.get('queued'))} running {integer(workers.get('running'))}"),
-        Text.assemble("budget ", badge(workers.get("budget_state"))),
-        Text.assemble("summary ", clip(", ".join(_summary_codes(state) or ["none"]), 20)),
+        _status_line(
+            "workers",
+            "on" if enabled else "off",
+            THEME.proc_misc if enabled else THEME.inactive_fg,
+        ),
+        Text.assemble(
+            _label("queue"),
+            _value(str(queued), THEME.warning_fg if queued else THEME.graph_text),
+            _muted("  run "),
+            _value(str(running), THEME.proc_misc if running else THEME.graph_text),
+        ),
+        meter(min((queued + running) / 8.0, 1.0), 10),
+        _status_line(
+            "budget",
+            str(workers.get("budget_state") or "unknown"),
+            _state_color(workers.get("budget_state")),
+        ),
+        Text.assemble(_label("summary"), *_summary_chips(state)),
     ]
     return _panel(Group(*lines), title="compression", border_style=THEME.compression_box)
 
@@ -262,16 +392,28 @@ def _assembly_panel(state: TuiState) -> Panel:
     preview = as_dict(as_dict(state.snapshot_data.get("action_preview")).get("preview"))
     rewrite = as_dict(state.snapshot_data.get("inspector")).get("rewrite_view")
     rewrite_state = as_dict(rewrite).get("rewrite_state")
+    preview_status = preview.get("status")
+    saved = integer(preview.get("estimated_tokens_saved"))
     lines = [
-        Text(f"request {clip(request_id, 24)}"),
-        Text.assemble("plan ", badge(selected.get("plan_state"))),
-        Text.assemble("hitl ", text(clip(hitl.get("plan_id") or "none", 16), "none")),
-        Text.assemble("rewrite ", badge(rewrite_state)),
+        Text.assemble(_label("req"), _value(clip(request_id, 10))),
+        _status_line(
+            "plan",
+            str(selected.get("plan_state") or "none"),
+            _state_color(selected.get("plan_state")),
+        ),
         Text.assemble(
-            "preview ",
-            badge(preview.get("status")),
-            " saved ",
-            tokens(preview.get("estimated_tokens_saved")),
+            _label("hitl"),
+            _value(
+                clip(hitl.get("plan_id") or "none", 9),
+                THEME.warning_fg if hitl else THEME.graph_text,
+            ),
+        ),
+        _status_line("rw", clip(rewrite_state or "none", 9), _state_color(rewrite_state)),
+        _rule(12),
+        _status_line("prev", clip(preview_status or "none", 8), _state_color(preview_status)),
+        Text.assemble(
+            _label("saved"),
+            _value(tokens(saved), THEME.proc_misc if saved else THEME.graph_text),
         ),
     ]
     return _panel(Group(*lines), title="assembly", border_style=THEME.assembly_box)
@@ -281,12 +423,21 @@ def _health_panel(state: TuiState) -> Panel:
     health = as_dict(state.snapshot_data.get("health"))
     overview = as_dict(state.snapshot_data.get("overview"))
     proxy = as_dict(overview.get("proxy"))
+    status = health.get("status")
+    store = health.get("store_path") or "memory"
     lines = [
-        Text.assemble("health ", badge(health.get("status"))),
-        Text(f"version {health.get('version', 'unknown')}"),
-        Text(f"listen {proxy.get('listen') or health.get('proxy_listening', 'unknown')}"),
-        Text(f"upstream {clip(proxy.get('upstream') or health.get('upstream_default'), 18)}"),
-        Text.assemble("store ", badge(health.get("store_path") or "memory")),
+        _status_line("status", str(status or "unknown"), _state_color(status)),
+        Text.assemble(_label("version"), _value(str(health.get("version", "unknown")))),
+        _rule(16),
+        Text.assemble(
+            _label("listen"),
+            _value(clip(proxy.get("listen") or health.get("proxy_listening"), 16)),
+        ),
+        Text.assemble(
+            _label("up"),
+            _value(clip(proxy.get("upstream") or health.get("upstream_default"), 16)),
+        ),
+        Text.assemble(_label("store"), _value(clip(store, 10), _state_color(store))),
     ]
     return _panel(Group(*lines), title="health", border_style=THEME.health_box)
 
@@ -472,26 +623,36 @@ def _hitl_panel(state: TuiState) -> Panel:
         )
     budget = as_dict(review.get("budget"))
     cache = as_dict(review.get("cache"))
-    header = Text.assemble(
-        "plan ",
-        text(review.get("plan_id"), "none"),
-        " payload ",
-        tokens(budget.get("payload_tokens")),
-        "/",
-        tokens(budget.get("context_window")),
-        " saved ",
-        tokens(budget.get("saved_tokens")),
-        " cache ",
-        badge(cache.get("risk")),
+    usage_ratio = _ratio(budget.get("payload_tokens"), budget.get("context_window"))
+    header = Group(
+        Text.assemble(
+            _label("paused"),
+            _value(clip(review.get("request_id"), 14), THEME.warning_fg),
+            _muted("  plan "),
+            _value(clip(review.get("mode") or "balanced", 10), THEME.assembly_box),
+            _muted("  cache "),
+            badge(cache.get("risk")),
+        ),
+        Text.assemble(
+            _label("payload"),
+            _value(tokens(budget.get("payload_tokens")), THEME.main_fg),
+            _muted("/"),
+            _value(tokens(budget.get("context_window")), THEME.graph_text),
+            _muted("  saved "),
+            _value(tokens(budget.get("saved_tokens")), THEME.proc_misc),
+            _muted("  "),
+            meter(usage_ratio, 12),
+        ),
     )
     return _panel(
         Group(
             header,
+            _hitl_decision_panel(review),
             _hitl_blocks_table(state),
             _block_detail_panel(state),
             _action_preview_panel(state),
             Text(
-                "actions: Enter release  u use-auto  x fallback-transparent  J/K block",
+                "↑/↓ or j/k block  Enter apply plan  u accept auto  x send original",
                 style=THEME.graph_text,
             ),
         ),
@@ -500,14 +661,41 @@ def _hitl_panel(state: TuiState) -> Panel:
     )
 
 
+def _hitl_decision_panel(review: dict[str, Any]) -> Panel:
+    actions = as_dict(review.get("actions"))
+    can_apply = actions.get("can_apply", True)
+    can_auto = actions.get("can_use_auto", True)
+    can_original = actions.get("can_fallback_transparent", True)
+    pieces = [
+        _action_choice("Enter", "apply plan", can_apply, THEME.proc_misc),
+        Text("  "),
+        _action_choice("u", "auto", can_auto, THEME.assembly_box),
+        Text("  "),
+        _action_choice("x", "original", can_original, THEME.warning_fg),
+    ]
+    return _panel(
+        Text.assemble(*pieces),
+        title="decision",
+        border_style=THEME.assembly_box,
+    )
+
+
+def _action_choice(key: str, label: str, enabled: object, color: str) -> Text:
+    style = f"bold {color}" if enabled else THEME.inactive_fg
+    text = Text(f"{key} ", style=style)
+    text.append(label, style=style if enabled else THEME.inactive_fg)
+    return text
+
+
 def _hitl_blocks_table(state: TuiState) -> Table:
     table = Table(box=box.SIMPLE, expand=True)
     table.add_column("", width=1)
-    table.add_column("block")
-    table.add_column("depth")
-    table.add_column("tokens", justify="right")
-    table.add_column("status")
-    table.add_column("cache")
+    table.add_column("block", ratio=2, min_width=18, overflow="ellipsis", no_wrap=True)
+    table.add_column("keep", width=8, no_wrap=True)
+    table.add_column("tokens", width=7, justify="right", no_wrap=True)
+    table.add_column("summary", width=16, overflow="ellipsis", no_wrap=True)
+    table.add_column("risk", width=12, overflow="ellipsis", no_wrap=True)
+    table.add_column("gist", ratio=3, overflow="ellipsis")
     blocks = state.hitl_blocks()
     start, end, selected = _window_for_selection(len(blocks), state.selected_block_index, 8)
     for idx, row in enumerate(blocks[start:end], start=start):
@@ -519,31 +707,59 @@ def _hitl_blocks_table(state: TuiState) -> Table:
             tokens(row.get("tokens")),
             str(row.get("status", "")),
             str(row.get("cache_risk", "")),
+            clip(row.get("gist"), 72),
             style=style,
         )
     if not blocks:
-        table.add_row("", "no pending blocks", "", "", "", "")
+        table.add_row("", "no pending blocks", "", "", "", "", "")
     table.caption = _position_hint(start, end, len(blocks))
     return table
 
 
 def _block_detail_panel(state: TuiState) -> Panel:
     detail = as_dict(state.snapshot_data.get("block_detail"))
+    selected = _selected_hitl_block_row(state)
     costs = as_dict(detail.get("token_cost_by_depth"))
+    selected_depth = detail.get("selected_depth") or selected.get("depth")
+    title = detail.get("title") or selected.get("title") or detail.get("block_id")
+    gist = selected.get("gist") or detail.get("rationale") or ""
+    summary_error = selected.get("summary_error") or detail.get("summary_error")
     lines = [
-        Text(f"block {detail.get('block_id') or state.selected_block_id() or 'none'}"),
         Text.assemble(
-            "summary ",
+            _label("block"),
+            _value(clip(title, 42)),
+            _muted("  depth "),
+            _value(selected_depth or "full", THEME.assembly_box),
+        ),
+        Text.assemble(
+            _label("summary"),
             badge(detail.get("summary_status")),
-            " cache ",
+            _muted("  cache "),
             badge(detail.get("cache_risk")),
         ),
-        Text.assemble("protected ", badge(detail.get("protected"))),
-        Text("costs " + " ".join(f"{key}:{tokens(value)}" for key, value in sorted(costs.items()))),
-        Text(f"refs {', '.join(str(x) for x in as_list(detail.get('source_refs'))[:3]) or 'none'}"),
-        Text(clip(detail.get("rationale"), 120)),
+        Text.assemble(
+            _label("flags"),
+            _value(
+                "protected" if detail.get("protected") else "editable",
+                _state_color("protected" if detail.get("protected") else "ok"),
+            ),
+            _muted("  refs "),
+            _value(str(len(as_list(detail.get("source_refs")))), THEME.graph_text),
+        ),
+        Text.assemble(_label("gist"), _value(clip(gist, 110), THEME.main_fg)),
+        Text(
+            "cost " + " ".join(f"{key}:{tokens(value)}" for key, value in sorted(costs.items())),
+            style=THEME.graph_text,
+        ),
     ]
-    return _panel(Group(*lines), title="block detail", border_style=THEME.context_box)
+    if summary_error:
+        lines.append(
+            Text.assemble(
+                _label("error"),
+                _value(clip(summary_error, 110), THEME.warning_fg),
+            )
+        )
+    return _panel(Group(*lines), title="selected block", border_style=THEME.context_box)
 
 
 def _action_preview_panel(state: TuiState) -> Panel:
@@ -551,25 +767,34 @@ def _action_preview_panel(state: TuiState) -> Panel:
     preview = as_dict(preview_root.get("preview"))
     lines = [
         Text.assemble(
-            "status ", badge(preview.get("status")), " code ", badge(preview.get("code"))
+            _label("omit"),
+            badge(preview.get("status")),
+            _muted("  code "),
+            badge(preview.get("code")),
         ),
         Text.assemble(
-            "depth ",
+            _label("depth"),
             text(preview.get("requested_depth"), "none"),
-            " -> ",
+            _muted(" -> "),
             text(preview.get("effective_depth"), "none"),
         ),
         Text.assemble(
-            "tokens ",
+            _label("tokens"),
             tokens(preview.get("tokens_before")),
-            " -> ",
+            _muted(" -> "),
             tokens(preview.get("tokens_after")),
-            " saved ",
+            _muted("  saved "),
             tokens(preview.get("estimated_tokens_saved")),
         ),
-        Text("warnings " + (", ".join(str(x) for x in as_list(preview.get("warnings"))) or "none")),
+        Text.assemble(
+            _label("notes"),
+            _value(
+                clip(", ".join(str(x) for x in as_list(preview.get("warnings"))) or "none", 80),
+                _state_color(preview.get("code")),
+            ),
+        ),
     ]
-    return _panel(Group(*lines), title="action preview", border_style=THEME.compression_box)
+    return _panel(Group(*lines), title="omit preview", border_style=THEME.compression_box)
 
 
 def _overlay(state: TuiState) -> Panel | None:
@@ -588,7 +813,7 @@ def _overlay(state: TuiState) -> Panel | None:
     if state.overlay == "help":
         return _panel(
             Text(
-                "Keys: j/k requests, J/K blocks, tab screen, w/b/r/a inspector views, "
+                "Keys: j/k requests, j/k blocks in HITL, tab screen, w/b/r/a inspector views, "
                 "Enter release, u use-auto, x fallback-transparent, / filter, v view, c config."
             ),
             title="help",
@@ -640,6 +865,24 @@ def _selected_request_row(state: TuiState, rows: list[dict[str, Any]]) -> dict[s
     if not rows:
         return {}
     return rows[min(state.selected_request_index, len(rows) - 1)]
+
+
+def _selected_hitl_block_row(state: TuiState) -> dict[str, Any]:
+    blocks = state.hitl_blocks()
+    if not blocks:
+        return {}
+    return blocks[min(state.selected_block_index, len(blocks) - 1)]
+
+
+def _ratio(numerator: object, denominator: object) -> float:
+    try:
+        top = float(numerator)
+        bottom = float(denominator)
+    except (TypeError, ValueError):
+        return 0.0
+    if bottom <= 0:
+        return 0.0
+    return max(0.0, min(1.0, top / bottom))
 
 
 def _summary_codes(state: TuiState) -> list[str]:

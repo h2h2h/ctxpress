@@ -19,6 +19,8 @@ from ctxpress.recipe.model import AtomId
 
 _log = logging.getLogger(__name__)
 
+MAX_SUMMARY_INPUT_CHARS = 12_000
+
 SummaryJobKind = Literal["eager", "on_demand"]
 
 
@@ -377,6 +379,7 @@ def build_summary_provider(
 
 def render_summary_prompt(request: SummaryRequest) -> str:
     body = request.text.strip() or request.preview.strip() or "(empty atom content)"
+    body = _truncate_summary_body(body)
     hint = request.context_hint.strip() or "none"
     preview = request.preview.strip() or "none"
     return (
@@ -394,6 +397,17 @@ def render_summary_prompt(request: SummaryRequest) -> str:
     )
 
 
+def _truncate_summary_body(body: str) -> str:
+    if len(body) <= MAX_SUMMARY_INPUT_CHARS:
+        return body
+    omitted = len(body) - MAX_SUMMARY_INPUT_CHARS
+    return (
+        body[:MAX_SUMMARY_INPUT_CHARS]
+        + "\n\n[ctxpress: truncated summary input; "
+        + f"{omitted} characters omitted]"
+    )
+
+
 async def _post_json(
     client: httpx.AsyncClient,
     path: str,
@@ -402,7 +416,15 @@ async def _post_json(
 ) -> httpx.Response:
     try:
         response = await client.post(path, json=payload, headers=headers)
-        response.raise_for_status()
+        try:
+            response.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            detail = response.text.strip().replace("\n", " ")[:500]
+            status = response.status_code
+            message = f"HTTP {status}"
+            if detail:
+                message += f": {detail}"
+            raise SummaryProviderError(message) from exc
         return response
     except httpx.HTTPError as exc:
         _log.warning("summary provider request failed", exc_info=True)
