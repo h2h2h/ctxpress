@@ -11,7 +11,7 @@
 > 本 RFC 已在 Phase 1.5 M14 / release verification 后重新审视，并在
 > Phase 2 M1-M9 中作为 v0.2.0 beta foundation 落地。真实付费客户端 smoke
 > 尚需用户显式触发；非消耗式客户端检测与完整 synthetic suite 已纳入
-> [`../phase2-beta-release-notes.md`](../phase2-beta-release-notes.md)。
+> [`../archive/releases/phase2-beta-release-notes.md`](../archive/releases/phase2-beta-release-notes.md)。
 
 ---
 
@@ -599,7 +599,7 @@ Phase 1.5 的 `scrub_secrets` 必须在 Phase 2 强化为：
 `DEEPSEEK_API_KEY`，且真实 smoke 会消耗用户 API token，因此没有擅自发起
 付费请求。synthetic E2E 覆盖 Anthropic/OpenAI buffered + streaming 的 release、
 timeout、fallback、recipe persistence、upstream 502 与 streaming disconnect cleanup。
-完整记录见 [`../phase2-beta-release-notes.md`](../phase2-beta-release-notes.md)。
+完整记录见 [`../archive/releases/phase2-beta-release-notes.md`](../archive/releases/phase2-beta-release-notes.md)。
 
 ### Phase 2 第一个 PR 的边界
 

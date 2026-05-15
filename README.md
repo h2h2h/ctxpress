@@ -194,12 +194,11 @@ hatch build
 
 - [`docs/00-vision.md`](docs/00-vision.md) — 项目愿景与定位
 - [`docs/01-architecture.md`](docs/01-architecture.md) — 整体架构
-- [`docs/rfc/0001-phase1-proxy-monitor.md`](docs/rfc/0001-phase1-proxy-monitor.md) — Phase 1 RFC
-- [`docs/rfc/0002-phase1.5-web-ui-transition.md`](docs/rfc/0002-phase1.5-web-ui-transition.md) — Phase 1.5 RFC
-- [`docs/rfc/0003-phase2-context-recipe-foundation.md`](docs/rfc/0003-phase2-context-recipe-foundation.md) — Phase 2 RFC
-- [`docs/phase3-v0.3.0-release-notes.md`](docs/phase3-v0.3.0-release-notes.md) — v0.3.0 release notes
-- [`docs/phase2-beta-release-notes.md`](docs/phase2-beta-release-notes.md) — v0.2.0 beta release notes
+- [`docs/rfc/0005-contract-freeze-architecture-tui.md`](docs/rfc/0005-contract-freeze-architecture-tui.md) — architecture/TUI contract freeze
+- [`docs/context-observation-compression-assembly-design.md`](docs/context-observation-compression-assembly-design.md) — 观测层、压缩层、组装层设计
+- [`docs/abtop-tui-style-guide.md`](docs/abtop-tui-style-guide.md) — abtop 风格 TUI 设计指南
 - [`docs/roadmap.md`](docs/roadmap.md) — 路线图
+- [`docs/README.md`](docs/README.md) — 当前文档入口与 archive 索引
 - [`docs/migrations/v0.1-to-v0.1.5.md`](docs/migrations/v0.1-to-v0.1.5.md) — v0.1 → v0.1.5 迁移指南
 
 ## 灵感来源与差异化

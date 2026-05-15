@@ -6,6 +6,11 @@
 > 双模式（auto + HITL）、多 level 块、Layer 0 持久化等结构性调整。
 > 原 Phase 1 架构已交付（见 [`rfc/0001-phase1-proxy-monitor.md`](rfc/0001-phase1-proxy-monitor.md)），
 > 本文同时描述当前 v0.2.0 beta 状态和 Phase 3 的目标状态。
+>
+> **2026-05-15 基线说明**：新的 architecture/TUI 工作以
+> [`rfc/0005-contract-freeze-architecture-tui.md`](rfc/0005-contract-freeze-architecture-tui.md)
+> 和 [`context-observation-compression-assembly-design.md`](context-observation-compression-assembly-design.md)
+> 为当前 contract。本文仍是高层背景，后续实现落地后应继续同步更新。
 
 ---
 

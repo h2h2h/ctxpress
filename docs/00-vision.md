@@ -6,6 +6,11 @@
 > 从"自动压缩工具"演化为"上下文 IDE"——在保留自动模式（auto）的同时，
 > 引入差异化的人在回路模式（HITL，human-in-the-loop）。修订背景见
 > [`roadmap.md`](roadmap.md) 的 Phase 1.5 / 2 / 3。
+>
+> **2026-05-15 基线说明**：Phase 1.5 删除的是旧 Textual TUI。后续重新引入
+> 的是 abtop 风格 operational TUI，作为 Web UI 之外的监控、检查与快速 HITL
+> 操作界面；当前 contract 见
+> [`rfc/0005-contract-freeze-architecture-tui.md`](rfc/0005-contract-freeze-architecture-tui.md)。
 
 ---
 
@@ -91,8 +96,7 @@ $0.42"。recipe 提议算法默认**优先前缀保留型操作**（只 stub/摘
 
 ### 形态选择：为什么是 Proxy？
 
-我们考虑过 SDK 路线（参见
-[`research/sdk-vs-proxy.md`](research/sdk-vs-proxy.md)），但最终选了 Proxy：
+我们考虑过 SDK 路线，但最终选了 Proxy：
 
 | 维度 | SDK | Proxy（最终选择） |
 |---|---|---|

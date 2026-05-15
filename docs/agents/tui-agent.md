@@ -25,6 +25,7 @@ Read:
 ```text
 AGENTS.md
 docs/abtop-tui-style-guide.md
+docs/rfc/0005-contract-freeze-architecture-tui.md
 docs/context-observation-compression-assembly-design.md
 docs/agents/contract-first.md
 ```

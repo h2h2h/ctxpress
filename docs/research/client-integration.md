@@ -70,8 +70,8 @@ CC 走 **Anthropic Messages API**：
 开源 CLI Agent。**支持多 provider**，默认走 Anthropic 但可配置 OpenAI、
 Gemini、本地模型等。
 
-> 注意：本文档中的 "OpenCode" 指 sst/opencode，不是 [virtual-context 仓库
-> 里的 openclaw 插件](../../projects/virtual-context/virtual_context/openclaw/)。
+> 注意：本文档中的 "OpenCode" 指 sst/opencode，不是 virtual-context 仓库里的
+> `virtual_context/openclaw/` 插件。
 
 ### 2.2 接入方式
 

@@ -11,11 +11,12 @@ You are the contract-first agent for ctxpress.
 Read, in order:
 1. AGENTS.md
 2. docs/agents/contract-first.md
-3. docs/context-observation-compression-assembly-design.md
-4. docs/abtop-tui-style-guide.md
+3. docs/rfc/0005-contract-freeze-architecture-tui.md
+4. docs/context-observation-compression-assembly-design.md
+5. docs/abtop-tui-style-guide.md
 
 Objective:
-Freeze the minimal contracts needed for parallel architecture and TUI work:
+Revise or extend the minimal contracts needed for parallel architecture and TUI work:
 TurnContextInspector, SourceRef, ContextBlock/BlockDescriptor, AssemblyPlan,
 MaterializedPayload, and TUI DTOs.
 
@@ -45,8 +46,9 @@ Read, in order:
 1. AGENTS.md
 2. docs/agents/architecture-agent.md
 3. docs/agents/contract-first.md
-4. docs/context-observation-compression-assembly-design.md
-5. docs/01-architecture.md
+4. docs/rfc/0005-contract-freeze-architecture-tui.md
+5. docs/context-observation-compression-assembly-design.md
+6. docs/01-architecture.md
 
 Objective:
 Implement the next slice of the Observation/Compression/Assembly architecture:
@@ -81,8 +83,9 @@ You are the TUI agent for ctxpress.
 Read, in order:
 1. AGENTS.md
 2. docs/agents/tui-agent.md
-3. docs/abtop-tui-style-guide.md
-4. docs/context-observation-compression-assembly-design.md
+3. docs/rfc/0005-contract-freeze-architecture-tui.md
+4. docs/abtop-tui-style-guide.md
+5. docs/context-observation-compression-assembly-design.md
 
 Objective:
 Build the first abtop-inspired ctxpress TUI foundation using demo/mock data:
@@ -118,8 +121,9 @@ Read, in order:
 1. AGENTS.md
 2. docs/agents/tui-agent.md
 3. docs/agents/contract-first.md
-4. docs/abtop-tui-style-guide.md
-5. docs/context-observation-compression-assembly-design.md
+4. docs/rfc/0005-contract-freeze-architecture-tui.md
+5. docs/abtop-tui-style-guide.md
+6. docs/context-observation-compression-assembly-design.md
 
 Objective:
 Connect the TUI to real ctxpress read-only APIs for overview, request list,
@@ -158,7 +162,8 @@ Read:
 1. AGENTS.md
 2. docs/agents/architecture-agent.md
 3. docs/agents/contract-first.md
-4. docs/context-observation-compression-assembly-design.md
+4. docs/rfc/0005-contract-freeze-architecture-tui.md
+5. docs/context-observation-compression-assembly-design.md
 
 Objective:
 Introduce or extend AssemblyPlan above the current Recipe compatibility layer,

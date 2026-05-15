@@ -24,12 +24,17 @@ Read:
 
 ```text
 AGENTS.md
+docs/rfc/0005-contract-freeze-architecture-tui.md
 docs/context-observation-compression-assembly-design.md
 docs/abtop-tui-style-guide.md
 docs/01-architecture.md
 docs/rfc/0003-phase2-context-recipe-foundation.md
 docs/rfc/0004-phase3-multilevel-hitl-ga.md
 ```
+
+When creating RFC0005 from scratch, read it only if it already exists. When
+revising contracts after this baseline, treat RFC0005 as the current source of
+truth.
 
 Inspect current code contracts:
 

@@ -1,7 +1,7 @@
 # ctxpress 观测层、压缩层、组装层架构设计
 
 > Status: discussion draft.
-> Related: [`context-assembly-vision.md`](context-assembly-vision.md),
+> Related: [`archive/design/context-assembly-vision.md`](archive/design/context-assembly-vision.md),
 > [`01-architecture.md`](01-architecture.md),
 > [`rfc/0004-phase3-multilevel-hitl-ga.md`](rfc/0004-phase3-multilevel-hitl-ga.md)
 >

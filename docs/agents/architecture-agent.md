@@ -28,13 +28,16 @@ Read:
 ```text
 AGENTS.md
 docs/agents/contract-first.md
+docs/rfc/0005-contract-freeze-architecture-tui.md
 docs/context-observation-compression-assembly-design.md
 docs/01-architecture.md
 docs/product-function-guide.md
-docs/hitl-rewrite-visibility-fix-plan.md
 docs/rfc/0003-phase2-context-recipe-foundation.md
 docs/rfc/0004-phase3-multilevel-hitl-ga.md
 ```
+
+The Phase 2/3 RFCs are historical implementation references. RFC0005 and the
+three-layer design are the current contract sources.
 
 Then inspect the modules you will touch.
 

@@ -26,9 +26,9 @@ Phase 1.5 M1-M8 已经完成 Web UI 切换、实时数据、Inspector 初版、T
 
 ## 输入资料
 
-- [`DESIGN-x.ai.md`](../DESIGN-x.ai.md)：Phase 1.5 收尾 UI 视觉方向。暗色、
+- [`DESIGN-x.ai.md`](../design/DESIGN-x.ai.md)：Phase 1.5 收尾 UI 视觉方向。暗色、
   极简、工程感、少圆角、无装饰阴影，靠层级、留白、边框与交互呈现信息。
-- [`research/context-cache-logic.md`](research/context-cache-logic.md)：当前
+- [`research/context-cache-logic.md`](../../research/context-cache-logic.md)：当前
   Context Window、Composition、Cache token 逻辑调研。
 - 真实测试基线：`opencode run --model deepseek/deepseek-v4-flash` 通过
   ctxpress 后可捕获约 12K token 的 OpenAI-compatible streaming 请求，其中
@@ -178,7 +178,7 @@ dashboard 提升为 context workspace，但不实现 recipe editor、拖拽或 H
 
 ### 视觉方向
 
-遵循 [`DESIGN-x.ai.md`](../DESIGN-x.ai.md)，但按 ctxpress 的工具属性做克制适配：
+遵循 [`DESIGN-x.ai.md`](../design/DESIGN-x.ai.md)，但按 ctxpress 的工具属性做克制适配：
 
 - dark-first：`#1f2228` 或非常接近的背景；
 - 单色为主：白色和不同透明度灰白建立层级；

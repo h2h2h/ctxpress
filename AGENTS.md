@@ -75,7 +75,7 @@ At goal start, read:
 AGENTS.md
 docs/00-vision.md
 docs/01-architecture.md
-docs/roadmap.md
+docs/rfc/0005-contract-freeze-architecture-tui.md
 ```
 
 Then read the role profile named by the goal prompt:
@@ -97,6 +97,10 @@ For TUI work, also read:
 ```text
 docs/abtop-tui-style-guide.md
 ```
+
+Historical phase plans, old handover files, and release notes live under
+`docs/archive/`. Treat them as background evidence only; do not load them by
+default unless a goal explicitly asks for prior-phase archaeology.
 
 If `.codex-goal/` exists for the active goal, read its ledger files before
 changing code:
@@ -221,8 +225,10 @@ working under `/goal`.
 
 ## Recommended Branches
 
+Use `codex/architecture-tui-base` as the integration base for the next wave of
+work. Then split implementation branches by ownership:
+
 ```text
-codex/arch-contract
 codex/observation-inspector
 codex/compression-blocks
 codex/assembly-plan
@@ -233,8 +239,7 @@ codex/tui-integration
 Prefer merging in this order:
 
 ```text
-arch-contract
--> observation-inspector
+observation-inspector
 -> compression-blocks
 -> assembly-plan
 -> tui-foundation

@@ -56,7 +56,7 @@
 collision 修复、Inspector polish、conversation grouping、subagent lineage 与
 delete conversation 已落地；release-grade verification 已完成。Phase 2 开工前
 只保留文档签收与必要 bugfix。发布级收尾详见
-[`phase1.5-retro-release-checklist.md`](phase1.5-retro-release-checklist.md)。
+[`archive/releases/phase1.5-retro-release-checklist.md`](archive/releases/phase1.5-retro-release-checklist.md)。
 
 **进入 Phase 2 前已完成的收尾工作**：
 
@@ -64,7 +64,7 @@ delete conversation 已落地；release-grade verification 已完成。Phase 2 �
   context-window、usage/cache token 语义，修正 OpenAI-compatible / DeepSeek
   cache hit/miss 计算，Inspector 必须无遗漏展示完整 system、tools、
   messages、raw JSON。
-- **M10: UI Foundation Refresh** — 基于 [`DESIGN-x.ai.md`](../DESIGN-x.ai.md)
+- **M10: UI Foundation Refresh** — 基于 [`archive/design/DESIGN-x.ai.md`](archive/design/DESIGN-x.ai.md)
   的暗色工程美学重构 Web UI 信息架构和视觉地基，让当前完整上下文信息清晰、
   直观、美观地呈现，并为 Phase 2 recipe workspace 留出位置。
 - **M11: Session Classification + Auxiliary Request Collision Fix** — 修复
@@ -81,7 +81,7 @@ delete conversation 已落地；release-grade verification 已完成。Phase 2 �
   `task` / subagent 派生关系，把 child sessions 归入 parent conversation；
   同时提供删除本地 conversation 观测记录的能力，避免测试数据长期堆积。
 
-详见 [`phase1.5-polish-plan.md`](phase1.5-polish-plan.md)。Phase 1.5 已完成
+详见 [`archive/phases/phase1.5-polish-plan.md`](archive/phases/phase1.5-polish-plan.md)。Phase 1.5 已完成
 release verification 与 checklist 签收，并作为 Phase 2 的持久化地基。
 
 ---
@@ -100,7 +100,7 @@ hold-next/editor/release、buffered + streaming rewrite E2E、recipe persistence
 timeout/fallback/upstream error/client disconnect cleanup 与 beta release notes。
 Codex 已完成本地非消耗式客户端检测；真实 OpenCode/DeepSeek 与 Claude Code
 付费 API smoke 需要用户显式授权后手动执行。详见
-[`phase2-beta-release-notes.md`](phase2-beta-release-notes.md)。
+[`archive/releases/phase2-beta-release-notes.md`](archive/releases/phase2-beta-release-notes.md)。
 
 ### 核心交付
 
@@ -192,8 +192,8 @@ OpenCode/DeepSeek 真实付费 smoke 已通过。
 
 **详见** [`rfc/0004-phase3-multilevel-hitl-ga.md`](rfc/0004-phase3-multilevel-hitl-ga.md)。
 开工审阅与 milestone 细节见
-[`phase3-kickoff-review.md`](phase3-kickoff-review.md)，release 证据见
-[`phase3-v0.3.0-release-notes.md`](phase3-v0.3.0-release-notes.md)。
+[`archive/phases/phase3-kickoff-review.md`](archive/phases/phase3-kickoff-review.md)，release 证据见
+[`archive/releases/phase3-v0.3.0-release-notes.md`](archive/releases/phase3-v0.3.0-release-notes.md)。
 
 **代码量复盘（2026-05-10）**：`ctxpress/**/*.py` 约 9.0K LOC。最大文件是
 `web/routes.py`、`proxy/server.py`、`store/sqlite.py`。Phase 3 release

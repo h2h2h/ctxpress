@@ -9,7 +9,7 @@
 | 关联文档 | [00-vision](../00-vision.md), [01-architecture](../01-architecture.md), [roadmap](../roadmap.md), [RFC 0003](0003-phase2-context-recipe-foundation.md) |
 
 > 本 RFC 已在 Phase 2 v0.2.0 beta foundation 落地后重新细化。Phase 3
-> 施工时同时参考 [`phase3-kickoff-review.md`](../phase3-kickoff-review.md)。
+> 施工时同时参考 [`phase3-kickoff-review.md`](../archive/phases/phase3-kickoff-review.md)。
 > 若本文与 kickoff review 冲突，以 kickoff review 的 M0 收口决定为准。
 
 ---
@@ -573,7 +573,7 @@ Phase 2 为了功能完整性已经临时越过历史 5K Python LOC 红线。Pha
 | M12 | Real client smoke + release docs：100K+ synthetic benchmark、OpenCode/Claude Code checklist、v0.3.0 notes |
 
 每个 milestone 的详细验收见
-[`phase3-kickoff-review.md` § 4](../phase3-kickoff-review.md#4-milestone-切分)。
+[`phase3-kickoff-review.md` § 4](../archive/phases/phase3-kickoff-review.md#4-milestone-切分)。
 
 ---
 
