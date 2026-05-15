@@ -1830,6 +1830,31 @@ def register_hitl_routes(app, config: Config, coordinator, latch) -> None:
             200,
         )
 
+    @app.post("/_api/hitl/{request_id}/cancel")
+    async def hitl_cancel(request_id: str) -> JSONResponse:
+        if not config.hitl.enabled:
+            return JSONResponse(
+                {"error": "HITL is not enabled. Set hitl.enabled=true.", "code": "hitl_disabled"},
+                403,
+            )
+
+        review = coordinator.get_review(request_id)
+        if review is None:
+            return JSONResponse({"error": "request not pending", "code": "not_pending"}, 404)
+
+        ok = coordinator.cancel(request_id, review.proposed_recipe)
+        if not ok:
+            return JSONResponse({"error": "request not pending", "code": "not_pending"}, 404)
+        return JSONResponse(
+            {
+                "status": "cancelled",
+                "request_id": request_id,
+                "recipe_id": review.proposed_recipe.recipe_id,
+                "action": "fallback_transparent",
+            },
+            200,
+        )
+
 
 def mount_ui(app) -> None:
     static_dir = Path(__file__).parent / "static" / "dist"

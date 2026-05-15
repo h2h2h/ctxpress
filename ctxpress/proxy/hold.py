@@ -230,12 +230,14 @@ class HoldCoordinator:
         fut.set_result(recipe)
         return True
 
-    def cancel(self, request_id: str, proposed_recipe: Recipe) -> None:
+    def cancel(self, request_id: str, proposed_recipe: Recipe) -> bool:
         """Client disconnect: resolve with proposed so the awaiter unblocks."""
         fut = self._pending.get(request_id)
         if fut is not None and not fut.done():
             self._outcome_status[request_id] = "cancelled"
             fut.set_result(proposed_recipe)
+            return True
+        return False
 
     def snapshot(self) -> list[PendingEntry]:
         """Active pending entries for API consumption."""

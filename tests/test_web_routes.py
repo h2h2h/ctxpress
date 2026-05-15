@@ -802,6 +802,72 @@ def test_tui_hitl_review_dto_from_pending_review():
     assert blocks[unavailable_atom_id]["status"] == "summary_unavailable"
 
 
+def test_hitl_cancel_endpoint_releases_pending_as_transparent_fallback():
+    from ctxpress.blocks.compact import build_compact_view
+    from ctxpress.blocks.grouper import group_atoms
+    from ctxpress.observe.tokens import build_counter
+
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+        hitl=HitlConfig(enabled=True),
+        token_counter={"type": "estimate"},
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    raw = _inspector_rewrite_raw()
+    counter = build_counter("estimate")
+    atoms = group_atoms(raw, "anthropic", "req_cancel", "sess_cancel", counter)
+    recipe = Recipe(
+        recipe_id="plan_req_cancel",
+        request_id="req_cancel",
+        conversation_id=None,
+        session_id="sess_cancel",
+        base_request_id="req_cancel",
+        block_levels={atoms[0].atom_id: Level.L3_FULL},
+        metadata=RecipeMetadata(
+            source="auto",
+            proposed_at=1.0,
+            finalized_at=None,
+            estimated_tokens_in=100,
+            estimated_tokens_saved=0,
+            apply_status="not_applied",
+        ),
+    )
+    review = PendingReview(
+        request_id="req_cancel",
+        session_id="sess_cancel",
+        conversation_id=None,
+        format="anthropic",
+        model="claude-sonnet-4",
+        proposed_recipe=recipe,
+        atoms=atoms,
+        compact_groups=build_compact_view(atoms),
+        preview=None,
+        raw_body=raw,
+    )
+    loop = asyncio.new_event_loop()
+    try:
+        fut = loop.create_future()
+        app.state.coordinator._pending["req_cancel"] = fut
+        app.state.coordinator._reviews["req_cancel"] = review
+
+        r = c.post("/_api/hitl/req_cancel/cancel")
+
+        assert r.status_code == 200
+        data = r.json()
+        assert data["status"] == "cancelled"
+        assert data["action"] == "fallback_transparent"
+        assert fut.done()
+        assert fut.result().recipe_id == "plan_req_cancel"
+        assert app.state.coordinator._outcome_status["req_cancel"] == "cancelled"
+    finally:
+        loop.close()
+
+
 def test_turn_messages_content_and_preview():
     """M5/M9: messages endpoint returns full content, truncated preview, blocks, raw."""
     import tempfile

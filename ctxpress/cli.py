@@ -3,6 +3,8 @@
 ctxpress              # proxy + web + auto-open browser
 ctxpress proxy        # proxy + web backend, no browser
 ctxpress proxy --status  # same, with ANSI status line
+ctxpress tui          # terminal UI for a running ctxpress backend
+ctxpress tui --demo   # terminal UI with stable demo DTOs
 ctxpress version      # print version and exit
 """
 
@@ -68,6 +70,36 @@ def build_parser() -> argparse.ArgumentParser:
         "--status",
         action="store_true",
         help="Show an ANSI status line in the terminal.",
+    )
+
+    tui_p = sub.add_parser("tui", help="Run the Rich terminal UI.")
+    _add_common_flags(tui_p)
+    tui_p.add_argument(
+        "--demo",
+        action="store_true",
+        help="Render stable demo DTOs without connecting to a backend.",
+    )
+    tui_p.add_argument(
+        "--base-url",
+        default=None,
+        help="ctxpress backend URL. Defaults to the configured listen address.",
+    )
+    tui_p.add_argument(
+        "--interval",
+        type=float,
+        default=1.0,
+        help="Polling interval in seconds for live mode.",
+    )
+    tui_p.add_argument(
+        "--once",
+        action="store_true",
+        help="Render one frame and exit. Intended for smoke tests.",
+    )
+    tui_p.add_argument(
+        "--size",
+        default=None,
+        metavar="WIDTHxHEIGHT",
+        help="Render size for --once smoke output.",
     )
 
     sub.add_parser("version", help="Print version and exit.")
@@ -204,6 +236,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ValueError as e:
         ctx_logging.emergency_print(f"config error: {e}")
         return 2
+
+    if args.command == "tui":
+        from ctxpress.tui.app import parse_size, run_tui
+
+        try:
+            size = parse_size(args.size)
+        except ValueError as e:
+            ctx_logging.emergency_print(str(e))
+            return 2
+        base_url = args.base_url or f"http://{cfg.listen.host}:{cfg.listen.port}"
+        return run_tui(
+            demo=args.demo,
+            base_url=base_url,
+            interval_s=args.interval,
+            once=args.once,
+            size=size,
+        )
 
     bus = EventBus()
     store = create_store(cfg)
