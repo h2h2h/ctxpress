@@ -60,6 +60,34 @@ def test_demo_render_covers_panels_and_required_states() -> None:
     assert "Terminal size too small" in too_small
 
 
+def test_desktop_overview_keeps_metric_cards_on_first_row() -> None:
+    source = DemoDataSource()
+    state = TuiState(demo=True)
+    state.refresh(source)
+
+    rendered = _render_text(state, 140, 40)
+    title_line = next(line for line in rendered.splitlines() if "context/cache" in line)
+
+    assert "traffic" in title_line
+    assert "compression" in title_line
+    assert "assembly" in title_line
+    assert "health" in title_line
+    assert "request" in rendered
+
+
+def test_inspector_resize_keeps_split_pane_topology() -> None:
+    source = DemoDataSource()
+    state = TuiState(demo=True, screen="inspector")
+    state.refresh(source)
+
+    for width in (100, 120, 140):
+        rendered = _render_text(state, width, 30)
+        title_line = next(line for line in rendered.splitlines() if "requests" in line)
+        assert "turn inspector" in title_line
+        assert "hitl_pending" in rendered
+        assert "wire" in rendered
+
+
 def test_inspector_views_render_wire_blocks_rewrite_and_raw() -> None:
     source = DemoDataSource()
     state = TuiState(demo=True)

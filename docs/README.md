@@ -11,6 +11,7 @@ architecture work plus an abtop-inspired TUI.
 | [`rfc/0005-contract-freeze-architecture-tui.md`](rfc/0005-contract-freeze-architecture-tui.md) | Frozen boundary contracts for architecture/TUI parallel work. |
 | [`context-observation-compression-assembly-design.md`](context-observation-compression-assembly-design.md) | Observation, Compression, and Assembly architecture design. |
 | [`abtop-tui-style-guide.md`](abtop-tui-style-guide.md) | TUI visual language, layout, and interaction guide. |
+| [`tui-user-guide.md`](tui-user-guide.md) | How to run the TUI with OpenCode and read every UI pane. |
 | [`01-architecture.md`](01-architecture.md) | Current architecture overview; should be updated as RFC0005 lands. |
 | [`00-vision.md`](00-vision.md) | Product vision, positioning, and non-negotiable invariants. |
 | [`product-function-guide.md`](product-function-guide.md) | Existing user-facing behavior and Web UI/HITL function reference. |

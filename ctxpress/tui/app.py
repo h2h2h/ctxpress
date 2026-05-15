@@ -15,6 +15,7 @@ from rich.live import Live
 from ctxpress.tui.client import TuiClient
 from ctxpress.tui.render import render_app
 from ctxpress.tui.state import DemoDataSource, LiveDataSource, TuiState
+from ctxpress.tui.theme import APP_STYLE
 
 
 def run_tui(
@@ -25,7 +26,7 @@ def run_tui(
     once: bool = False,
     size: tuple[int, int] | None = None,
 ) -> int:
-    console = Console()
+    console = Console(style=APP_STYLE)
     client: TuiClient | None = None
     if demo:
         source = DemoDataSource()
@@ -38,6 +39,8 @@ def run_tui(
         state.refresh(source)
         width, height = size or (console.size.width, console.size.height)
         if once:
+            if size is not None:
+                console = Console(width=width, height=height, style=APP_STYLE)
             console.print(render_app(state, width=width, height=height))
             return 0 if not state.last_error else 1
 

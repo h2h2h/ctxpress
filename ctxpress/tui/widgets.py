@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from rich.text import Text
 
+from ctxpress.tui.theme import THEME
+
 
 def clip(value: object, width: int) -> str:
     raw = "" if value is None else str(value)
@@ -44,21 +46,21 @@ def meter(ratio: object, width: int = 18) -> Text:
     body = "#" * filled + "-" * (width - filled)
     text = Text(f"[{body}] {value * 100:5.1f}%")
     if value >= 0.85:
-        text.stylize("bold red")
+        text.stylize(f"bold {THEME.hi_fg}")
     elif value >= 0.7:
-        text.stylize("yellow")
+        text.stylize(THEME.warning_fg)
     else:
-        text.stylize("green")
+        text.stylize(THEME.proc_misc)
     return text
 
 
 def badge(value: object) -> Text:
     label = "" if value is None else str(value)
-    style = "cyan"
+    style = THEME.main_fg
     if any(word in label for word in ("error", "unavailable", "fallback", "unknown")):
-        style = "yellow"
+        style = THEME.warning_fg
     if any(word in label for word in ("protected", "rejected", "upstream_error")):
-        style = "red"
+        style = THEME.hi_fg
     if label in {"ok", "running", "available", "ready", "completed", "rewritten"}:
-        style = "green"
+        style = THEME.proc_misc
     return Text(label, style=style)

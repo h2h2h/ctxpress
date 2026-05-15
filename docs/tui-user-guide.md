@@ -1,0 +1,423 @@
+# ctxpress TUI User Guide
+
+This guide explains how to run ctxpress with OpenCode and how to read each
+section of the terminal UI.
+
+## Quick Start With OpenCode
+
+Use three terminals while testing.
+
+### Terminal A: Start ctxpress Proxy
+
+Anthropic provider:
+
+```bash
+.venv/bin/ctxpress proxy \
+  --listen 127.0.0.1:5757 \
+  --upstream https://api.anthropic.com
+```
+
+OpenAI-compatible provider:
+
+```bash
+.venv/bin/ctxpress proxy \
+  --listen 127.0.0.1:5757 \
+  --upstream https://api.openai.com
+```
+
+For custom OpenAI-compatible providers, set `--upstream` to the real provider
+base URL that OpenCode would normally call. If the real provider requires a path
+prefix, keep that prefix on the ctxpress `--upstream` side and point OpenCode at
+plain `http://127.0.0.1:5757`.
+
+### Terminal B: Start The TUI
+
+```bash
+.venv/bin/ctxpress tui --base-url http://127.0.0.1:5757 --interval 1
+```
+
+For a no-backend visual smoke test:
+
+```bash
+.venv/bin/ctxpress tui --demo
+```
+
+### Terminal C: Start OpenCode Through ctxpress
+
+Anthropic provider:
+
+```bash
+ANTHROPIC_BASE_URL=http://127.0.0.1:5757 opencode
+```
+
+OpenAI provider:
+
+```bash
+OPENAI_BASE_URL=http://127.0.0.1:5757 opencode
+```
+
+If OpenCode is configured through `opencode.json`, set the provider `baseURL` to
+ctxpress:
+
+```jsonc
+{
+  "provider": {
+    "anthropic": {
+      "options": {
+        "baseURL": "http://127.0.0.1:5757"
+      }
+    }
+  }
+}
+```
+
+For OpenAI-compatible custom providers:
+
+```jsonc
+{
+  "provider": {
+    "my-provider": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "My Provider",
+      "options": {
+        "baseURL": "http://127.0.0.1:5757"
+      },
+      "models": {
+        "my-model": {}
+      }
+    }
+  }
+}
+```
+
+## HITL Test Mode
+
+HITL and auto rewrite require persistence because ctxpress must be able to
+recover the original Layer 0 payload.
+
+Create `ctxpress.yaml`:
+
+```yaml
+observe:
+  persist:
+    enabled: true
+    path: ~/.ctxpress/store.db
+    scrub_secrets: true
+
+hitl:
+  enabled: true
+  trigger:
+    manual_hold_next: true
+  hold_timeout_seconds: 180
+  ping_interval_seconds: 30
+```
+
+Start proxy and TUI with the config:
+
+```bash
+.venv/bin/ctxpress proxy -c ctxpress.yaml
+.venv/bin/ctxpress tui -c ctxpress.yaml
+```
+
+Arm the next request:
+
+```bash
+curl -X POST http://127.0.0.1:5757/_api/hitl/hold-next
+```
+
+Then send a request from OpenCode. The TUI `hitl` screen should show the pending
+review. Release with `Enter`, use auto with `u`, or fall back transparently with
+`x`.
+
+## Global Layout
+
+The TUI uses a fixed-pane layout inspired by abtop:
+
+- Header: one line at the top.
+- Body: the active screen.
+- Footer: one line of key hints and status.
+
+When the terminal is resized, pane topology should stay stable. Width changes
+are handled inside each pane by truncating text or hiding lower-value columns.
+Very narrow terminals still use a single-pane fallback.
+
+## Header
+
+Example:
+
+```text
+ctxpress demo mode=desktop screen=overview proxy=running
+```
+
+| Field | Meaning |
+|---|---|
+| `ctxpress` | Application name. |
+| `demo` or base URL | `demo` means fixture data; otherwise this shows the live backend target. |
+| `mode` | Layout mode selected from terminal size: `desktop`, `compact`, or `narrow`. |
+| `screen` | Active screen: `overview`, `inspector`, or `hitl`. |
+| `proxy` | Proxy/backend status reported by the overview DTO. |
+
+## Footer And Keys
+
+| Key | Action |
+|---|---|
+| `1` or `o` | Overview screen. |
+| `2` or `i` | Turn Inspector screen. |
+| `3` or `h` | HITL review screen. |
+| `j` / `k` | Move selected request down/up. |
+| `J` / `K` | Move selected HITL block down/up. |
+| `w` | Inspector wire view. |
+| `b` | Inspector block view. |
+| `r` | Inspector rewrite view. |
+| `a` | Inspector raw view. |
+| `/` | Request filter overlay. |
+| `v` | View menu overlay. |
+| `c` | Config overlay. |
+| `?` | Help overlay. |
+| `Enter` | Release held request after confirmation. |
+| `u` | Use auto recipe after confirmation. |
+| `x` | Fallback transparent after confirmation. |
+| `q` | Quit. |
+
+## Overview Screen
+
+Overview is the operating dashboard. It answers: is ctxpress healthy, how much
+context is being carried, what is compression doing, and what request is selected?
+
+### context/cache
+
+| Field | Meaning |
+|---|---|
+| `window used/context` | Estimated current payload tokens against context window. |
+| meter | Visual usage ratio for the context window. |
+| `growth` | Estimated context growth rate in tokens per minute. |
+| `cache read` | Fraction of tokens served from provider cache where known. |
+| `risk` | Cache safety state, for example `cache_risk_unknown`. |
+| `mix P` | Protected tokens that should not be omitted or rewritten. |
+| `mix R` | Recent tokens retained because they are temporally important. |
+| `mix A` | Active-topic tokens retained by current-topic policy. |
+| `mix M` | Memory/summary tokens used by assembly. |
+| `Man` | Manifest or structural metadata tokens. |
+| `outside omitted` | Recoverable tokens currently outside the assembled payload. |
+| `staged` | Number of staged plans or pending assembly decisions. |
+
+### traffic
+
+| Field | Meaning |
+|---|---|
+| `active sessions` | Session count currently visible to ctxpress. |
+| `requests/min` | Recent request throughput. |
+| `pending HITL` | Number of held requests awaiting review. |
+| `errors 5m` | Recent error count in the last five minutes. |
+
+### compression
+
+| Field | Meaning |
+|---|---|
+| `enabled` | Whether summary/compression workers are enabled. |
+| `queued` | Summary jobs waiting to run. |
+| `running` | Summary jobs currently running. |
+| `budget` | Summary budget state. |
+| `summary` | Summary status codes observed in the current snapshot. |
+
+### assembly
+
+| Field | Meaning |
+|---|---|
+| `request` | Currently selected request id. |
+| `plan` | Assembly plan state for the selected request. |
+| `hitl` | HITL plan id if a review exists. |
+| `rewrite` | Rewrite/materialization state for the selected request. |
+| `preview` | Current action-preview status. |
+| `saved` | Estimated tokens saved by the previewed action. |
+
+### health
+
+| Field | Meaning |
+|---|---|
+| `health` | Backend health status. |
+| `version` | ctxpress version reported by the backend. |
+| `listen` | Proxy listen address. |
+| `upstream` | Default upstream provider base URL. |
+| `store` | Persistence state or store path. `memory` means no SQLite persistence. |
+
+### requests
+
+| Column | Meaning |
+|---|---|
+| marker | `>` marks the selected request. |
+| `request` | Short summary or request id. |
+| `state` | Request lifecycle state, for example `completed`, `hitl_pending`, or `upstream_error`. |
+| `model` | Model observed in the request. |
+| `tokens` | Estimated payload tokens. |
+| `cache` | Cache read ratio. |
+| title range | `1-3/30`, `^`, and `v` show the visible slice and scroll direction. |
+
+### signals
+
+Signals collects notable state codes and recent errors. Treat this pane as the
+"why does the UI look weird?" area.
+
+Common codes:
+
+| Code | Meaning |
+|---|---|
+| `raw_request_unavailable` | Original payload is not available for this request. |
+| `summary_missing` | A block has no summary yet. |
+| `summary_stale` | A summary exists but may not match current source content. |
+| `rewrite_unavailable` | No rewritten payload is available. |
+| `fallback_transparent` | ctxpress fell back to byte-preserving forwarding. |
+| `cache_risk_unknown` | Cache safety cannot be confidently classified. |
+| `store_unavailable` | SQLite/store access failed or is disabled for a requested view. |
+| `upstream_error` | Upstream provider returned or caused an error. |
+| `omit_schema_uncertain` | Omit would risk invalid provider/tool message structure. |
+| `protected_atom` | The selected block is protected and cannot be reduced. |
+
+## Turn Inspector Screen
+
+The inspector screen shows the selected request. It keeps the request list on the
+left and inspector details on the right.
+
+### requests sidebar
+
+The sidebar is a compact request list. It intentionally hides lower-priority
+columns so the pane stays readable after resize.
+
+| Column | Meaning |
+|---|---|
+| marker | `>` marks the selected request. |
+| `request` | Short summary or request id. |
+| `state` | Request lifecycle state. |
+
+### turn inspector header
+
+| Field | Meaning |
+|---|---|
+| `views` | Available inspector tabs: `wire`, `blocks`, `rewrite`, `raw`. |
+| `request` | Selected request id. |
+| `raw` | Raw payload state. |
+| `format` | Detected provider format, for example `anthropic` or `openai_chat`. |
+
+### wire view
+
+Wire view shows provider payload structure before any ctxpress assembly decision.
+
+| Column | Meaning |
+|---|---|
+| `kind` | Payload part type: system, tool, user, assistant, etc. |
+| `id` | Index, tool name, or local identifier. |
+| `tokens` | Estimated tokens for that part. |
+| `preview` | Short content preview or raw reference. |
+
+### blocks view
+
+Blocks view shows the logical context blocks produced by compression.
+
+| Column | Meaning |
+|---|---|
+| `block` | Block id. |
+| `depth` | Selected assembly depth. |
+| `summary` | Summary status for the block. |
+| `cache` | Cache risk for changing this block. |
+
+### rewrite view
+
+| Field | Meaning |
+|---|---|
+| `state` | Rewrite/materialization state. |
+| `plan` | Applied plan id, if any. |
+| `original` | Original payload token estimate. |
+| `rewritten` | Rewritten payload token estimate. |
+| `fallback` | Fallback reason when rewrite did not apply. |
+| `changed` | Blocks that changed in materialization. |
+
+### raw view
+
+Raw view shows the original request payload when persistence allows it. Possible
+states:
+
+| State | Meaning |
+|---|---|
+| JSON payload | Raw request was loaded successfully. |
+| `redacted` | Raw payload exists but is intentionally redacted. |
+| `raw_request_unavailable` | Raw payload was not stored or cannot be recovered. |
+| `store_unavailable ...` | Store/API failed while loading the raw payload. |
+
+## HITL Review Screen
+
+The HITL screen appears when the selected request has a pending review.
+
+### review header
+
+| Field | Meaning |
+|---|---|
+| `plan` | HITL plan id. |
+| `payload/context_window` | Current payload tokens against model context window. |
+| `saved` | Estimated tokens saved by the proposed plan. |
+| `cache` | Cache safety/risk for the plan. |
+
+### block list
+
+| Column | Meaning |
+|---|---|
+| marker | `>` marks the selected block. |
+| `block` | Human-readable block title. |
+| `depth` | Current depth choice: full, summary, metadata, stub, omit, etc. |
+| `tokens` | Estimated current block token cost. |
+| `status` | Summary readiness or action state. |
+| `cache` | Cache risk for changing this block. |
+| caption range | Visible block slice and scroll direction. |
+
+### block detail
+
+| Field | Meaning |
+|---|---|
+| `block` | Selected block id. |
+| `summary` | Summary status. |
+| `cache` | Cache risk. |
+| `protected` | Whether this block is protected from reduction. |
+| `costs` | Token estimates for each available depth. |
+| `refs` | Source refs used to build the block. |
+| final line | Rationale or explanation for this block/action. |
+
+### action preview
+
+| Field | Meaning |
+|---|---|
+| `status` | Whether the preview is ok, rejected, or degraded. |
+| `code` | Machine-readable reason. |
+| `depth requested -> effective` | Requested depth and the depth ctxpress can actually materialize. |
+| `tokens before -> after` | Estimated token change. |
+| `saved` | Estimated tokens saved. |
+| `warnings` | Non-fatal issues the user should notice before release. |
+
+### HITL actions
+
+| Key | Meaning |
+|---|---|
+| `Enter` | Release the held request with the current/proposed plan. |
+| `u` | Use the auto plan. |
+| `x` | Cancel HITL and forward the original payload transparently. |
+| `y` | Confirm the selected dangerous action. |
+| `Esc` or `n` | Cancel confirmation. |
+
+## Overlays
+
+| Overlay | Trigger | Meaning |
+|---|---|---|
+| help | `?` | Shows key bindings. |
+| filter | `/` | Filters request rows by id, session, client, state, model, or summary. |
+| view menu | `v` | Reminds available screens and inspector views. |
+| config | `c` | Shows runtime mode and base URL. |
+| confirm | action keys | Requires explicit confirmation for release/use-auto/fallback. |
+
+## What To Watch During OpenCode Testing
+
+1. Confirm the header shows `proxy=running`.
+2. Send an OpenCode request and verify the `requests` pane gets a new row.
+3. Select the row and inspect `wire` to confirm provider format detection.
+4. Switch to `raw` and confirm raw payload availability when persistence is enabled.
+5. If testing HITL, arm hold-next, send one OpenCode request, then verify the `hitl`
+   screen shows blocks, block detail, and action preview.
+6. Resize the terminal. The pane topology should stay stable; content should
+   truncate or hide columns instead of rearranging the screen.
