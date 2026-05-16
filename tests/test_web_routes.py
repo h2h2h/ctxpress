@@ -1488,6 +1488,77 @@ def test_conversations_task_lineage_merges_child():
     conv = data["conversations"][0]
     assert "sess_parent" in conv["session_ids"]
     assert "sess_child" in conv["session_ids"]
+    assert conv["lineage_edges"][0]["parent_request_id"] == "parent_r1"
+    assert conv["lineage_edges"][0]["child_session_ids"] == ["sess_child"]
+
+    tui = c.get(f"/_api/tui/requests?selected_conversation_id={conv['conversation_id']}").json()
+    turn_tree = tui["conversations"][0]["turn_tree"]
+    parent = next(turn for turn in turn_tree if turn["request_id"] == "parent_r1")
+    assert parent["lineage_role"] == "parent"
+    assert parent["children"][0]["request_id"] == "child_r1"
+    assert parent["children"][0]["lineage_role"] == "child"
+
+
+def test_conversations_task_lineage_uses_previous_turn_as_parent():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    child_prompt = "Count project code size"
+    parent_first_raw = {
+        "model": "deepseek-chat",
+        "tools": [{"type": "function", "function": {"name": "task", "parameters": {}}}],
+        "messages": [{"role": "user", "content": "Spawn a sub agent"}],
+    }
+    parent_second_raw = {
+        "model": "deepseek-chat",
+        "tools": [{"type": "function", "function": {"name": "task", "parameters": {}}}],
+        "messages": [
+            {"role": "user", "content": "Spawn a sub agent"},
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "id": "call_task",
+                        "type": "function",
+                        "function": {
+                            "name": "task",
+                            "arguments": f'{{"prompt": "{child_prompt}"}}',
+                        },
+                    }
+                ],
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "call_task",
+                "content": "task_id: child\n<task_result>done</task_result>",
+            },
+        ],
+    }
+    child_raw = {
+        "model": "deepseek-chat",
+        "tools": [{"type": "function", "function": {"name": "Bash", "parameters": {}}}],
+        "messages": [{"role": "user", "content": child_prompt}],
+    }
+
+    _emit_turn_with_raw(store, "parent_r1", "sess_parent", parent_first_raw)
+    _emit_turn_with_raw(store, "child_r1", "sess_child", child_raw)
+    _emit_turn_with_raw(store, "parent_r2", "sess_parent", parent_second_raw)
+
+    data = c.get("/_api/conversations").json()
+    conv = data["conversations"][0]
+    assert conv["lineage_edges"][0]["parent_request_id"] == "parent_r1"
+
+    tui = c.get(f"/_api/tui/requests?selected_conversation_id={conv['conversation_id']}").json()
+    turn_tree = tui["conversations"][0]["turn_tree"]
+    parent = next(turn for turn in turn_tree if turn["request_id"] == "parent_r1")
+    assert parent["children"][0]["request_id"] == "child_r1"
+    assert all(child["lineage_parent_request_id"] == "parent_r1" for child in parent["children"])
 
 
 def test_conversations_child_aux_follows_into_parent():
@@ -1661,6 +1732,13 @@ def test_conversations_nested_lineage():
     assert "sess_gp" in conv["session_ids"]
     assert "sess_parent" in conv["session_ids"]
     assert "sess_child" in conv["session_ids"]
+
+    tui = c.get(f"/_api/tui/requests?selected_conversation_id={conv['conversation_id']}").json()
+    turn_tree = tui["conversations"][0]["turn_tree"]
+    gp = next(turn for turn in turn_tree if turn["request_id"] == "gp_r1")
+    parent = gp["children"][0]
+    assert parent["request_id"] == "p_r1"
+    assert parent["children"][0]["request_id"] == "c_r1"
 
 
 def test_conversations_parent_id_stable_after_child_merge():

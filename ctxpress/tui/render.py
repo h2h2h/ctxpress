@@ -538,7 +538,7 @@ def _turns_table(state: TuiState, *, limit: int = 4, compact: bool = False) -> T
         style = f"bold {THEME.selected_fg} on {THEME.selected_bg}" if idx == selected else ""
         cells = [
             ">" if idx == selected else " ",
-            clip(row.get("summary") or row.get("request_id"), 42),
+            _turn_tree_label(state, row),
             _turn_kind_label(row),
         ]
         if not compact:
@@ -546,17 +546,39 @@ def _turns_table(state: TuiState, *, limit: int = 4, compact: bool = False) -> T
         table.add_row(*cells, style=style)
     if not rows:
         table.add_row(*(["", "no turns", ""] if compact else ["", "no turns", "", "", "", ""]))
-    table.caption = ", prev  . next turn  " + _position_hint(start, end, len(rows))
+    table.caption = ", prev  . next turn  e expand  " + _position_hint(start, end, len(rows))
     return table
 
 
 def _turn_kind_label(row: dict[str, Any]) -> str:
+    if row.get("lineage_role") == "child":
+        return "sub"
+    if row.get("has_child_turns"):
+        return "task"
     kind = str(row.get("request_kind") or "turn")
     if kind == "auxiliary":
         return "aux"
     if kind == "main":
         return "main"
     return clip(kind, 5)
+
+
+def _turn_tree_label(state: TuiState, row: dict[str, Any]) -> str:
+    summary = str(row.get("summary") or row.get("request_id") or "")
+    depth = int(row.get("tree_depth") or 0)
+    has_tree_marker = bool(row.get("has_child_turns") or depth or row.get("lineage_role"))
+    if not has_tree_marker:
+        return clip(summary, 42)
+    if row.get("has_child_turns"):
+        marker = "▸" if str(row.get("request_id") or "") in state.collapsed_turn_nodes else "▾"
+    elif depth:
+        marker = "└"
+    else:
+        marker = " "
+    if row.get("has_child_turns") and row.get("lineage_prompt_preview"):
+        summary = f"{summary} -> {clip(row.get('lineage_prompt_preview'), 24)}"
+    prefix = "  " * depth + marker + " "
+    return clip(prefix + summary, 42)
 
 
 def _start_date(row: dict[str, Any]) -> str:

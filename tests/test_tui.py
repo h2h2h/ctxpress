@@ -148,6 +148,43 @@ def test_compact_request_panel_uses_extra_height_for_turns() -> None:
     assert "1-10/10" in rendered
 
 
+def test_turn_tree_renders_subagent_children_and_collapses() -> None:
+    state = TuiState(demo=True, screen="inspector")
+    snapshot = demo_snapshot()
+    parent = dict(snapshot["requests"]["conversations"][0]["turns"][0])
+    parent["request_id"] = "parent_turn"
+    parent["turn_id"] = "parent_turn"
+    parent["summary"] = "main turn spawned explore"
+    parent["lineage_role"] = "parent"
+    parent["lineage_prompt_preview"] = "Explore the repository"
+    child = dict(snapshot["requests"]["conversations"][0]["turns"][1])
+    child["request_id"] = "child_turn"
+    child["turn_id"] = "child_turn"
+    child["summary"] = "explore child read files"
+    child["lineage_role"] = "child"
+    parent["children"] = [child]
+    snapshot["requests"]["conversations"][0]["turn_tree"] = [parent]
+    snapshot["requests"]["conversations"][0]["turns"] = [parent, child]
+    snapshot["requests"]["turn_tree"] = [parent]
+    snapshot["requests"]["turns"] = [parent, child]
+    snapshot["requests"]["selected_request_id"] = "parent_turn"
+    snapshot["requests"]["selected_turn_id"] = "parent_turn"
+    state.snapshot_data = snapshot
+
+    rendered = _render_text(state, 120, 30)
+
+    assert "main turn spawned" in rendered
+    assert "explore child" in rendered
+    assert "sub" in rendered
+    assert "task" in rendered
+
+    state.dispatch_key("e")
+    collapsed = _render_text(state, 120, 30)
+
+    assert "main turn spawned" in collapsed
+    assert "explore child" not in collapsed
+
+
 def test_arrow_key_reader_maps_left_and_right() -> None:
     assert _decode_escape_sequence("[C") == "right"
     assert _decode_escape_sequence("[D") == "left"

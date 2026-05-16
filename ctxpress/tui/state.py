@@ -272,6 +272,7 @@ class TuiState:
     hitl_drafts: dict[str, HitlDraftState] = field(default_factory=dict)
     expanded_hitl_blocks: set[str] = field(default_factory=set)
     expanded_inspector_blocks: set[str] = field(default_factory=set)
+    collapsed_turn_nodes: set[str] = field(default_factory=set)
     status: str = ""
     last_error: str = ""
     should_quit: bool = False
@@ -361,9 +362,15 @@ class TuiState:
         for row in self.visible_requests() if conversations else []:
             if selected and row.get("conversation_id") != selected:
                 continue
+            tree_turns = [as_dict(turn) for turn in as_list(row.get("turn_tree"))]
+            if tree_turns:
+                return _flatten_turn_tree(tree_turns, self.collapsed_turn_nodes)
             row_turns = [as_dict(turn) for turn in as_list(row.get("turns"))]
             if row_turns:
                 return row_turns
+        tree_turns = [as_dict(row) for row in as_list(requests.get("turn_tree"))]
+        if tree_turns:
+            return _flatten_turn_tree(tree_turns, self.collapsed_turn_nodes)
         turns = [as_dict(row) for row in as_list(requests.get("turns"))]
         if turns:
             return turns
@@ -623,6 +630,8 @@ class TuiState:
             self.open_inspector_detail_overlay({"g": "gist", "m": "messages", "t": "tree"}[key])
         elif self.screen == "inspector" and self.inspector_view == "raw" and key in {"f", "enter"}:
             self.open_inspector_raw_overlay()
+        elif key == "e" and self.screen in {"overview", "inspector"}:
+            self.toggle_selected_turn_expansion()
         elif key == "v":
             self.overlay = None if self.overlay == "view" else "view"
         elif key == "c":
@@ -852,6 +861,23 @@ class TuiState:
         self.inspector_detail_overlay = InspectorDetailOverlay(kind="raw", block_id=request_id)
         self.overlay = "inspector_detail"
         self.status = f"{request_id} full raw"
+        return True
+
+    def toggle_selected_turn_expansion(self) -> bool:
+        turns = self.visible_turns()
+        if not turns:
+            return False
+        turn = as_dict(turns[clamp_index(self.selected_turn_index, len(turns))])
+        node_id = _turn_node_id(turn)
+        if not node_id or not as_list(turn.get("children")):
+            return False
+        if node_id in self.collapsed_turn_nodes:
+            self.collapsed_turn_nodes.remove(node_id)
+            self.status = f"{node_id} expanded"
+        else:
+            self.collapsed_turn_nodes.add(node_id)
+            self.status = f"{node_id} collapsed"
+        self._clamp_selection()
         return True
 
     def _dispatch_inspector_detail_key(self, key: str) -> None:
@@ -1174,6 +1200,28 @@ def _block_id(block: JsonDict | None) -> str:
     if not block:
         return ""
     return str(block.get("block_id") or "")
+
+
+def _turn_node_id(turn: JsonDict | None) -> str:
+    if not turn:
+        return ""
+    return str(turn.get("request_id") or turn.get("turn_id") or "")
+
+
+def _flatten_turn_tree(
+    nodes: list[JsonDict], collapsed: set[str], depth: int = 0
+) -> list[JsonDict]:
+    rows: list[JsonDict] = []
+    for node in nodes:
+        row = dict(as_dict(node))
+        children = [as_dict(child) for child in as_list(row.get("children"))]
+        row["tree_depth"] = depth
+        row["has_child_turns"] = bool(children)
+        rows.append(row)
+        node_id = _turn_node_id(row)
+        if children and node_id not in collapsed:
+            rows.extend(_flatten_turn_tree(children, collapsed, depth + 1))
+    return rows
 
 
 def _base_depth(block: JsonDict) -> str:

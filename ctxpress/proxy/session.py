@@ -170,6 +170,11 @@ def extract_task_lineage(raw: dict | None) -> list[str]:
     tool_use content blocks where name == "task". Returns content_keys
     derived from the prompt field using the same hash as classify_request.
     """
+    return [edge["content_key"] for edge in extract_task_lineage_details(raw)]
+
+
+def extract_task_lineage_details(raw: dict | None) -> list[dict]:
+    """Extract task lineage details for UI parent/child rendering."""
     if not isinstance(raw, dict):
         return []
     messages = raw.get("messages")
@@ -184,7 +189,7 @@ def extract_task_lineage(raw: dict | None) -> list[str]:
     return keys
 
 
-def _scan_openai_task_calls(msg: dict, keys: list[str]) -> None:
+def _scan_openai_task_calls(msg: dict, keys: list[dict]) -> None:
     tool_calls = msg.get("tool_calls")
     if not isinstance(tool_calls, list):
         return
@@ -204,10 +209,10 @@ def _scan_openai_task_calls(msg: dict, keys: list[str]) -> None:
         if isinstance(args, dict):
             prompt = args.get("prompt")
             if isinstance(prompt, str) and prompt:
-                keys.append(_content_key_for_text(prompt))
+                keys.append(_task_lineage_detail(prompt))
 
 
-def _scan_anthropic_task_blocks(msg: dict, keys: list[str]) -> None:
+def _scan_anthropic_task_blocks(msg: dict, keys: list[dict]) -> None:
     content = msg.get("content")
     if not isinstance(content, list):
         return
@@ -220,4 +225,13 @@ def _scan_anthropic_task_blocks(msg: dict, keys: list[str]) -> None:
         if isinstance(inp, dict):
             prompt = inp.get("prompt")
             if isinstance(prompt, str) and prompt:
-                keys.append(_content_key_for_text(prompt))
+                keys.append(_task_lineage_detail(prompt))
+
+
+def _task_lineage_detail(prompt: str) -> dict:
+    preview = " ".join(prompt.split())
+    return {
+        "content_key": _content_key_for_text(prompt),
+        "prompt_preview": preview[:160],
+        "label": "task",
+    }

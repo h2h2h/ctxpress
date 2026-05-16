@@ -371,6 +371,7 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
         if selected_conversation_id is None and conversations:
             selected_conversation_id = conversations[0]["conversation_id"]
         turns = _turns_for_tui_conversation(conversations, selected_conversation_id)
+        turn_tree = _turn_tree_for_tui_conversation(conversations, selected_conversation_id)
         selected_turn_id = requested_turn_id
         if selected_turn_id is None or not any(t["request_id"] == selected_turn_id for t in turns):
             selected_conv = next(
@@ -394,6 +395,7 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
             "requests": rows[:100],
             "conversations": conversations[:100],
             "turns": turns[:100],
+            "turn_tree": turn_tree[:100],
             "selected_request_id": selected_turn_id,
             "selected_turn_id": selected_turn_id,
             "selected_conversation_id": selected_conversation_id,
@@ -2485,6 +2487,8 @@ def _tui_conversations(store, flat_rows: list[dict]) -> list[dict]:
     conversations = []
     for conv in _derive_conversations(store):
         turns = _tui_turn_rows_for_sessions(store, conv["sessions"])
+        lineage_edges = list(conv.get("lineage_edges") or [])
+        turn_tree = _tui_turn_tree(turns, lineage_edges)
         selected_turn_id = _default_turn_id_for_conversation(conv, turns)
         conversations.append(
             {
@@ -2499,6 +2503,8 @@ def _tui_conversations(store, flat_rows: list[dict]) -> list[dict]:
                 "cache_read_ratio": _average_cache_ratio(turns),
                 "total_turns": conv["total_turns"],
                 "turns": turns,
+                "turn_tree": turn_tree,
+                "lineage_edges": lineage_edges,
                 "selected_turn_id": selected_turn_id,
                 "summary": _conversation_summary(conv, turns),
                 "started_at": conv.get("first_seen") or _conversation_started_at(turns),
@@ -2585,6 +2591,51 @@ def _tui_turn_row(sess, turn, turn_index: int, request_kind: str) -> dict:
     }
 
 
+def _tui_turn_tree(turns: list[dict], lineage_edges: list[dict]) -> list[dict]:
+    if not lineage_edges:
+        return [dict(turn) for turn in turns]
+    rows_by_id = {str(turn.get("request_id")): dict(turn) for turn in turns}
+    child_sessions = {
+        str(session_id)
+        for edge in lineage_edges
+        for session_id in list(edge.get("child_session_ids") or [])
+    }
+    attached_children: set[str] = set()
+    for edge in lineage_edges:
+        parent_id = str(edge.get("parent_request_id") or "")
+        parent = rows_by_id.get(parent_id)
+        if parent is None:
+            continue
+        child_ids = set(str(session_id) for session_id in list(edge.get("child_session_ids") or []))
+        children = []
+        for turn in turns:
+            child_request_id = str(turn.get("request_id") or "")
+            if str(turn.get("session_id") or "") not in child_ids or child_request_id == parent_id:
+                continue
+            children.append(rows_by_id.get(child_request_id, dict(turn)))
+        if not children:
+            continue
+        for child in children:
+            child["lineage_role"] = "child"
+            child["lineage_parent_request_id"] = parent_id
+            child["lineage_label"] = edge.get("label") or "task"
+            child["lineage_prompt_preview"] = edge.get("prompt_preview") or ""
+            attached_children.add(str(child.get("request_id") or ""))
+        parent["lineage_role"] = "parent"
+        parent["lineage_label"] = edge.get("label") or "task"
+        parent["lineage_prompt_preview"] = edge.get("prompt_preview") or ""
+        parent.setdefault("children", []).extend(children)
+        rows_by_id[parent_id] = parent
+    tree = []
+    for turn in turns:
+        request_id = str(turn.get("request_id") or "")
+        session_id = str(turn.get("session_id") or "")
+        if request_id in attached_children or session_id in child_sessions:
+            continue
+        tree.append(rows_by_id.get(request_id, dict(turn)))
+    return tree
+
+
 def _default_turn_id_for_conversation(conv: dict, turns: list[dict]) -> str | None:
     if not turns:
         return None
@@ -2603,6 +2654,15 @@ def _turns_for_tui_conversation(
     for conv in conversations:
         if conv["conversation_id"] == conversation_id:
             return conv["turns"]
+    return []
+
+
+def _turn_tree_for_tui_conversation(
+    conversations: list[dict], conversation_id: str | None
+) -> list[dict]:
+    for conv in conversations:
+        if conv["conversation_id"] == conversation_id:
+            return conv.get("turn_tree") or conv["turns"]
     return []
 
 
@@ -4054,7 +4114,7 @@ class _DSU:
 
 def _derive_conversations(store) -> list[dict]:
     from ctxpress.proxy.formats.detector import get_format
-    from ctxpress.proxy.session import classify_request, extract_task_lineage
+    from ctxpress.proxy.session import classify_request, extract_task_lineage_details
 
     sessions = store.list_sessions()
 
@@ -4075,15 +4135,29 @@ def _derive_conversations(store) -> list[dict]:
             content_key = f"__sid__{s.session_id}"
 
         all_raws: list[dict] = []
+        previous_turn = None
         for t in s.turns:
             r = _get_raw_request(store, t.request_id)
             if r:
-                all_raws.append(r)
+                lineage_parent = previous_turn or t
+                all_raws.append(
+                    {
+                        "request_id": t.request_id,
+                        "timestamp": t.timestamp,
+                        "raw": r,
+                        "lineage_parent_request_id": lineage_parent.request_id,
+                        "lineage_parent_timestamp": lineage_parent.timestamp,
+                    }
+                )
+            previous_turn = t
         if all_raws:
             sess_all_raws[s.session_id] = all_raws
 
         last_turn_obj = None
+        first_turn_obj = None
         if s.turns:
+            first = s.turns[0]
+            first_turn_obj = {"request_id": first.request_id}
             t = s.turns[-1]
             last_turn_obj = {
                 "request_id": t.request_id,
@@ -4101,6 +4175,7 @@ def _derive_conversations(store) -> list[dict]:
                 "last_seen": s.last_seen,
                 "model": s.model,
                 "fmt": s.format,
+                "first_turn": first_turn_obj,
                 "last_turn": last_turn_obj,
             }
         )
@@ -4120,18 +4195,22 @@ def _derive_conversations(store) -> list[dict]:
                 child_candidates.setdefault(m["content_key"], set()).add(gk)
 
     dsu = _DSU()
+    lineage_edges_by_key: dict[tuple[str, str, str], dict] = {}
     for gk, members in groups.items():
         for m in members:
-            raws = sess_all_raws.get(m["session_id"], [])
-            for raw in raws:
-                task_keys = extract_task_lineage(raw)
-                for prompt_key in task_keys:
+            raw_entries = sess_all_raws.get(m["session_id"], [])
+            for raw_entry in raw_entries:
+                for task in extract_task_lineage_details(raw_entry["raw"]):
+                    prompt_key = str(task.get("content_key") or "")
+                    if not prompt_key:
+                        continue
                     candidate_gks = child_candidates.get(prompt_key)
                     if not candidate_gks:
                         continue
                     filtered = [c for c in candidate_gks if c != gk]
+                    child_gk = None
                     if len(filtered) == 1:
-                        dsu.union(gk, filtered[0])
+                        child_gk = filtered[0]
                     elif len(filtered) > 1:
                         exact_model = [
                             c
@@ -4142,7 +4221,29 @@ def _derive_conversations(store) -> list[dict]:
                             )
                         ]
                         if len(exact_model) == 1:
-                            dsu.union(gk, exact_model[0])
+                            child_gk = exact_model[0]
+                    if child_gk is None:
+                        continue
+                    dsu.union(gk, child_gk)
+                    edge_key = (gk, child_gk, prompt_key)
+                    edge = {
+                        "kind": "task",
+                        "label": task.get("label") or "task",
+                        "prompt_preview": task.get("prompt_preview") or "",
+                        "parent_group_key": gk,
+                        "child_group_key": child_gk,
+                        "parent_session_id": m["session_id"],
+                        "parent_request_id": raw_entry.get("lineage_parent_request_id")
+                        or raw_entry["request_id"],
+                        "parent_timestamp": raw_entry.get("lineage_parent_timestamp")
+                        or raw_entry["timestamp"],
+                        "child_content_key": prompt_key,
+                    }
+                    prior = lineage_edges_by_key.get(edge_key)
+                    if prior is None or float(edge["parent_timestamp"]) < float(
+                        prior["parent_timestamp"]
+                    ):
+                        lineage_edges_by_key[edge_key] = edge
 
     merged: dict[str, list[dict]] = {}
     for gk, members in groups.items():
@@ -4192,6 +4293,9 @@ def _derive_conversations(store) -> list[dict]:
                     }
                     for m in members
                 ],
+                "lineage_edges": _materialize_lineage_edges(
+                    lineage_edges_by_key.values(), groups, dsu, root_key
+                ),
                 "total_turns": total_turns,
                 "model": model,
                 "first_seen": first_seen,
@@ -4203,3 +4307,44 @@ def _derive_conversations(store) -> list[dict]:
 
     conversations.sort(key=lambda c: c["last_seen"], reverse=True)
     return conversations
+
+
+def _materialize_lineage_edges(edges, groups: dict[str, list[dict]], dsu: _DSU, root_key: str):
+    materialized = []
+    seen: set[tuple[str, str, str]] = set()
+    for edge in edges:
+        parent_group = str(edge.get("parent_group_key") or "")
+        child_group = str(edge.get("child_group_key") or "")
+        if not parent_group or not child_group:
+            continue
+        if dsu.find(parent_group) != root_key or dsu.find(child_group) != root_key:
+            continue
+        child_members = sorted(groups.get(child_group, []), key=lambda m: m["first_seen"])
+        if not child_members:
+            continue
+        child_session_ids = [m["session_id"] for m in child_members]
+        edge_key = (
+            str(edge.get("parent_request_id") or ""),
+            ",".join(child_session_ids),
+            str(edge.get("child_content_key") or ""),
+        )
+        if edge_key in seen:
+            continue
+        seen.add(edge_key)
+        first_child = child_members[0]
+        first_turn = first_child.get("first_turn") or {}
+        materialized.append(
+            {
+                "kind": edge.get("kind") or "task",
+                "label": edge.get("label") or "task",
+                "prompt_preview": edge.get("prompt_preview") or "",
+                "parent_session_id": edge.get("parent_session_id"),
+                "parent_request_id": edge.get("parent_request_id"),
+                "child_session_ids": child_session_ids,
+                "child_primary_session_id": first_child["session_id"],
+                "child_root_request_id": first_turn.get("request_id"),
+                "child_turn_count": sum(int(m.get("turn_count") or 0) for m in child_members),
+            }
+        )
+    materialized.sort(key=lambda e: str(e.get("parent_request_id") or ""))
+    return materialized
