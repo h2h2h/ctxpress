@@ -621,6 +621,8 @@ class TuiState:
             and key in {"g", "m", "t"}
         ):
             self.open_inspector_detail_overlay({"g": "gist", "m": "messages", "t": "tree"}[key])
+        elif self.screen == "inspector" and self.inspector_view == "raw" and key in {"f", "enter"}:
+            self.open_inspector_raw_overlay()
         elif key == "v":
             self.overlay = None if self.overlay == "view" else "view"
         elif key == "c":
@@ -839,6 +841,17 @@ class TuiState:
         self.inspector_detail_overlay = InspectorDetailOverlay(kind=kind, block_id=block_id)
         self.overlay = "inspector_detail"
         self.status = f"{block_id} full {kind}"
+        return True
+
+    def open_inspector_raw_overlay(self) -> bool:
+        inspector = as_dict(self.snapshot_data.get("inspector"))
+        request_id = str(inspector.get("request_id") or self.selected_request_id() or "raw")
+        if inspector.get("raw_request") is None:
+            self.status = f"{request_id} has no raw request"
+            return False
+        self.inspector_detail_overlay = InspectorDetailOverlay(kind="raw", block_id=request_id)
+        self.overlay = "inspector_detail"
+        self.status = f"{request_id} full raw"
         return True
 
     def _dispatch_inspector_detail_key(self, key: str) -> None:

@@ -3172,7 +3172,11 @@ async def test_tui_requests_prioritize_active_pending_review(hitl_client):
             assert data["requests"][0]["plan_state"] == "draft"
             assert data["requests"][0]["model"] == "claude-3-opus"
             assert data["requests"][0]["tokens"] == 200
+            assert data["requests"][0]["started_at"] > 0
             assert data["requests"][1]["request_id"] == "done1"
+            assert data["requests"][1]["started_at"] > 0
+            assert data["conversations"][0]["started_at"] > 0
+            assert data["conversations"][0]["turns"][0]["started_at"] > 0
 
             review_response = await ac.get("/_api/tui/hitl-review/pending_tui")
             assert review_response.status_code == 200

@@ -357,6 +357,8 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
                         "cache_read_ratio": turn.usage.cache_hit_ratio if turn.usage else 0.0,
                         "plan_state": _plan_state_for_request(store, turn.request_id),
                         "summary": _turn_summary(turn),
+                        "timestamp": turn.timestamp,
+                        "started_at": turn.timestamp,
                         "selected": turn.request_id == latest_id,
                     }
                 )
@@ -2499,6 +2501,7 @@ def _tui_conversations(store, flat_rows: list[dict]) -> list[dict]:
                 "turns": turns,
                 "selected_turn_id": selected_turn_id,
                 "summary": _conversation_summary(conv, turns),
+                "started_at": conv.get("first_seen") or _conversation_started_at(turns),
                 "selected": False,
             }
         )
@@ -2511,6 +2514,7 @@ def _tui_conversations(store, flat_rows: list[dict]) -> list[dict]:
         turn_row.setdefault("turn_id", turn_row.get("request_id"))
         turn_row.setdefault("turn_index", 0)
         turn_row.setdefault("timestamp", 0)
+        turn_row.setdefault("started_at", turn_row.get("timestamp") or 0)
         if conv_id not in by_id:
             conv = {
                 "conversation_id": conv_id,
@@ -2526,6 +2530,7 @@ def _tui_conversations(store, flat_rows: list[dict]) -> list[dict]:
                 "turns": [turn_row],
                 "selected_turn_id": row.get("request_id"),
                 "summary": row.get("summary") or row.get("request_id") or "",
+                "started_at": turn_row.get("started_at") or turn_row.get("timestamp") or 0,
                 "selected": False,
             }
             conversations.insert(0, conv)
@@ -2575,6 +2580,7 @@ def _tui_turn_row(sess, turn, turn_index: int, request_kind: str) -> dict:
         "plan_state": "none",
         "summary": _turn_summary(turn),
         "timestamp": turn.timestamp,
+        "started_at": turn.timestamp,
         "selected": False,
     }
 
@@ -2628,6 +2634,12 @@ def _conversation_sort_value(conv: dict) -> float:
     return float(conv.get("last_seen") or 0.0)
 
 
+def _conversation_started_at(turns: list[dict]) -> float:
+    timestamps = [float(t.get("started_at") or t.get("timestamp") or 0.0) for t in turns]
+    timestamps = [value for value in timestamps if value > 0]
+    return min(timestamps) if timestamps else 0.0
+
+
 def _conversation_summary(conv: dict, turns: list[dict]) -> str:
     if turns:
         return str(turns[0].get("summary") or turns[0].get("request_id") or conv["conversation_id"])
@@ -2655,6 +2667,8 @@ def _pending_tui_request_row(app, entry: dict) -> dict:
         "cache_read_ratio": 0.0,
         "plan_state": "draft",
         "summary": summary,
+        "timestamp": entry.get("held_at") or 0,
+        "started_at": entry.get("held_at") or 0,
         "selected": False,
     }
 

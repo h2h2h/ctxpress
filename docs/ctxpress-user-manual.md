@@ -413,6 +413,7 @@ summarizer 配置。
 |---|---|
 | `>` | 当前选中 conversation 或 turn。 |
 | `conversation` | conversation 摘要或短 id。 |
+| `date` | conversation 或 turn 的开始时间。 |
 | `state` | conversation 状态，优先显示 `hitl_pending`、`upstream_error` 等。 |
 | `turns` | conversation 内 turn 数量。 |
 | `model` | conversation 主要模型。 |
@@ -521,7 +522,10 @@ rewrite view 显示 rewrite/materialization 结果。
 
 ### 7.5 raw view
 
-raw view 显示可恢复的 Layer 0 request。
+raw view 显示可恢复的 Layer 0 request。TUI 会用 pretty JSON 格式化显示，
+避免把完整 payload 压成难读的一行。按 `f` 或 `Enter` 可以打开完整 raw 小窗口；
+小窗口内用 `j/k`、上下方向键或 `PgUp/PgDn` 滚动，用 `Home/End` 跳到开头/结尾，
+用 `Esc` 关闭。
 
 | 状态 | 含义 |
 |---|---|

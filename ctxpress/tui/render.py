@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from typing import Any
 
 from rich import box
@@ -133,10 +134,10 @@ def _desktop_overview(state: TuiState, height: int) -> RenderableType:
         Layout(
             _requests_panel(state, limit=_request_limit(height - top_height)),
             name="requests",
-            ratio=3,
-            minimum_size=42,
+            ratio=4,
+            minimum_size=56,
         ),
-        Layout(_signals_panel(state), name="signals", ratio=2, minimum_size=32),
+        Layout(_signals_panel(state), name="signals", ratio=1, minimum_size=24),
     )
     return layout
 
@@ -152,6 +153,9 @@ def _with_overlay(body: RenderableType, overlay: RenderableType, *, size: int = 
 
 def _overlay_size(state: TuiState) -> int:
     if state.overlay == "inspector_detail":
+        detail = state.inspector_detail_overlay
+        if detail is not None and detail.kind == "raw":
+            return 18
         return 14
     return 5
 
@@ -463,6 +467,8 @@ def _requests_panel(state: TuiState, *, limit: int, compact: bool = False) -> Pa
     table = Table(box=box.SIMPLE, expand=True)
     table.add_column("", width=1, no_wrap=True)
     table.add_column("conversation", ratio=3, min_width=18, overflow="ellipsis", no_wrap=True)
+    if not compact:
+        table.add_column("date", width=11, no_wrap=True)
     table.add_column("state", width=13, no_wrap=True)
     if not compact:
         table.add_column("turns", width=5, justify="right", no_wrap=True)
@@ -477,8 +483,10 @@ def _requests_panel(state: TuiState, *, limit: int, compact: bool = False) -> Pa
         cells = [
             marker,
             clip(row.get("summary") or row.get("conversation_id") or row.get("request_id"), 42),
-            str(row.get("state", "")),
         ]
+        if not compact:
+            cells.append(_start_date(row))
+        cells.append(str(row.get("state", "")))
         if not compact:
             cells.extend(
                 [
@@ -494,7 +502,7 @@ def _requests_panel(state: TuiState, *, limit: int, compact: bool = False) -> Pa
             *(
                 ["", "no conversations", ""]
                 if compact
-                else ["", "no conversations", "", "", "", "", ""]
+                else ["", "no conversations", "", "", "", "", "", ""]
             )
         )
     body: RenderableType = (
@@ -516,6 +524,7 @@ def _turns_table(state: TuiState, *, limit: int = 4, compact: bool = False) -> T
     table.add_column("turn", ratio=3, min_width=14, overflow="ellipsis", no_wrap=True)
     table.add_column("kind", width=5, no_wrap=True)
     if not compact:
+        table.add_column("date", width=11, no_wrap=True)
         table.add_column("state", width=13, no_wrap=True)
         table.add_column("tokens", width=7, justify="right", no_wrap=True)
     start, end, selected = _window_for_selection(len(rows), state.selected_turn_index, limit)
@@ -527,10 +536,10 @@ def _turns_table(state: TuiState, *, limit: int = 4, compact: bool = False) -> T
             _turn_kind_label(row),
         ]
         if not compact:
-            cells.extend([str(row.get("state", "")), tokens(row.get("tokens"))])
+            cells.extend([_start_date(row), str(row.get("state", "")), tokens(row.get("tokens"))])
         table.add_row(*cells, style=style)
     if not rows:
-        table.add_row(*(["", "no turns", ""] if compact else ["", "no turns", "", "", ""]))
+        table.add_row(*(["", "no turns", ""] if compact else ["", "no turns", "", "", "", ""]))
     table.caption = ", prev  . next turn  " + _position_hint(start, end, len(rows))
     return table
 
@@ -542,6 +551,34 @@ def _turn_kind_label(row: dict[str, Any]) -> str:
     if kind == "main":
         return "main"
     return clip(kind, 5)
+
+
+def _start_date(row: dict[str, Any]) -> str:
+    timestamp = _start_timestamp(row)
+    if timestamp <= 0:
+        return "-"
+    return datetime.fromtimestamp(timestamp).strftime("%m-%d %H:%M")
+
+
+def _start_timestamp(row: dict[str, Any]) -> float:
+    for key in ("started_at", "first_seen", "timestamp"):
+        try:
+            value = float(row.get(key) or 0.0)
+        except (TypeError, ValueError):
+            value = 0.0
+        if value > 0:
+            return value
+    turns = as_list(row.get("turns"))
+    values = []
+    for turn in turns:
+        turn_row = as_dict(turn)
+        try:
+            value = float(turn_row.get("started_at") or turn_row.get("timestamp") or 0.0)
+        except (TypeError, ValueError):
+            value = 0.0
+        if value > 0:
+            values.append(value)
+    return min(values) if values else 0.0
 
 
 def _signals_panel(state: TuiState) -> Panel:
@@ -696,7 +733,10 @@ def _inspector_raw(inspector: dict[str, Any]) -> RenderableType:
         )
     if raw is None:
         return Text(str(raw_state or "raw_request_unavailable"), style=THEME.warning_fg)
-    return Text(clip(json.dumps(raw, sort_keys=True), 1200))
+    return Group(
+        Text("formatted JSON  f or Enter full raw", style=THEME.graph_text),
+        Text(_format_raw_payload(raw), style=THEME.main_fg),
+    )
 
 
 def _hitl_panel(state: TuiState) -> Panel:
@@ -1004,7 +1044,7 @@ def _overlay(state: TuiState) -> Panel | None:
             Text(
                 "Keys: j/k conversations or inspector blocks, ,/. turns, j/k blocks in HITL, tab screen, "
                 "w/b/r/a inspector views, e expand/collapse, Space/f/s/v/m/t edit depth, "
-                "g full gist, m full messages, t full tree, o omit, p pin, P preview, Enter release or "
+                "g full gist, m full messages, t full tree, f full raw, o omit, p pin, P preview, Enter release or "
                 "expand block, E edit summary, C confirm candidate, R reject candidate, "
                 "W save recipe, S stage, A apply staged, D discard staged, u use-auto, "
                 "x fallback-transparent, / filter."
@@ -1095,19 +1135,28 @@ def _selected_inspector_overlay_block(state: TuiState) -> dict[str, Any]:
 
 def _inspector_detail_overlay(state: TuiState) -> Panel:
     detail = state.inspector_detail_overlay
-    row = _selected_inspector_overlay_block(state)
-    block_id = _block_id(row) or (detail.block_id if detail is not None else "")
     kind = detail.kind if detail is not None else "detail"
+    if kind == "raw":
+        row: dict[str, Any] = {}
+        block_id = detail.block_id if detail is not None else "raw"
+        lines = _inspector_full_raw_lines(as_dict(state.snapshot_data.get("inspector")))
+        visible_lines = 13
+    else:
+        row = _selected_inspector_overlay_block(state)
+        block_id = _block_id(row) or (detail.block_id if detail is not None else "")
+        visible_lines = 9
     if kind == "messages":
         lines = _inspector_full_messages_lines(row)
     elif kind == "tree":
         lines = _inspector_full_tree_lines(row)
-    else:
+    elif kind == "gist":
         lines = _inspector_full_gist_lines(row)
+    elif kind != "raw":
+        lines = [("no detail", THEME.warning_fg)]
     body, start, end = _scrollable_overlay_text(
         lines,
         detail.scroll if detail is not None else 0,
-        visible_lines=9,
+        visible_lines=visible_lines,
     )
     if detail is not None:
         detail.scroll = start
@@ -1142,6 +1191,20 @@ def _inspector_full_gist_lines(row: dict[str, Any]) -> list[tuple[str, str]]:
         ("· gist", f"bold {THEME.proc_misc}"),
         *((line, THEME.main_fg) for line in gist.splitlines() or [""]),
     ]
+
+
+def _inspector_full_raw_lines(inspector: dict[str, Any]) -> list[tuple[str, str]]:
+    raw = inspector.get("raw_request")
+    if raw is None:
+        return [("· raw", f"bold {THEME.proc_misc}"), ("no raw request", THEME.warning_fg)]
+    return [
+        ("· raw", f"bold {THEME.proc_misc}"),
+        *((line, THEME.main_fg) for line in _format_raw_payload(raw).splitlines() or [""]),
+    ]
+
+
+def _format_raw_payload(raw: Any) -> str:
+    return json.dumps(raw, ensure_ascii=False, indent=2, sort_keys=True, default=str)
 
 
 def _inspector_full_messages_lines(row: dict[str, Any]) -> list[tuple[str, str]]:

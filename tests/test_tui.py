@@ -97,6 +97,7 @@ def test_conversation_panel_separates_turn_selection() -> None:
 
     rendered = _render_text(state, 140, 40)
     assert "conversations" in rendered
+    assert "date" in rendered
     assert ", prev  . next turn" in rendered
     assert "Generate title for migration plan" in rendered
     assert "aux" in rendered
@@ -435,7 +436,14 @@ def test_live_raw_view_fetches_full_inspector_raw_payload() -> None:
                     "turn_id": "req_raw",
                     "raw_request": {
                         "model": "claude-sonnet-4",
-                        "messages": [{"role": "user", "content": "show live raw payload"}],
+                        "messages": [
+                            {"role": "user", "content": "show live raw payload"},
+                            *[
+                                {"role": "assistant", "content": f"raw line {index}"}
+                                for index in range(18)
+                            ],
+                        ],
+                        "zz_tail": "raw-tail",
                     },
                 }
             )
@@ -452,9 +460,19 @@ def test_live_raw_view_fetches_full_inspector_raw_payload() -> None:
     state = TuiState(base_url="http://testserver", screen="inspector", inspector_view="raw")
     state.snapshot_data = snapshot
     raw_view = _render_text(state, 120, 32)
+    assert "formatted JSON" in raw_view
+    assert '"messages": [' in raw_view
     assert "show live raw payload" in raw_view
-    assert "claude-sonnet-4" in raw_view
     assert "raw_request_unavailable" not in raw_view
+
+    state.dispatch_key("f")
+    raw_overlay = _render_text(state, 120, 32)
+    assert "full raw" in raw_overlay
+    assert "v more below" in raw_overlay
+    state.dispatch_key("end")
+    raw_overlay_end = _render_text(state, 120, 32)
+    assert '"zz_tail": "raw-tail"' in raw_overlay_end
+    assert "claude-sonnet-4" in raw_overlay_end
 
 
 def test_long_request_list_keeps_selected_request_visible() -> None:

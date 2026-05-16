@@ -85,6 +85,7 @@ def demo_snapshot() -> Snapshot:
                     "total_turns": 3,
                     "selected_turn_id": "req_demo_hitl",
                     "summary": "Review generated migration plan",
+                    "started_at": DEMO_TIMESTAMP - 120,
                     "selected": True,
                     "turns": [
                         {
@@ -102,6 +103,7 @@ def demo_snapshot() -> Snapshot:
                             "plan_state": "draft",
                             "summary": "Review generated migration plan",
                             "timestamp": DEMO_TIMESTAMP,
+                            "started_at": DEMO_TIMESTAMP,
                             "selected": True,
                         },
                         {
@@ -119,6 +121,7 @@ def demo_snapshot() -> Snapshot:
                             "plan_state": "fallback",
                             "summary": "fallback_transparent after validation failure",
                             "timestamp": DEMO_TIMESTAMP - 120,
+                            "started_at": DEMO_TIMESTAMP - 120,
                             "selected": False,
                         },
                         {
@@ -136,6 +139,7 @@ def demo_snapshot() -> Snapshot:
                             "plan_state": "none",
                             "summary": "Generate title for migration plan",
                             "timestamp": DEMO_TIMESTAMP - 60,
+                            "started_at": DEMO_TIMESTAMP - 60,
                             "selected": False,
                         },
                     ],
@@ -153,6 +157,7 @@ def demo_snapshot() -> Snapshot:
                     "total_turns": 1,
                     "selected_turn_id": "req_demo_error",
                     "summary": "Provider returned upstream_error",
+                    "started_at": DEMO_TIMESTAMP - 240,
                     "selected": False,
                     "turns": [
                         {
@@ -170,6 +175,7 @@ def demo_snapshot() -> Snapshot:
                             "plan_state": "none",
                             "summary": "Provider returned upstream_error",
                             "timestamp": DEMO_TIMESTAMP - 240,
+                            "started_at": DEMO_TIMESTAMP - 240,
                             "selected": False,
                         }
                     ],
@@ -191,6 +197,7 @@ def demo_snapshot() -> Snapshot:
                     "plan_state": "draft",
                     "summary": "Review generated migration plan",
                     "timestamp": DEMO_TIMESTAMP,
+                    "started_at": DEMO_TIMESTAMP,
                     "selected": True,
                 },
                 {
@@ -208,6 +215,7 @@ def demo_snapshot() -> Snapshot:
                     "plan_state": "fallback",
                     "summary": "fallback_transparent after validation failure",
                     "timestamp": DEMO_TIMESTAMP - 120,
+                    "started_at": DEMO_TIMESTAMP - 120,
                     "selected": False,
                 },
                 {
@@ -225,6 +233,7 @@ def demo_snapshot() -> Snapshot:
                     "plan_state": "none",
                     "summary": "Generate title for migration plan",
                     "timestamp": DEMO_TIMESTAMP - 60,
+                    "started_at": DEMO_TIMESTAMP - 60,
                     "selected": False,
                 },
             ],
@@ -240,6 +249,8 @@ def demo_snapshot() -> Snapshot:
                     "cache_read_ratio": 0.47,
                     "plan_state": "draft",
                     "summary": "Review generated migration plan",
+                    "timestamp": DEMO_TIMESTAMP,
+                    "started_at": DEMO_TIMESTAMP,
                     "selected": True,
                 },
                 {
@@ -253,6 +264,8 @@ def demo_snapshot() -> Snapshot:
                     "cache_read_ratio": 0.12,
                     "plan_state": "fallback",
                     "summary": "fallback_transparent after validation failure",
+                    "timestamp": DEMO_TIMESTAMP - 120,
+                    "started_at": DEMO_TIMESTAMP - 120,
                     "selected": False,
                 },
                 {
@@ -266,6 +279,8 @@ def demo_snapshot() -> Snapshot:
                     "cache_read_ratio": 0.0,
                     "plan_state": "none",
                     "summary": "Provider returned upstream_error",
+                    "timestamp": DEMO_TIMESTAMP - 240,
+                    "started_at": DEMO_TIMESTAMP - 240,
                     "selected": False,
                 },
             ],
