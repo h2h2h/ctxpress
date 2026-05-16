@@ -1,6 +1,6 @@
 # ctxpress 观测层、压缩层、组装层架构设计
 
-> Status: discussion draft.
+> Status: architecture design with implementation notes, updated 2026-05-16.
 > Related: [`archive/design/context-assembly-vision.md`](archive/design/context-assembly-vision.md),
 > [`01-architecture.md`](01-architecture.md),
 > [`assembly-lego-editor-design.md`](assembly-lego-editor-design.md),
@@ -61,13 +61,14 @@ HITL mode: 系统生成 draft AssemblyPlan，human 修改/确认后执行。
 当前实现状态需要诚实区分：
 
 ```text
-已实现：HITL Review / Release Surface
+已实现：core HITL Assembly Lego Editor
   用户可以看 block、看 detail、看 summary/cache/preview 状态，
-  并对整条 pending request 执行 release/use-auto/fallback。
+  可以逐块改变 depth、pin/unpin、omit/restore、reset，
+  可以预览整份 draft plan，并 release edited draft body。
 
-未完成：HITL Assembly Editor
-  用户还不能逐块改变 depth、pin/unpin、omit/restore、预览整份 draft plan，
-  也不能 release 自己编辑后的 block-level draft。
+未完成：higher-level Assembly workflow
+  episode-level 批量编辑、human semantic feedback、summary editing、
+  save/stage reusable recipe、cache planner staged decisions 仍是后续增强。
 ```
 
 本文描述的是三层架构目标模型；真正“搭积木”的 UI/实现规格见
@@ -1166,46 +1167,52 @@ sequenceDiagram
   Asm->>Store: retrieve blocks/descriptors/summaries
   Asm-->>Proxy: draft plan
   Proxy->>UI: hold + display draft
-  UI->>UI: human edits blocks/depth/order/summaries
+  UI->>UI: human edits block depth/pin/omit/reset
   UI-->>Proxy: approved AssemblyPlan
   Proxy->>Proxy: validate + materialize
   Proxy->>Up: provider payload
   Up-->>Proxy: response
   Proxy-->>Client: response
   Proxy->>Obs: record RequestEnd + HITL approval event
-  Obs->>Comp: persist human confirmations/summary edits
+  Obs->>Comp: persist HITL approval facts; future semantic feedback can enrich blocks
 ```
 
-### 9.1 当前 Review 流程
+### 9.1 当前 Editor 流程
 
-当前 TUI 只实现了 HITL 的 review/release 子集：
+当前 TUI 已实现 core HITL Assembly Lego Editor：
 
 ```text
 request facts
 -> deterministic extraction
 -> assembly builds proposed recipe/plan
 -> TUI displays block list + selected block detail
--> human chooses one whole-request action:
-     release proposed/current plan
+-> TUI creates local AssemblyDraft
+-> human changes block-level depth/pin/omit/reset
+-> TUI previews whole draft plan
+-> human chooses an action:
+     release edited draft body
      use auto
      fallback transparent
 ```
 
-这条路径能解决“我看一下再放行”的问题，但还不能解决“我亲手组装上下文”的问题。
-它缺少：
+这条路径已经解决最小“搭积木”闭环：看懂 block、选择 block、修改 depth/pin/omit、
+预览 draft、提交 edited plan。它仍缺少更高阶的组装工作流：
 
 ```text
-本地 draft plan
-block-level set_depth/pin/omit operations
-aggregate draft preview
-edited plan release body
+episode-level bulk editing
+edit human summary
+confirm/reject semantic candidate
+save reusable recipe
+stage/apply cache planner decision
 ```
 
-因此文档和 UI 不应该把当前能力称作完整的 plan editor。
+因此文档和 UI 可以把当前能力称作 core Assembly Editor，但不应暗示 episode/semantic
+workflow 已完成。
 
-### 9.2 目标 Editor 流程
+### 9.2 完整 Editor 目标流程
 
-目标 HITL Assembly Editor 应该在 review 基础上增加一层 draft editing：
+完整 HITL Assembly Editor 在 core draft editing 之上继续增加 episode 与 semantic
+feedback：
 
 ```text
 backend proposed plan
@@ -1215,6 +1222,7 @@ backend proposed plan
 -> human confirms release
 -> TUI submits draft as block_levels/pinned_atoms/operations
 -> materializer validates and sends provider-valid payload
+-> optional: human edits summary / confirms candidate / saves recipe
 ```
 
 关键点：

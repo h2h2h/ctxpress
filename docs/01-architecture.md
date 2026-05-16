@@ -1,6 +1,6 @@
 # ctxpress 架构总览
 
-> Status: architecture/TUI baseline, 2026-05-15.
+> Status: architecture/TUI baseline, updated 2026-05-16.
 >
 > 本文是 ctxpress 的高层架构地图。冻结的实现契约见
 > [`rfc/0005-contract-freeze-architecture-tui.md`](rfc/0005-contract-freeze-architecture-tui.md)；
@@ -71,7 +71,7 @@ ctxpress/
 ├── store/                 # in-memory index + SQLite Layer 0 / summaries
 ├── web/                   # 当前 Web UI 的 REST/WS API
 ├── status_line.py         # legacy 轻量终端状态面板
-└── tui/                   # 目标：abtop-style TUI，尚未实现
+└── tui/                   # abtop-style Rich TUI + HITL Assembly Editor
 
 frontend/
 └── src/                   # 当前 React Web UI
@@ -237,9 +237,10 @@ TUI 可以先基于 fixture/demo DTO 开发，再接入 live backend。
 TUI 必须显式展示 unavailable/fallback states。
 ```
 
-当前 TUI 已实现的是监控、Inspector 和 HITL review/release surface。它还不是完整
-HITL Assembly Editor：用户尚不能逐块改变 depth、pin/unpin、omit/restore 或
-release edited draft plan。该能力应作为独立后续目标推进。
+当前 TUI 已实现监控、Inspector 和 core HITL Assembly Editor：用户可以逐块
+改变 depth、pin/unpin、omit/restore、预览 draft，并 release edited draft plan。
+后续 TUI/架构目标应聚焦 episode-level 编辑、human semantic feedback、
+save/stage recipe 与 cache planner workflow。
 
 ### 6.3 Status Line
 

@@ -8,9 +8,10 @@
 > 块抽象前置进入 Phase 3。原 Phase 2/3/4 全部重新洗牌。修订理由详见
 > [`00-vision.md` § 二](00-vision.md)。
 >
-> **2026-05-15 TUI/Assembly note**：Phase 3 中的 Web UI/legacy editor 叙述
-> 不等于当前 Rich TUI 已具备完整“搭积木”能力。当前 TUI 是 review/release
-> surface；block-by-block Assembly Editor 作为后续目标记录在
+> **2026-05-16 TUI/Assembly note**：当前 Rich TUI 已具备 core block-by-block
+> Assembly Editor：depth、pin/unpin、omit/restore、draft preview、edited release
+> 已落地。Phase 4 之后的主线应转向 episode-level 编辑、semantic feedback、
+> save/stage recipe 与 cache planner workflow，详见
 > [`assembly-lego-editor-design.md`](assembly-lego-editor-design.md)。
 
 ---

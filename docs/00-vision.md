@@ -7,9 +7,10 @@
 > 引入差异化的人在回路模式（HITL，human-in-the-loop）。修订背景见
 > [`roadmap.md`](roadmap.md) 的 Phase 1.5 / 2 / 3。
 >
-> **2026-05-15 基线说明**：Phase 1.5 删除的是旧 Textual TUI。后续重新引入
+> **2026-05-16 基线说明**：Phase 1.5 删除的是旧 Textual TUI。后续重新引入
 > 的是 abtop 风格 operational TUI，作为 Web UI 之外的监控、检查与快速 HITL
-> 操作界面；当前 contract 见
+> 操作界面；当前 Rich TUI 已具备 core HITL Assembly Lego Editor，剩余增强
+> 是 episode-level 编辑、semantic feedback 和 staged/cache planner。当前 contract 见
 > [`rfc/0005-contract-freeze-architecture-tui.md`](rfc/0005-contract-freeze-architecture-tui.md)。
 
 ---
@@ -70,9 +71,9 @@ ctxpress 提供**两种使用模式**，共享同一个核心抽象 `context rec
 recipe，由人通过 UI 调整后再放行。**HITL 编辑器永远预填 auto 的提议**——
 用户大多数时候是微调，不是从零组装。
 
-实现状态注记：上述 HITL 是产品目标。当前 Rich TUI 已实现的是 review/release
-surface，还不能逐块改变 depth、pin/unpin、omit/restore 或 release edited
-draft plan；完整“搭积木”编辑器见
+实现状态注记：上述 HITL 的 core block-level editing 已在 Rich TUI 中落地：
+可以逐块改变 depth、pin/unpin、omit/restore、预览 draft，并 release edited
+draft plan。完整 episode/semantic/staged workflow 仍是后续增强，见
 [`assembly-lego-editor-design.md`](assembly-lego-editor-design.md)。
 
 ### 多粒度 Block 与多 Depth 表示：可理解、可组装、可回退
@@ -181,8 +182,9 @@ tool outputs）必须**永久持久化**到 SQLite，使得任何块都能被人
 - ~~**不做 Web Dashboard**：TUI 优先~~ — **2026-05-04 该铁律作废**。
   HITL 的精细拖拽编辑需要 Web UI 承载；**2026-05-15 之后重新引入的 TUI**
   不是旧 Textual dashboard，而是 abtop 风格 operational surface，用于监控、
-  检查和快速 HITL 决策。当前 TUI 仍处在 review/release 阶段，后续再补
-  block-by-block Assembly Editor。Web UI 与 TUI 共享后端 contract，不互相复制。
+  检查和快速 HITL 决策。当前 TUI 已具备 block-by-block core Assembly
+  Editor；episode/semantic/staged recipe 等更高阶工作流仍可由 Web UI 或后续
+  TUI 扩展承载。Web UI 与 TUI 共享后端 contract，不互相复制。
 
 ---
 

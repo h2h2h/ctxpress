@@ -12,9 +12,10 @@ Implementation status note:
 
 ```text
 The contract below describes the target boundary. The current Rich TUI has
-implemented the review/release subset, but not yet the full block-by-block
-AssemblyPlan editor. The missing editor work is tracked in
-docs/assembly-lego-editor-design.md.
+implemented the core block-by-block AssemblyPlan editor: depth changes,
+pin/unpin, omit/restore, draft preview, and edited release. Remaining editor
+work is episode-level editing, semantic feedback, and staged/cache planner
+workflow tracked in docs/assembly-lego-editor-design.md.
 ```
 
 ## 1. Purpose

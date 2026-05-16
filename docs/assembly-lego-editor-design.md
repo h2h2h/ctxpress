@@ -1,6 +1,6 @@
 # ctxpress 组装层搭积木编辑器设计
 
-> Status: product/implementation design, 2026-05-15.
+> Status: product/implementation design, updated 2026-05-16.
 >
 > Related:
 > [`context-observation-compression-assembly-design.md`](context-observation-compression-assembly-design.md),
@@ -8,47 +8,49 @@
 > [`abtop-tui-style-guide.md`](abtop-tui-style-guide.md),
 > [`rfc/0005-contract-freeze-architecture-tui.md`](rfc/0005-contract-freeze-architecture-tui.md)
 >
-> Purpose: 明确当前组装层为什么还没有达到“搭积木”效果，并定义下一阶段要实现的
-> HITL Assembly Editor：用户可以逐块理解、逐块改 depth/pin/omit，并把草稿计划
-> 确定性编译成 provider payload。
+> Purpose: 记录 HITL Assembly Editor 的设计意图、已落地的 core Lego editing
+> 能力，以及下一阶段 episode-level / semantic feedback / staged plan 增强。
+>
+> Implementation note: core block-level Lego editing 已在
+> `ca029da implement hitl assembly lego editor` 中落地：depth、pin/unpin、
+> omit/restore、reset、aggregate preview、edited draft release 均已可用。
 
 ---
 
 ## 1. 结论
 
-当前 TUI 的 HITL Review 已经能做到：
+当前 TUI 的 HITL Assembly Editor 已经能做到：
 
 ```text
 看见 pending request
 看见 block list
 看见 selected block detail
 看见 summary/cache/action-preview 状态
-整体 release 当前 proposed plan
+整体 release 当前 proposed plan 或 edited draft
 整体 use-auto
 整体 fallback transparent
-```
-
-但它还不能做到真正的“搭积木”：
-
-```text
-不能对选中 block 改 depth
-不能 pin/unpin block
-不能 include/omit/restore 单个 block
-不能维护本地 draft plan
-不能预览整份 draft plan 的 token/cache/rewrite 结果
-不能把用户编辑后的 draft plan release
+对选中 block 改 depth
+pin/unpin block
+include/omit/restore 单个 block
+维护本地 draft plan
+预览整份 draft plan 的 token/cache/rewrite 结果
+release 用户编辑后的 draft plan
 ```
 
 因此，当前能力应该被命名为：
 
 ```text
-HITL Review / Release Surface
+HITL Assembly Editor (core block-level editing)
 ```
 
-目标能力应该被命名为：
+剩余目标能力应该被命名为：
 
 ```text
-HITL Assembly Editor
+Higher-level Assembly Workflow
+  episode-level editing
+  human semantic feedback
+  summary editing
+  reusable/staged recipe workflow
 ```
 
 “搭积木”的最小闭环不是拖拽 UI，而是这四步：
@@ -131,23 +133,27 @@ ctxpress 应该给用户足够自由，但自由必须落在安全边界内：
 
 ---
 
-## 3. 当前差距
+## 3. 当前差距与已关闭差距
 
 ### 3.1 UI 差距
 
-当前 HITL Review 的 block list 是 inspectable，但不是 editable。
+当前 HITL block list 已经是 editable。下表保留最初差距，用于说明哪些 core
+能力已经关闭、哪些仍是下一阶段增强。
 
 | 能力 | 当前状态 | 目标状态 |
 |---|---|---|
 | 选择 block | 已有 | 保留 |
 | 看 block detail | 已有 | 保留并增强 source/depth/rationale |
-| 看单块 omit preview | 已有 | 扩展为任意 depth preview |
-| 改 block depth | 缺失 | `Space` cycle、快捷键直设 |
-| pin/unpin | 缺失 | `p` toggle pin |
-| omit/restore | 缺失 | `o` toggle omit，带 schema validation |
-| 本地 draft changes | 缺失 | 显示 dirty count 和 change list |
-| 整体 draft preview | 缺失 | token/cache/materialization preview |
-| release edited plan | 缺失 | release body 带 draft `block_levels/pinned_atoms/operations` |
+| 看单块 omit/depth preview | 已有 | 保留并继续扩展 warning 解释 |
+| 改 block depth | 已实现 | `Space` cycle、快捷键直设 |
+| pin/unpin | 已实现 | `p` toggle pin |
+| omit/restore | 已实现 | `o` toggle omit，带 schema validation |
+| 本地 draft changes | 已实现 | 显示 dirty count 和 change list |
+| 整体 draft preview | 已实现 | token/cache/materialization preview |
+| release edited plan | 已实现 | release body 带 draft `block_levels/pinned_atoms/operations` |
+| episode bulk edit | 未实现 | episode 操作展开到 child atoms |
+| summary/semantic feedback | 未实现 | edit summary、confirm/reject candidate |
+| save/stage workflow | 未实现 | save recipe、stage/apply cache planner decision |
 
 ### 3.2 API 差距
 
@@ -488,19 +494,20 @@ AssemblyPlan patch
 
 ## 7. 实现路线
 
-### M1: Honest Review Surface
+### M1: Honest Baseline Surface ✅
 
-目标：当前 TUI 如实表达自己只是 review/release surface。
+目标：TUI 如实表达早期只检查、只放行的边界。该阶段已被后续 core editor
+覆盖，历史要求仅保留为设计背景。
 
 ```text
-文档说明当前不可逐块编辑。
-UI 不再暗示 Space depth/pin/stage 已可用。
+当时的文档说明只检查/只放行的边界。
+当时的 UI 不暗示尚未落地的 Space depth/pin/stage。
 selected block detail 清楚显示 available/unavailable depth。
 ```
 
-### M2: Local Draft Editor
+### M2: Local Draft Editor ✅
 
-目标：TUI 支持本地修改，但尚不自动 release。
+目标（历史阶段）：TUI 支持本地修改，先不自动 release；后续 M4 已补齐 release。
 
 ```text
 TuiState 增加 HitlDraftState。
@@ -509,9 +516,9 @@ block list 显示 draft depth、dirty marker、pin marker。
 release 前 body 由 draft 生成。
 ```
 
-### M3: Aggregate Preview
+### M3: Aggregate Preview ✅
 
-目标：整份 draft plan 可以预览。
+目标（已完成）：整份 draft plan 可以预览。
 
 ```text
 接入 POST /_api/hitl/{request_id}/preview。
@@ -519,9 +526,9 @@ preview 结果更新 budget/cache/rewrite warnings。
 summary_missing/protected/omit unsafe 明确阻止。
 ```
 
-### M4: Edited Plan Release
+### M4: Edited Plan Release ✅
 
-目标：用户真的可以 release edited plan。
+目标（已完成）：用户真的可以 release edited plan。
 
 ```text
 Enter 提交当前 draft body。
@@ -532,7 +539,7 @@ Enter 提交当前 draft body。
 
 ### M5: Episode-Level Editing
 
-目标：用户默认操作 episode block，而不是 atom 噪音。
+目标：用户默认操作 episode block，而不是 atom 噪音。当前尚未实现。
 
 ```text
 DTO 提供 resolved_atom_ids。
@@ -542,7 +549,7 @@ episode depth 操作展开到 atom block_levels。
 
 ### M6: Human Semantic Feedback
 
-目标：用户操作反哺压缩层。
+目标：用户操作反哺压缩层。当前尚未实现。
 
 ```text
 edit summary
@@ -556,7 +563,8 @@ stage plan
 
 ## 8. 验收标准
 
-下一阶段如果启动 “Assembly Lego Editor Goal”，完成标准应至少包括：
+core “Assembly Lego Editor Goal” 已完成，完成标准如下；后续 goal 应优先围绕
+M5/M6 扩展：
 
 ```text
 1. HITL screen 中选择 block 后，可以改变 depth。
@@ -571,7 +579,7 @@ stage plan
 10. tests 覆盖 state reducer、client body、render dirty state、backend preview/release。
 ```
 
-建议测试清单：
+已落地 goal 的建议测试清单：
 
 ```text
 tests/test_tui.py

@@ -1025,12 +1025,14 @@ plan editor。此界面是 ctxpress TUI 的核心。
 实现状态说明：
 
 ```text
-当前已实现的是 HITL review/release surface：
-  block list、block detail、summary/cache 状态、整体 release/use-auto/fallback。
+当前已实现的是 core HITL Assembly Editor：
+  block list、block detail、summary/cache 状态、depth/pin/omit/reset、
+  aggregate draft preview、edited release/use-auto/fallback。
 
-下面的 plan editor 草图是目标形态：
-  block-level depth cycle、pin、edit summary、stage/apply 仍属于后续
-  HITL Assembly Editor 工作，详见 assembly-lego-editor-design.md。
+下面的 plan editor 草图仍是视觉参考：
+  block-level depth cycle、pin、omit 已落地；edit summary、episode bulk edit、
+  stage/apply 与 semantic feedback 仍属于后续增强，详见
+  assembly-lego-editor-design.md。
 ```
 
 ```text

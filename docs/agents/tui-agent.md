@@ -11,7 +11,7 @@ real-time proxy/session/request overview
 context/cache pressure
 Turn Context Inspector
 block/episode/summary visibility
-HITL review and release workflow
+HITL Assembly Editor workflow
 store/upstream/worker health
 ```
 
@@ -170,12 +170,15 @@ GET pending HITL review
 GET preview/diff
 ```
 
-Only after read-only screens are stable, add actions:
+Core editor actions are now part of the expected TUI behavior when backend
+contracts are available:
 
 ```text
 hold next
 stage plan
 apply preview
+edit block depth/pin/omit/reset
+preview edited HITL draft
 release HITL
 cancel/fallback
 ```

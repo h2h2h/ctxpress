@@ -3,9 +3,10 @@
 This guide explains how to run ctxpress with OpenCode and how to read each
 section of the terminal UI.
 
-> Current status: the TUI provides a HITL review/release surface. It lets you
-> inspect blocks and choose whole-request actions. It does not yet provide the
-> full block-by-block "Lego assembly" editor described in
+> Current status: the TUI includes the HITL Assembly Lego Editor. It lets you
+> inspect blocks, edit a local draft by depth/pin/omit/reset, preview the draft,
+> and release the edited draft body. Remaining work is episode-level editing,
+> human semantic feedback, and staged/cache planner workflows described in
 > [`assembly-lego-editor-design.md`](assembly-lego-editor-design.md).
 
 ## Quick Start With OpenCode
@@ -131,8 +132,8 @@ curl -X POST http://127.0.0.1:5757/_api/hitl/hold-next
 ```
 
 Then send a request from OpenCode. The TUI `hitl` screen should show the pending
-review. Release with `Enter`, use auto with `u`, or fall back transparently with
-`x`.
+review. Use the block editor to tune the draft, release with `Enter`, use auto
+with `u`, or fall back transparently with `x`.
 
 ## Global Layout
 
@@ -179,7 +180,13 @@ ctxpress demo mode=desktop screen=overview proxy=running
 | `v` | View menu overlay. |
 | `c` | Config overlay. |
 | `?` | Help overlay. |
-| `Enter` | Release held request after confirmation. |
+| `Space` | Cycle selected HITL block depth. |
+| `f/s/v/m/t` | Set selected HITL block to full/summary/preview/metadata/stub. |
+| `o` | Omit or restore the selected HITL block when safe. |
+| `p` | Pin or unpin the selected HITL block. |
+| `r` | Reset the selected HITL block to the proposed backend depth/state. |
+| `P` | Preview the whole edited draft plan. |
+| `Enter` | Release held request after confirmation; sends the edited draft body when dirty. |
 | `u` | Use auto recipe after confirmation. |
 | `x` | Fallback transparent after confirmation. |
 | `q` | Quit. |
@@ -348,7 +355,7 @@ states:
 | `raw_request_unavailable` | Raw payload was not stored or cannot be recovered. |
 | `store_unavailable ...` | Store/API failed while loading the raw payload. |
 
-## HITL Review Screen
+## HITL Assembly Editor Screen
 
 The HITL screen appears when the selected request has a pending review.
 
@@ -357,22 +364,28 @@ Current behavior:
 ```text
 You can inspect the proposed block plan.
 You can move through blocks and inspect the selected block.
-You can release the proposed/current backend plan.
+You can change selected block depth in a local draft.
+You can pin/unpin protected context choices in that draft.
+You can omit/restore a block when deterministic materializer validation says it is safe.
+You can reset a block back to the backend proposal.
+You can preview the whole edited draft plan.
+You can release the edited draft body.
 You can use auto.
 You can cancel HITL and forward the original payload transparently.
 ```
 
-Current limitations:
+Current scope:
 
 ```text
-You cannot yet change a block's depth from the TUI.
-You cannot yet pin/unpin a block from the TUI.
-You cannot yet omit/restore a single block from the TUI.
-The selected block's "omit preview" is read-only.
-Enter releases the backend proposed plan, not a locally edited draft plan.
+The editor operates on atom-level block rows.
+Episode-level bulk editing is still a future enhancement.
+The TUI does not yet edit summaries, confirm semantic candidates, save recipes,
+or stage/apply cache planner decisions.
+Protected or provider-unsafe edits are rejected explicitly instead of being
+silently materialized.
 ```
 
-The intended block-by-block editor is specified in
+The broader editor roadmap is tracked in
 [`assembly-lego-editor-design.md`](assembly-lego-editor-design.md).
 
 ### review header
@@ -390,7 +403,7 @@ The intended block-by-block editor is specified in
 |---|---|
 | marker | `>` marks the selected block. |
 | `block` | Human-readable block title. |
-| `depth` | Current backend-selected depth: full, summary, metadata, stub, omit, etc. In the current TUI this is read-only. |
+| `depth` | Current draft/effective depth: full, summary, preview, metadata, stub, omit, etc. Dirty rows differ from the backend proposal. |
 | `tokens` | Estimated current block token cost. |
 | `status` | Summary readiness or action state. |
 | `cache` | Cache risk for changing this block. |
@@ -412,9 +425,9 @@ The intended block-by-block editor is specified in
 
 | Field | Meaning |
 |---|---|
-| `status` | Whether omitting the selected block would be ok, rejected, or degraded. |
+| `status` | Whether the selected block edit or omit would be ok, rejected, or degraded. |
 | `code` | Machine-readable reason. |
-| `depth requested -> effective` | The read-only omit preview request and the depth ctxpress can actually materialize. |
+| `depth requested -> effective` | Requested draft depth and the depth ctxpress can actually materialize. |
 | `tokens before -> after` | Estimated token change. |
 | `saved` | Estimated tokens saved. |
 | `warnings` | Non-fatal issues the user should notice before release. |
@@ -424,21 +437,26 @@ The intended block-by-block editor is specified in
 | Key | Meaning |
 |---|---|
 | `j/k` or `↑/↓` | Move through blocks on the HITL screen. |
-| `Enter` | Release the held request with the current backend proposed plan. |
+| `Space` | Cycle selected block depth. |
+| `f/s/v/m/t` | Set selected block to full/summary/preview/metadata/stub. |
+| `o` | Omit or restore selected block if safe. |
+| `p` | Pin or unpin selected block. |
+| `r` | Reset selected block to the backend proposal. |
+| `P` | Preview the whole edited draft plan. |
+| `Enter` | Release the held request with the edited draft body after confirmation. |
 | `u` | Use the auto plan. |
 | `x` | Cancel HITL and forward the original payload transparently. |
 | `y` | Confirm the selected dangerous action. |
 | `Esc` or `n` | Cancel confirmation. |
 
-Planned Lego editor actions, not yet implemented in the current TUI:
+Not yet in the current TUI:
 
-| Planned key | Intended meaning |
+| Area | Meaning |
 |---|---|
-| `Space` | Cycle selected block depth. |
-| `f/s/v/m/t` | Set full/summary/preview/metadata/stub. |
-| `o` | Omit or restore selected block. |
-| `p` | Pin or unpin selected block. |
-| `P` | Preview the whole edited draft plan. |
+| Episode editing | Apply one depth/pin/omit choice to an episode and its child atoms. |
+| Summary editing | Human-edit or approve a block summary from the TUI. |
+| Semantic feedback | Confirm/reject decision, constraint, or issue candidates. |
+| Stage/apply plan | Save a reusable recipe or staged cache planner decision. |
 
 ## Overlays
 
