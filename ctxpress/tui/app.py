@@ -17,6 +17,10 @@ from ctxpress.tui.render import render_app
 from ctxpress.tui.state import DemoDataSource, LiveDataSource, TuiState
 from ctxpress.tui.theme import APP_STYLE
 
+_ESCAPE_SEQUENCE_TIMEOUT_S = 0.05
+_ESCAPE_SEQUENCE_MAX_CHARS = 16
+_ESCAPE_KEY_BY_FINAL = {"A": "up", "B": "down", "C": "right", "D": "left"}
+
 
 def run_tui(
     *,
@@ -109,13 +113,29 @@ def _read_key(*, timeout_s: float) -> str | None:
     if ch in {"\r", "\n"}:
         return "enter"
     if ch == "\x1b":
-        ready, _, _ = select.select([sys.stdin], [], [], 0.01)
-        if not ready:
-            return "esc"
-        seq = sys.stdin.read(2)
-        return {"[A": "up", "[B": "down"}.get(seq, "esc")
+        return _decode_escape_sequence(_read_escape_sequence())
     if ch in {"\x7f", "\b"}:
         return "backspace"
     if ch == "\t":
         return "tab"
     return ch
+
+
+def _read_escape_sequence() -> str:
+    seq = ""
+    for _ in range(_ESCAPE_SEQUENCE_MAX_CHARS):
+        ready, _, _ = select.select([sys.stdin], [], [], _ESCAPE_SEQUENCE_TIMEOUT_S)
+        if not ready:
+            break
+        seq += sys.stdin.read(1)
+        if _decode_escape_sequence(seq) != "esc":
+            break
+    return seq
+
+
+def _decode_escape_sequence(seq: str) -> str:
+    if len(seq) < 2:
+        return "esc"
+    if seq[0] in {"[", "O"}:
+        return _ESCAPE_KEY_BY_FINAL.get(seq[-1], "esc")
+    return "esc"

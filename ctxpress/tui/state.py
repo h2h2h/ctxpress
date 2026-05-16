@@ -25,6 +25,7 @@ class TuiDataSource(Protocol):
         self,
         *,
         selected_request_id: str | None = None,
+        selected_conversation_id: str | None = None,
         selected_block_id: str | None = None,
     ) -> Snapshot: ...
 
@@ -47,12 +48,20 @@ class DemoDataSource:
         self,
         *,
         selected_request_id: str | None = None,
+        selected_conversation_id: str | None = None,
         selected_block_id: str | None = None,
     ) -> Snapshot:
         data = demo_snapshot()
+        if selected_conversation_id:
+            data["requests"]["selected_conversation_id"] = selected_conversation_id
+            for row in data["requests"].get("conversations", []):
+                row["selected"] = row.get("conversation_id") == selected_conversation_id
         if selected_request_id:
             data["requests"]["selected_request_id"] = selected_request_id
+            data["requests"]["selected_turn_id"] = selected_request_id
             for row in data["requests"]["requests"]:
+                row["selected"] = row.get("request_id") == selected_request_id
+            for row in data["requests"].get("turns", []):
                 row["selected"] = row.get("request_id") == selected_request_id
         return data
 
@@ -119,10 +128,12 @@ class LiveDataSource:
         self,
         *,
         selected_request_id: str | None = None,
+        selected_conversation_id: str | None = None,
         selected_block_id: str | None = None,
     ) -> Snapshot:
         return self.client.fetch_snapshot(
             selected_request_id=selected_request_id,
+            selected_conversation_id=selected_conversation_id,
             selected_block_id=selected_block_id,
         )
 
@@ -254,6 +265,7 @@ class TuiState:
     summary_edit: SummaryEditState | None = None
     inspector_detail_overlay: InspectorDetailOverlay | None = None
     selected_request_index: int = 0
+    selected_turn_index: int = 0
     selected_block_index: int = 0
     selected_inspector_block_index: int = 0
     snapshot_data: Snapshot = field(default_factory=dict)
@@ -268,6 +280,7 @@ class TuiState:
         try:
             self.snapshot_data = source.snapshot(
                 selected_request_id=self.selected_request_id(),
+                selected_conversation_id=self.selected_conversation_id(),
                 selected_block_id=self.selected_block_id(),
             )
             self.last_error = ""
@@ -279,12 +292,28 @@ class TuiState:
                 errors.append({"code": "store_unavailable", "message": self.last_error})
 
     def selected_request_id(self) -> str | None:
+        requests = as_dict(self.snapshot_data.get("requests"))
+        if not as_list(requests.get("conversations")) and not as_list(requests.get("turns")):
+            rows = self.visible_requests()
+            if rows:
+                index = clamp_index(self.selected_request_index, len(rows))
+                value = as_dict(rows[index]).get("request_id")
+                return str(value) if value else None
+        rows = self.visible_turns()
+        if not rows:
+            value = requests.get("selected_turn_id") or requests.get("selected_request_id")
+            return str(value) if value else None
+        index = clamp_index(self.selected_turn_index, len(rows))
+        value = as_dict(rows[index]).get("request_id")
+        return str(value) if value else None
+
+    def selected_conversation_id(self) -> str | None:
         rows = self.visible_requests()
         if not rows:
-            value = as_dict(self.snapshot_data.get("requests")).get("selected_request_id")
+            value = as_dict(self.snapshot_data.get("requests")).get("selected_conversation_id")
             return str(value) if value else None
         index = clamp_index(self.selected_request_index, len(rows))
-        value = as_dict(rows[index]).get("request_id")
+        value = as_dict(rows[index]).get("conversation_id")
         return str(value) if value else None
 
     def selected_block_id(self) -> str | None:
@@ -298,7 +327,8 @@ class TuiState:
         return str(value) if value else None
 
     def visible_requests(self) -> list[JsonDict]:
-        raw = as_list(as_dict(self.snapshot_data.get("requests")).get("requests"))
+        requests = as_dict(self.snapshot_data.get("requests"))
+        raw = as_list(requests.get("conversations")) or as_list(requests.get("requests"))
         rows = [as_dict(row) for row in raw]
         if not self.filter_text:
             return rows
@@ -309,9 +339,35 @@ class TuiState:
             if query
             in " ".join(
                 str(row.get(key, ""))
-                for key in ("request_id", "session_id", "client", "state", "model", "summary")
+                for key in (
+                    "conversation_id",
+                    "request_id",
+                    "session_id",
+                    "primary_session_id",
+                    "main_session_id",
+                    "client",
+                    "state",
+                    "model",
+                    "summary",
+                    "request_kind",
+                )
             ).lower()
         ]
+
+    def visible_turns(self) -> list[JsonDict]:
+        requests = as_dict(self.snapshot_data.get("requests"))
+        selected = self.selected_conversation_id()
+        conversations = as_list(requests.get("conversations"))
+        for row in self.visible_requests() if conversations else []:
+            if selected and row.get("conversation_id") != selected:
+                continue
+            row_turns = [as_dict(turn) for turn in as_list(row.get("turns"))]
+            if row_turns:
+                return row_turns
+        turns = [as_dict(row) for row in as_list(requests.get("turns"))]
+        if turns:
+            return turns
+        return [as_dict(row) for row in as_list(requests.get("requests"))]
 
     def hitl_blocks(self) -> list[JsonDict]:
         visible: list[JsonDict] = []
@@ -553,16 +609,12 @@ class TuiState:
             self.request_action("apply_staged_plan")
         elif self.screen == "hitl" and key == "D":
             self.request_action("discard_staged_plan")
-        elif self.screen == "hitl" and key in {"e", "right", "left"}:
-            self.toggle_selected_expansion(force=(key == "right"), collapse=(key == "left"))
+        elif self.screen == "hitl" and key == "e":
+            self.toggle_selected_expansion()
         elif (
-            self.screen == "inspector"
-            and self.inspector_view == "blocks"
-            and key in {"e", "enter", "right", "left"}
+            self.screen == "inspector" and self.inspector_view == "blocks" and key in {"e", "enter"}
         ):
-            self.toggle_selected_inspector_block_expansion(
-                force=(key == "right"), collapse=(key == "left")
-            )
+            self.toggle_selected_inspector_block_expansion()
         elif (
             self.screen == "inspector"
             and self.inspector_view == "blocks"
@@ -591,6 +643,10 @@ class TuiState:
             self._move_inspector_block(1)
         elif key in {"k", "up"} and self.screen == "inspector" and self.inspector_view == "blocks":
             self._move_inspector_block(-1)
+        elif key in {".", "]"} and self.screen in {"overview", "inspector"}:
+            self._move_turn(1)
+        elif key in {",", "["} and self.screen in {"overview", "inspector"}:
+            self._move_turn(-1)
         elif key in {"j", "down"}:
             self._move_request(1)
         elif key in {"k", "up"}:
@@ -998,6 +1054,7 @@ class TuiState:
             len(self.visible_requests()),
         )
         if self.selected_request_index != before:
+            self.selected_turn_index = 0
             self.selected_inspector_block_index = 0
 
     def _move_block(self, delta: int) -> None:
@@ -1005,6 +1062,15 @@ class TuiState:
             self.selected_block_index + delta,
             len(self.hitl_blocks()),
         )
+
+    def _move_turn(self, delta: int) -> None:
+        before = self.selected_turn_index
+        self.selected_turn_index = clamp_index(
+            self.selected_turn_index + delta,
+            len(self.visible_turns()),
+        )
+        if self.selected_turn_index != before:
+            self.selected_inspector_block_index = 0
 
     def _move_inspector_block(self, delta: int) -> None:
         self.selected_inspector_block_index = clamp_index(
@@ -1016,6 +1082,7 @@ class TuiState:
         self.selected_request_index = clamp_index(
             self.selected_request_index, len(self.visible_requests())
         )
+        self.selected_turn_index = clamp_index(self.selected_turn_index, len(self.visible_turns()))
         self.selected_block_index = clamp_index(self.selected_block_index, len(self.hitl_blocks()))
         self.selected_inspector_block_index = clamp_index(
             self.selected_inspector_block_index, len(self.inspector_blocks())

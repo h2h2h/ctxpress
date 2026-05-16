@@ -592,7 +592,12 @@ def test_tui_dto_endpoints_for_completed_turn():
 
     reqs = c.get("/_api/tui/requests")
     assert reqs.status_code == 200
-    assert reqs.json()["requests"][0]["request_id"] == "req_tui"
+    req_data = reqs.json()
+    assert req_data["requests"][0]["request_id"] == "req_tui"
+    assert req_data["conversations"][0]["selected_turn_id"] == "req_tui"
+    assert req_data["turns"][0]["request_id"] == "req_tui"
+    assert req_data["selected_conversation_id"] == req_data["conversations"][0]["conversation_id"]
+    assert req_data["selected_turn_id"] == "req_tui"
 
     atoms = c.get("/_api/turns/req_tui/atoms").json()["atoms"]
     block_id = atoms[0]["atom_id"]
@@ -1275,6 +1280,14 @@ def test_conversations_main_and_auxiliary_grouped():
     kinds = {s["session_id"]: s["request_kind"] for s in conv["sessions"]}
     assert kinds["sess_main"] == "main"
     assert kinds["sess_aux"] == "auxiliary"
+
+    tui = c.get(f"/_api/tui/requests?selected_conversation_id={conv['conversation_id']}").json()
+    turn_ids = {turn["request_id"] for turn in tui["turns"]}
+    turn_kinds = {turn["request_id"]: turn["request_kind"] for turn in tui["turns"]}
+    assert turn_ids == {"main_r1", "aux_r1"}
+    assert turn_kinds["main_r1"] == "main"
+    assert turn_kinds["aux_r1"] == "auxiliary"
+    assert tui["selected_turn_id"] == "main_r1"
 
 
 def test_conversations_different_user_content_separate():

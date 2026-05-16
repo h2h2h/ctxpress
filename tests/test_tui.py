@@ -8,6 +8,7 @@ from pathlib import Path
 import httpx
 from rich.console import Console
 
+from ctxpress.tui.app import _decode_escape_sequence
 from ctxpress.tui.client import TuiClient
 from ctxpress.tui.dto import REQUIRED_STATE_CODES
 from ctxpress.tui.fixtures import demo_snapshot
@@ -42,7 +43,7 @@ def test_demo_render_covers_panels_and_required_states() -> None:
         "compression",
         "assembly",
         "health",
-        "requests",
+        "conversations",
         "signals",
     ):
         assert label in desktop
@@ -51,7 +52,7 @@ def test_demo_render_covers_panels_and_required_states() -> None:
 
     compact = _render_text(state, 100, 30)
     assert "overview" in compact
-    assert "requests" in compact
+    assert "conversations" in compact
 
     narrow = _render_text(state, 70, 24)
     assert "overview" in narrow
@@ -83,10 +84,49 @@ def test_inspector_resize_keeps_split_pane_topology() -> None:
 
     for width in (100, 120, 140):
         rendered = _render_text(state, width, 30)
-        title_line = next(line for line in rendered.splitlines() if "requests" in line)
+        title_line = next(line for line in rendered.splitlines() if "conversations" in line)
         assert "turn inspector" in title_line
         assert "hitl_pending" in rendered
         assert "wire" in rendered
+
+
+def test_conversation_panel_separates_turn_selection() -> None:
+    source = DemoDataSource()
+    state = TuiState(demo=True)
+    state.refresh(source)
+
+    rendered = _render_text(state, 140, 40)
+    assert "conversations" in rendered
+    assert ", prev  . next turn" in rendered
+    assert "Generate title for migration plan" in rendered
+    assert "aux" in rendered
+    assert state.selected_conversation_id() == "conv_demo"
+    assert state.selected_request_id() == "req_demo_hitl"
+    state.screen = "inspector"
+    inspector_rendered = _render_text(state, 140, 40)
+    assert "Generate title for migrat" in inspector_rendered
+
+    state.dispatch_key(".")
+
+    assert state.selected_conversation_id() == "conv_demo"
+    assert state.selected_request_id() == "req_demo_fallback"
+
+    state.dispatch_key(".")
+
+    assert state.selected_request_id() == "req_demo_title"
+
+    state.dispatch_key(",")
+
+    assert state.selected_request_id() == "req_demo_fallback"
+
+
+def test_arrow_key_reader_maps_left_and_right() -> None:
+    assert _decode_escape_sequence("[C") == "right"
+    assert _decode_escape_sequence("[D") == "left"
+    assert _decode_escape_sequence("OC") == "right"
+    assert _decode_escape_sequence("OD") == "left"
+    assert _decode_escape_sequence("[1;2C") == "right"
+    assert _decode_escape_sequence("[1;2D") == "left"
 
 
 def test_inspector_views_render_wire_blocks_rewrite_and_raw() -> None:

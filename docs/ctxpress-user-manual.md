@@ -230,8 +230,9 @@ preview 和 fallback 的根数据。
 | Turn | 一次模型请求和响应。 |
 | Request id | 单次请求 id，TUI 用它选择 Inspector 和 HITL review。 |
 
-TUI 的 request list 会混合展示 pending HITL 请求和已完成 turn。选中某行后，
-Overview、Inspector 和 HITL screen 都会围绕该 request 展示状态。
+TUI 的左侧列表与 Web UI 一样按 conversation 展示。选中 conversation 后，
+下方 turns 子列表显示该 conversation 内的单次 turn；Inspector 和 HITL screen
+围绕当前选中的 turn/request id 展示状态。
 
 ### 4.3 Atom
 
@@ -406,19 +407,26 @@ summarizer 配置。
 `store=memory` 表示没有 SQLite 持久化。此时 raw view、HITL rewrite、auto rewrite
 会受到限制。
 
-### 6.6 requests pane
+### 6.6 conversations / turns pane
 
 | 列 | 含义 |
 |---|---|
-| `>` | 当前选中 request。 |
-| `request` | request 摘要或短 id。 |
-| `state` | `completed`、`hitl_pending`、`upstream_error` 等。 |
-| `model` | 请求模型。 |
-| `tokens` | 估算 payload tokens。 |
-| `cache` | cache read ratio。 |
+| `>` | 当前选中 conversation 或 turn。 |
+| `conversation` | conversation 摘要或短 id。 |
+| `state` | conversation 状态，优先显示 `hitl_pending`、`upstream_error` 等。 |
+| `turns` | conversation 内 turn 数量。 |
+| `model` | conversation 主要模型。 |
+| `tokens` | conversation 内 turn token 合计。 |
+| `cache` | 平均 cache read ratio。 |
 | `1-12/30 ^v` | 当前可见范围和滚动方向。 |
 
-用 `j/k` 移动选中请求。选中后可以按 `2` 看 Inspector，或按 `3` 看 HITL。
+用 `j/k` 移动 conversation；用 `,` / `.` 切换当前 conversation 内的
+turn。选中 turn 后可以按 `2` 看 Inspector，或按 `3` 看 HITL。
+
+在 Inspector / HITL 的左右分屏中，左侧窄栏也会显示当前 conversation 的 turns。
+如果客户端为同一次用户请求额外发起 title/meta 辅助 session，你会在 turns 子列表中
+看到 `aux` turn；用 `,` / `.` 切到该 turn 后，Inspector 会展示这个 title/meta
+请求自己的 wire、blocks、raw 上下文。
 
 ### 6.7 signals pane
 
@@ -480,8 +488,7 @@ blocks view 显示压缩层生成的 context blocks。
 | `summary` | summary 状态。 |
 | `cache` | 修改该 block 的 cache 风险。 |
 
-在 blocks view 中，`j/k` 选择 block，`e`、`Enter` 或右方向键展开，左方向键
-折叠。`g` 会用小窗口打开当前 block 的完整 gist，`m` 会用小窗口打开完整
+在 blocks view 中，`j/k` 选择 block，`e` 或 `Enter` 展开/折叠。`g` 会用小窗口打开当前 block 的完整 gist，`m` 会用小窗口打开完整
 messages/source span 原始内容，`t` 会用小窗口打开完整 tree；小窗口内可用
 `j/k`、上下方向键或 `PgUp/PgDn` 滚动，用 `Esc` 关闭。展开后会显示：
 
@@ -634,8 +641,6 @@ Release、use auto、fallback 都会打开 confirm overlay，防止误触。
 | 键 | 作用 |
 |---|---|
 | `e` | 展开或折叠 episode。 |
-| `→` | 展开 episode。 |
-| `←` | 折叠 episode。 |
 
 对 episode 执行 depth/pin/omit/reset 时，TUI 会把操作展开到 child atoms：
 

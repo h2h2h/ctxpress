@@ -325,10 +325,14 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
         }
 
     @app.get("/_api/tui/requests")
-    async def tui_requests(selected_request_id: str | None = None) -> dict:
+    async def tui_requests(
+        selected_request_id: str | None = None,
+        selected_conversation_id: str | None = None,
+    ) -> dict:
+        requested_turn_id = selected_request_id
         pending = _pending_entries(app)
         pending_ids = {p["request_id"] for p in pending}
-        rows = []
+        rows: list[dict] = []
         latest_id = selected_request_id
         for entry in pending:
             row = _pending_tui_request_row(app, entry)
@@ -358,7 +362,40 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
                 )
         for row in rows:
             row["selected"] = row["request_id"] == latest_id
-        return {"requests": rows[:100], "selected_request_id": latest_id}
+
+        conversations = _tui_conversations(store, rows)
+        if selected_conversation_id is None and latest_id:
+            selected_conversation_id = _conversation_id_for_turn(conversations, latest_id)
+        if selected_conversation_id is None and conversations:
+            selected_conversation_id = conversations[0]["conversation_id"]
+        turns = _turns_for_tui_conversation(conversations, selected_conversation_id)
+        selected_turn_id = requested_turn_id
+        if selected_turn_id is None or not any(t["request_id"] == selected_turn_id for t in turns):
+            selected_conv = next(
+                (
+                    conv
+                    for conv in conversations
+                    if conv["conversation_id"] == selected_conversation_id
+                ),
+                {},
+            )
+            selected_turn_id = selected_conv.get("selected_turn_id") or (
+                turns[0]["request_id"] if turns else latest_id
+            )
+        for conv in conversations:
+            conv["selected"] = conv["conversation_id"] == selected_conversation_id
+            if conv["selected"]:
+                conv["selected_turn_id"] = selected_turn_id
+        for turn in turns:
+            turn["selected"] = turn["request_id"] == selected_turn_id
+        return {
+            "requests": rows[:100],
+            "conversations": conversations[:100],
+            "turns": turns[:100],
+            "selected_request_id": selected_turn_id,
+            "selected_turn_id": selected_turn_id,
+            "selected_conversation_id": selected_conversation_id,
+        }
 
     @app.get("/_api/tui/hitl-review/{request_id}")
     async def tui_hitl_review(request_id: str) -> dict:
@@ -2440,6 +2477,162 @@ def _pending_entries(app) -> list[dict]:
     if coordinator is None or not hasattr(coordinator, "snapshot_with_elapsed"):
         return []
     return list(coordinator.snapshot_with_elapsed())
+
+
+def _tui_conversations(store, flat_rows: list[dict]) -> list[dict]:
+    conversations = []
+    for conv in _derive_conversations(store):
+        turns = _tui_turn_rows_for_sessions(store, conv["sessions"])
+        selected_turn_id = _default_turn_id_for_conversation(conv, turns)
+        conversations.append(
+            {
+                "conversation_id": conv["conversation_id"],
+                "primary_session_id": conv["primary_session_id"],
+                "main_session_id": conv["main_session_id"],
+                "session_ids": list(conv["session_ids"]),
+                "state": _conversation_state(turns),
+                "request_kind": "auxiliary" if conv["is_auxiliary_only"] else "main",
+                "model": conv["model"],
+                "tokens": sum(int(t.get("tokens") or 0) for t in turns),
+                "cache_read_ratio": _average_cache_ratio(turns),
+                "total_turns": conv["total_turns"],
+                "turns": turns,
+                "selected_turn_id": selected_turn_id,
+                "summary": _conversation_summary(conv, turns),
+                "selected": False,
+            }
+        )
+    by_id = {conv["conversation_id"]: conv for conv in conversations}
+    for row in flat_rows:
+        if row.get("state") != "hitl_pending":
+            continue
+        conv_id = str(row.get("conversation_id") or f"pending:{row.get('request_id')}")
+        turn_row = dict(row)
+        turn_row.setdefault("turn_id", turn_row.get("request_id"))
+        turn_row.setdefault("turn_index", 0)
+        turn_row.setdefault("timestamp", 0)
+        if conv_id not in by_id:
+            conv = {
+                "conversation_id": conv_id,
+                "primary_session_id": row.get("session_id") or "",
+                "main_session_id": row.get("session_id") or "",
+                "session_ids": [row.get("session_id") or ""],
+                "state": "hitl_pending",
+                "request_kind": "pending",
+                "model": row.get("model") or "",
+                "tokens": int(row.get("tokens") or 0),
+                "cache_read_ratio": float(row.get("cache_read_ratio") or 0.0),
+                "total_turns": 1,
+                "turns": [turn_row],
+                "selected_turn_id": row.get("request_id"),
+                "summary": row.get("summary") or row.get("request_id") or "",
+                "selected": False,
+            }
+            conversations.insert(0, conv)
+            by_id[conv_id] = conv
+            continue
+        conv = by_id[conv_id]
+        if not any(t.get("request_id") == row.get("request_id") for t in conv["turns"]):
+            conv["turns"].insert(0, turn_row)
+            conv["total_turns"] += 1
+            conv["tokens"] += int(row.get("tokens") or 0)
+        conv["state"] = "hitl_pending"
+        conv["selected_turn_id"] = row.get("request_id")
+    conversations.sort(
+        key=lambda c: (c.get("state") == "hitl_pending", _conversation_sort_value(c)),
+        reverse=True,
+    )
+    return conversations
+
+
+def _tui_turn_rows_for_sessions(store, sessions: list[dict]) -> list[dict]:
+    kind_by_session = {s["session_id"]: s.get("request_kind", "unknown") for s in sessions}
+    rows = []
+    for session_meta in sessions:
+        session_id = session_meta["session_id"]
+        sess = store.get_session(session_id)
+        if sess is None:
+            continue
+        for idx, turn in enumerate(sess.turns):
+            rows.append(_tui_turn_row(sess, turn, idx, kind_by_session.get(session_id, "unknown")))
+    rows.sort(key=lambda r: float(r.get("timestamp") or 0), reverse=True)
+    return rows
+
+
+def _tui_turn_row(sess, turn, turn_index: int, request_kind: str) -> dict:
+    return {
+        "turn_id": turn.request_id,
+        "turn_index": turn_index,
+        "request_id": turn.request_id,
+        "session_id": sess.session_id,
+        "conversation_id": None,
+        "request_kind": request_kind,
+        "client": "proxy",
+        "state": "completed",
+        "model": turn.model,
+        "tokens": turn.analysis.total_tokens,
+        "cache_read_ratio": turn.usage.cache_hit_ratio if turn.usage else 0.0,
+        "plan_state": "none",
+        "summary": _turn_summary(turn),
+        "timestamp": turn.timestamp,
+        "selected": False,
+    }
+
+
+def _default_turn_id_for_conversation(conv: dict, turns: list[dict]) -> str | None:
+    if not turns:
+        return None
+    for session_id in (conv.get("main_session_id"), conv.get("primary_session_id")):
+        if not session_id:
+            continue
+        for turn in turns:
+            if turn.get("session_id") == session_id:
+                return str(turn.get("request_id"))
+    return str(turns[0].get("request_id"))
+
+
+def _turns_for_tui_conversation(
+    conversations: list[dict], conversation_id: str | None
+) -> list[dict]:
+    for conv in conversations:
+        if conv["conversation_id"] == conversation_id:
+            return conv["turns"]
+    return []
+
+
+def _conversation_id_for_turn(conversations: list[dict], turn_id: str) -> str | None:
+    for conv in conversations:
+        if any(t.get("request_id") == turn_id for t in conv.get("turns", [])):
+            return str(conv["conversation_id"])
+    return None
+
+
+def _conversation_state(turns: list[dict]) -> str:
+    if any(t.get("state") == "hitl_pending" for t in turns):
+        return "hitl_pending"
+    if any(t.get("state") == "upstream_error" for t in turns):
+        return "upstream_error"
+    return "completed" if turns else "empty"
+
+
+def _average_cache_ratio(turns: list[dict]) -> float:
+    if not turns:
+        return 0.0
+    return sum(float(t.get("cache_read_ratio") or 0.0) for t in turns) / len(turns)
+
+
+def _conversation_sort_value(conv: dict) -> float:
+    turns = conv.get("turns") or []
+    if turns:
+        return max(float(t.get("timestamp") or 0.0) for t in turns)
+    return float(conv.get("last_seen") or 0.0)
+
+
+def _conversation_summary(conv: dict, turns: list[dict]) -> str:
+    if turns:
+        return str(turns[0].get("summary") or turns[0].get("request_id") or conv["conversation_id"])
+    last_turn = conv.get("last_turn") or {}
+    return str(last_turn.get("request_id") or conv["conversation_id"])
 
 
 def _pending_tui_request_row(app, entry: dict) -> dict:

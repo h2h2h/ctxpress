@@ -455,27 +455,34 @@ def _health_panel(state: TuiState) -> Panel:
 
 
 def _requests_panel(state: TuiState, *, limit: int, compact: bool = False) -> Panel:
+    has_conversations = bool(
+        as_list(as_dict(state.snapshot_data.get("requests")).get("conversations"))
+    )
+    row_limit = max(3, limit // 2) if compact and has_conversations else limit
+    turn_limit = max(3, limit - row_limit - 3) if compact else 4
     table = Table(box=box.SIMPLE, expand=True)
     table.add_column("", width=1, no_wrap=True)
-    table.add_column("request", ratio=3, min_width=18, overflow="ellipsis", no_wrap=True)
+    table.add_column("conversation", ratio=3, min_width=18, overflow="ellipsis", no_wrap=True)
     table.add_column("state", width=13, no_wrap=True)
     if not compact:
+        table.add_column("turns", width=5, justify="right", no_wrap=True)
         table.add_column("model", width=16, no_wrap=True)
         table.add_column("tokens", width=7, justify="right", no_wrap=True)
         table.add_column("cache", width=6, justify="right", no_wrap=True)
     rows = state.visible_requests()
-    start, end, selected = _window_for_selection(len(rows), state.selected_request_index, limit)
+    start, end, selected = _window_for_selection(len(rows), state.selected_request_index, row_limit)
     for idx, row in enumerate(rows[start:end], start=start):
         marker = ">" if idx == selected else " "
         style = f"bold {THEME.selected_fg} on {THEME.selected_bg}" if idx == selected else ""
         cells = [
             marker,
-            clip(row.get("summary") or row.get("request_id"), 42),
+            clip(row.get("summary") or row.get("conversation_id") or row.get("request_id"), 42),
             str(row.get("state", "")),
         ]
         if not compact:
             cells.extend(
                 [
+                    str(row.get("total_turns") or len(as_list(row.get("turns"))) or 1),
                     clip(row.get("model"), 18),
                     tokens(row.get("tokens")),
                     pct(row.get("cache_read_ratio")),
@@ -484,13 +491,57 @@ def _requests_panel(state: TuiState, *, limit: int, compact: bool = False) -> Pa
         table.add_row(*cells, style=style)
     if not rows:
         table.add_row(
-            *(["", "no requests", ""] if compact else ["", "no requests", "", "", "", ""])
+            *(
+                ["", "no conversations", ""]
+                if compact
+                else ["", "no conversations", "", "", "", "", ""]
+            )
         )
+    body: RenderableType = (
+        table
+        if not has_conversations
+        else Group(table, _turns_table(state, limit=turn_limit, compact=compact))
+    )
     return _panel(
-        table,
-        title=f"requests {_position_hint(start, end, len(rows))}",
+        body,
+        title=f"conversations {_position_hint(start, end, len(rows))}",
         border_style=THEME.title,
     )
+
+
+def _turns_table(state: TuiState, *, limit: int = 4, compact: bool = False) -> Table:
+    rows = state.visible_turns()
+    table = Table(box=box.SIMPLE, expand=True)
+    table.add_column("", width=1, no_wrap=True)
+    table.add_column("turn", ratio=3, min_width=14, overflow="ellipsis", no_wrap=True)
+    table.add_column("kind", width=5, no_wrap=True)
+    if not compact:
+        table.add_column("state", width=13, no_wrap=True)
+        table.add_column("tokens", width=7, justify="right", no_wrap=True)
+    start, end, selected = _window_for_selection(len(rows), state.selected_turn_index, limit)
+    for idx, row in enumerate(rows[start:end], start=start):
+        style = f"bold {THEME.selected_fg} on {THEME.selected_bg}" if idx == selected else ""
+        cells = [
+            ">" if idx == selected else " ",
+            clip(row.get("summary") or row.get("request_id"), 42),
+            _turn_kind_label(row),
+        ]
+        if not compact:
+            cells.extend([str(row.get("state", "")), tokens(row.get("tokens"))])
+        table.add_row(*cells, style=style)
+    if not rows:
+        table.add_row(*(["", "no turns", ""] if compact else ["", "no turns", "", "", ""]))
+    table.caption = ", prev  . next turn  " + _position_hint(start, end, len(rows))
+    return table
+
+
+def _turn_kind_label(row: dict[str, Any]) -> str:
+    kind = str(row.get("request_kind") or "turn")
+    if kind == "auxiliary":
+        return "aux"
+    if kind == "main":
+        return "main"
+    return clip(kind, 5)
 
 
 def _signals_panel(state: TuiState) -> Panel:
@@ -951,7 +1002,7 @@ def _overlay(state: TuiState) -> Panel | None:
     if state.overlay == "help":
         return _panel(
             Text(
-                "Keys: j/k requests or inspector blocks, j/k blocks in HITL, tab screen, "
+                "Keys: j/k conversations or inspector blocks, ,/. turns, j/k blocks in HITL, tab screen, "
                 "w/b/r/a inspector views, e expand/collapse, Space/f/s/v/m/t edit depth, "
                 "g full gist, m full messages, t full tree, o omit, p pin, P preview, Enter release or "
                 "expand block, E edit summary, C confirm candidate, R reject candidate, "

@@ -75,6 +75,7 @@ class TuiClient:
         self,
         *,
         selected_request_id: str | None = None,
+        selected_conversation_id: str | None = None,
         selected_block_id: str | None = None,
     ) -> Snapshot:
         snapshot: Snapshot = {
@@ -82,11 +83,20 @@ class TuiClient:
             "overview": self.get_json("/_api/tui/overview"),
             "context_cache": self.get_json("/_api/tui/context-cache"),
         }
-        req_params = {"selected_request_id": selected_request_id} if selected_request_id else None
+        req_params = {}
+        if selected_request_id:
+            req_params["selected_request_id"] = selected_request_id
+        if selected_conversation_id:
+            req_params["selected_conversation_id"] = selected_conversation_id
+        req_params = req_params or None
         requests = self.get_json("/_api/tui/requests", params=req_params)
         snapshot["requests"] = requests
 
-        request_id = requests.get("selected_request_id") or selected_request_id
+        request_id = (
+            requests.get("selected_turn_id")
+            or requests.get("selected_request_id")
+            or selected_request_id
+        )
         if request_id:
             inspector = self._maybe_get(f"/_api/turns/{request_id}/inspector")
             if inspector.get("raw_state") == "available":
