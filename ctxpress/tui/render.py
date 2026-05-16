@@ -184,7 +184,7 @@ def _overview_top_height(height: int) -> int:
 
 
 def _request_limit(height: int) -> int:
-    return max(3, min(12, height - 5))
+    return max(4, min(18, height - 4))
 
 
 def _label(value: str) -> Text:
@@ -462,8 +462,15 @@ def _requests_panel(state: TuiState, *, limit: int, compact: bool = False) -> Pa
     has_conversations = bool(
         as_list(as_dict(state.snapshot_data.get("requests")).get("conversations"))
     )
-    row_limit = max(3, limit // 2) if compact and has_conversations else limit
-    turn_limit = max(3, limit - row_limit - 3) if compact else 4
+    rows = state.visible_requests()
+    if has_conversations:
+        max_conversation_rows = max(4, min(8 if compact else 10, limit // 2))
+        row_limit = min(max_conversation_rows, max(1, len(rows)))
+        turn_gap = 2 if compact else 3
+        turn_limit = max(5 if compact else 6, limit - row_limit - turn_gap)
+    else:
+        row_limit = limit
+        turn_limit = 4
     table = Table(box=box.SIMPLE, expand=True)
     table.add_column("", width=1, no_wrap=True)
     table.add_column("conversation", ratio=3, min_width=18, overflow="ellipsis", no_wrap=True)
@@ -475,7 +482,6 @@ def _requests_panel(state: TuiState, *, limit: int, compact: bool = False) -> Pa
         table.add_column("model", width=16, no_wrap=True)
         table.add_column("tokens", width=7, justify="right", no_wrap=True)
         table.add_column("cache", width=6, justify="right", no_wrap=True)
-    rows = state.visible_requests()
     start, end, selected = _window_for_selection(len(rows), state.selected_request_index, row_limit)
     for idx, row in enumerate(rows[start:end], start=start):
         marker = ">" if idx == selected else " "

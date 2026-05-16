@@ -121,6 +121,33 @@ def test_conversation_panel_separates_turn_selection() -> None:
     assert state.selected_request_id() == "req_demo_fallback"
 
 
+def test_compact_request_panel_uses_extra_height_for_turns() -> None:
+    state = TuiState(demo=True, screen="inspector")
+    snapshot = demo_snapshot()
+    base_turn = snapshot["requests"]["conversations"][0]["turns"][0]
+    turns = []
+    for idx in range(10):
+        turn = dict(base_turn)
+        turn["turn_id"] = f"req_extra_{idx}"
+        turn["request_id"] = f"req_extra_{idx}"
+        turn["summary"] = f"extra turn {idx}"
+        turn["timestamp"] = base_turn["timestamp"] - idx
+        turn["started_at"] = turn["timestamp"]
+        turn["selected"] = idx == 0
+        turns.append(turn)
+    snapshot["requests"]["conversations"][0]["turns"] = turns
+    snapshot["requests"]["conversations"][0]["total_turns"] = len(turns)
+    snapshot["requests"]["turns"] = turns
+    snapshot["requests"]["selected_request_id"] = "req_extra_0"
+    snapshot["requests"]["selected_turn_id"] = "req_extra_0"
+    state.snapshot_data = snapshot
+
+    rendered = _render_text(state, 120, 30)
+
+    assert "extra turn 7" in rendered
+    assert "1-10/10" in rendered
+
+
 def test_arrow_key_reader_maps_left_and_right() -> None:
     assert _decode_escape_sequence("[C") == "right"
     assert _decode_escape_sequence("[D") == "left"
@@ -500,7 +527,7 @@ def test_long_request_list_keeps_selected_request_visible() -> None:
     rendered = _render_text(state, 140, 40)
 
     assert "Request 18" in rendered
-    assert "13-24/30" in rendered
+    assert "10-27/30" in rendered
     assert "Request 00" not in rendered
     assert re.search(r">\s+Request 18", rendered)
 
