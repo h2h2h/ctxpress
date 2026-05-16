@@ -15,7 +15,8 @@ The contract below describes the target boundary. The current Rich TUI has
 implemented the core block-by-block AssemblyPlan editor: depth changes,
 pin/unpin, omit/restore, draft preview, and edited release. Remaining editor
 work is episode-level editing, semantic feedback, and staged/cache planner
-workflow tracked in docs/assembly-lego-editor-design.md.
+workflow tracked in docs/assembly-lego-editor-design.md and extended by
+[`0006-m6-semantic-feedback-staged-plans.md`](0006-m6-semantic-feedback-staged-plans.md).
 ```
 
 ## 1. Purpose

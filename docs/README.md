@@ -9,8 +9,9 @@ architecture work plus an abtop-inspired TUI.
 |---|---|
 | [`../AGENTS.md`](../AGENTS.md) | Shared `/goal` automation rules and project invariants. |
 | [`rfc/0005-contract-freeze-architecture-tui.md`](rfc/0005-contract-freeze-architecture-tui.md) | Frozen boundary contracts for architecture/TUI parallel work. |
+| [`rfc/0006-m6-semantic-feedback-staged-plans.md`](rfc/0006-m6-semantic-feedback-staged-plans.md) | M6 contract for human summaries, semantic feedback, saved recipes, and staged plans. |
 | [`context-observation-compression-assembly-design.md`](context-observation-compression-assembly-design.md) | Observation, Compression, and Assembly architecture design. |
-| [`assembly-lego-editor-design.md`](assembly-lego-editor-design.md) | Design for the missing block-by-block HITL Assembly Editor. |
+| [`assembly-lego-editor-design.md`](assembly-lego-editor-design.md) | Design for the HITL Assembly Editor and remaining semantic/staged workflow. |
 | [`abtop-tui-style-guide.md`](abtop-tui-style-guide.md) | TUI visual language, layout, and interaction guide. |
 | [`tui-user-guide.md`](tui-user-guide.md) | How to run the TUI with OpenCode and read every UI pane. |
 | [`01-architecture.md`](01-architecture.md) | Current architecture overview; should be updated as RFC0005 lands. |
@@ -44,6 +45,7 @@ not completion points for these goals.
 
 | RFC | Status | Purpose |
 |---|---|---|
+| [`rfc/0006-m6-semantic-feedback-staged-plans.md`](rfc/0006-m6-semantic-feedback-staged-plans.md) | Proposed | M6 semantic feedback, human summary, saved recipe, and staged plan contract. |
 | [`rfc/0005-contract-freeze-architecture-tui.md`](rfc/0005-contract-freeze-architecture-tui.md) | Current | Architecture/TUI contract freeze. |
 | [`rfc/0004-phase3-multilevel-hitl-ga.md`](rfc/0004-phase3-multilevel-hitl-ga.md) | Historical reference | Phase 3 L2 summary, segments, cache warning, HITL GA. |
 | [`rfc/0003-phase2-context-recipe-foundation.md`](rfc/0003-phase2-context-recipe-foundation.md) | Historical reference | Current Recipe compatibility layer and HITL beta foundation. |
@@ -89,7 +91,8 @@ For the HITL Assembly Editor / "Lego" work:
 3. `assembly-lego-editor-design.md`
 4. `context-observation-compression-assembly-design.md`
 5. `rfc/0005-contract-freeze-architecture-tui.md`
-6. Current TUI state/client/render code and HITL preview/release routes
+6. `rfc/0006-m6-semantic-feedback-staged-plans.md` when working on M6
+7. Current TUI state/client/render code and HITL preview/release routes
 
 For TUI work:
 
@@ -104,4 +107,5 @@ For contract revisions:
 1. `../AGENTS.md`
 2. `agents/contract-first.md`
 3. `rfc/0005-contract-freeze-architecture-tui.md`
-4. The affected architecture/TUI documents and current code contracts
+4. `rfc/0006-m6-semantic-feedback-staged-plans.md` for M6 feedback/staging work
+5. The affected architecture/TUI documents and current code contracts

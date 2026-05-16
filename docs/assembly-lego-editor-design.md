@@ -6,7 +6,8 @@
 > [`context-observation-compression-assembly-design.md`](context-observation-compression-assembly-design.md),
 > [`tui-user-guide.md`](tui-user-guide.md),
 > [`abtop-tui-style-guide.md`](abtop-tui-style-guide.md),
-> [`rfc/0005-contract-freeze-architecture-tui.md`](rfc/0005-contract-freeze-architecture-tui.md)
+> [`rfc/0005-contract-freeze-architecture-tui.md`](rfc/0005-contract-freeze-architecture-tui.md),
+> [`rfc/0006-m6-semantic-feedback-staged-plans.md`](rfc/0006-m6-semantic-feedback-staged-plans.md)
 >
 > Purpose: 记录 HITL Assembly Editor 的设计意图、已落地的 core Lego editing
 > 与 episode-level editing 能力，以及下一阶段 semantic feedback / staged plan
@@ -553,7 +554,9 @@ preview/release body 保持 atom-keyed；TUI 不从私有 episode state material
 
 ### M6: Human Semantic Feedback
 
-目标：用户操作反哺压缩层。当前尚未实现。
+目标：用户操作反哺压缩层，并让 plan 可以被 stage/save。当前尚未实现；
+contract 见
+[`rfc/0006-m6-semantic-feedback-staged-plans.md`](rfc/0006-m6-semantic-feedback-staged-plans.md)。
 
 ```text
 edit summary

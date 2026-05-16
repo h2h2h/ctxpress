@@ -4,6 +4,7 @@
 > Related: [`archive/design/context-assembly-vision.md`](archive/design/context-assembly-vision.md),
 > [`01-architecture.md`](01-architecture.md),
 > [`assembly-lego-editor-design.md`](assembly-lego-editor-design.md),
+> [`rfc/0006-m6-semantic-feedback-staged-plans.md`](rfc/0006-m6-semantic-feedback-staged-plans.md),
 > [`rfc/0004-phase3-multilevel-hitl-ga.md`](rfc/0004-phase3-multilevel-hitl-ga.md)
 >
 > Purpose: 将“像搭乐高一样组装上下文”的产品愿景落成一套可实施的三层架构：
@@ -69,6 +70,7 @@ HITL mode: 系统生成 draft AssemblyPlan，human 修改/确认后执行。
 未完成：higher-level Assembly workflow
   episode-level 批量编辑、human semantic feedback、summary editing、
   save/stage reusable recipe、cache planner staged decisions 仍是后续增强。
+  其中 M6 contract 见 RFC0006。
 ```
 
 本文描述的是三层架构目标模型；真正“搭积木”的 UI/实现规格见
@@ -1291,6 +1293,10 @@ saved recipe         -> RecipeBlock
 rejected candidate   -> candidate suppression
 ```
 
+M6 的具体 artifact、状态机、endpoint、TUI DTO 与验收测试以
+[`rfc/0006-m6-semantic-feedback-staged-plans.md`](rfc/0006-m6-semantic-feedback-staged-plans.md)
+为准。本文只保留三层架构中的职责边界。
+
 ---
 
 ## 10. Block 可理解性模板
@@ -1587,23 +1593,33 @@ propose_recipe 逐步演化为 build_auto_plan。
 apply_recipe 逐步演化为 materialize_plan。
 ```
 
-### M4: Cache Planner 与 Staged Plan
+### M4: Cache Planner 基础
 
 ```text
 引入 cache-safe/balanced/freeform。
-保存 staged plan。
-展示 cache frontier、invalidated cached tokens、apply now/stage choices。
+展示 cache frontier、invalidated cached tokens。
+为后续 staged plan/apply choices 提供 cache impact DTO。
 ```
 
-### M5: Semantic Enrichment
+### M5: Episode-Level HITL Editing
 
 ```text
-按 content_hash 生成 L2 summary。
-topic/issue/decision/constraint 先 candidate，human 确认后升格。
-所有 LLM 输出可关闭、可缓存、可超时、可预算限制。
+默认 HITL 操作 episode/group rows。
+展开后仍可直接编辑 atom。
+episode depth/pin/omit/reset 展开为 atom-keyed draft body。
 ```
 
-### M6: Auto Mode 升级
+### M6: Semantic Feedback And Staged Plans
+
+```text
+human summary editing。
+topic/issue/decision/constraint candidate 确认/拒绝。
+saved recipe。
+staged plan/apply/discard。
+具体 contract 见 RFC0006。
+```
+
+### M7: Auto Mode 升级
 
 ```text
 从 oldest-first downgrade 升级为 score + budget + depth resolver。

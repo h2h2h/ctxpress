@@ -8,6 +8,8 @@
 > [`context-observation-compression-assembly-design.md`](context-observation-compression-assembly-design.md)。
 > 组装层“搭积木”编辑器的目标规格见
 > [`assembly-lego-editor-design.md`](assembly-lego-editor-design.md)。
+> M6 semantic feedback / staged plan contract 见
+> [`rfc/0006-m6-semantic-feedback-staged-plans.md`](rfc/0006-m6-semantic-feedback-staged-plans.md)。
 >
 > Phase 1-3 RFC 仍可作为历史参考；当它们和 RFC0005 或本文冲突时，以 RFC0005
 > 和本文为准。

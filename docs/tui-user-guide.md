@@ -8,7 +8,8 @@ section of the terminal UI.
 > depth/pin/omit/reset, preview the draft, and release the edited draft body.
 > Remaining work is human semantic feedback and staged/cache planner workflows
 > described in
-> [`assembly-lego-editor-design.md`](assembly-lego-editor-design.md).
+> [`assembly-lego-editor-design.md`](assembly-lego-editor-design.md) and
+> [`rfc/0006-m6-semantic-feedback-staged-plans.md`](rfc/0006-m6-semantic-feedback-staged-plans.md).
 
 ## Quick Start With OpenCode
 
@@ -463,6 +464,9 @@ Not yet in the current TUI:
 | Summary editing | Human-edit or approve a block summary from the TUI. |
 | Semantic feedback | Confirm/reject decision, constraint, or issue candidates. |
 | Stage/apply plan | Save a reusable recipe or staged cache planner decision. |
+
+The M6 contract for those future actions lives in
+[`rfc/0006-m6-semantic-feedback-staged-plans.md`](rfc/0006-m6-semantic-feedback-staged-plans.md).
 
 ## Overlays
 

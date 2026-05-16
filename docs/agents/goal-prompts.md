@@ -233,3 +233,67 @@ Completion:
 - Do not call update_goal(status="complete") until every requirement maps to an
   artifact and verification result.
 ```
+
+## M6 Semantic Feedback And Staged Plans Goal
+
+Use this after RFC0006 has been accepted. This is the implementation goal for
+human summary editing, semantic candidate confirmation/rejection, saved recipes,
+and staged plans.
+
+```text
+/goal
+You are the M6 semantic feedback and staged plan agent for ctxpress.
+
+Read, in order:
+1. AGENTS.md
+2. docs/agents/architecture-agent.md
+3. docs/agents/tui-agent.md
+4. docs/00-vision.md
+5. docs/01-architecture.md
+6. docs/rfc/0005-contract-freeze-architecture-tui.md
+7. docs/rfc/0006-m6-semantic-feedback-staged-plans.md
+8. docs/context-observation-compression-assembly-design.md
+9. docs/assembly-lego-editor-design.md
+10. docs/tui-user-guide.md
+
+Objective:
+Fully implement the M6 contract from RFC0006. Users must be able to edit human
+summaries, confirm/reject semantic candidates, save a reusable recipe, and stage
+or apply an assembly plan without breaking existing HITL atom/episode editing.
+
+Required implementation scope:
+- FeedbackEvent persistence and privacy-safe session deletion.
+- Human SummaryArtifact write/read/effective-summary selection.
+- SemanticCandidate confirm/reject and confirmed semantic block read model.
+- SavedRecipe persistence, inactive-by-default behavior, and DTOs.
+- StagedPlan persistence, cache impact DTO, apply/discard validation, and TUI
+  actions.
+- Additive TUI DTO fields/endpoints from RFC0006.
+- TUI overlays/actions for summary edit, candidate confirm/reject, save recipe,
+  stage plan, apply/discard staged plan, and cache-breaking confirmation.
+- Tests and docs for every RFC0006 acceptance item.
+
+Hard constraints:
+- Proxy request hot path must not call an LLM.
+- Materializer remains deterministic and provider-schema safe.
+- TUI render/draw code performs no I/O and consumes DTOs only.
+- Human summaries require matching content_hash before they can be used as
+  effective summary depth.
+- LLM/rule candidates remain untrusted until human-confirmed.
+- Saved recipes do not auto-apply by default.
+- Stage/apply must revalidate protected atoms, raw availability, summary
+  freshness, and omit schema safety.
+
+Verification:
+- Add backend tests for every RFC0006 Backend Tests row.
+- Add TUI tests for every RFC0006 TUI Tests row.
+- Run focused TUI/backend tests, recipe/materializer/store compatibility tests,
+  ruff check, ruff format --check, git diff --check, and full pytest.
+- Record evidence in .codex-goal/evidence.md and keep checklist requirements
+  mapped to artifacts and verification.
+
+Completion:
+The goal is complete only when the M6 workflows work end-to-end in live TUI mode,
+all existing atom/episode HITL editing still passes, docs are current, and every
+checklist row is complete or explicitly accepted as deferred by the user.
+```
