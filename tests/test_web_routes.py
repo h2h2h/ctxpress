@@ -33,6 +33,7 @@ from ctxpress.proxy.hold import PendingReview
 from ctxpress.proxy.server import create_app
 from ctxpress.recipe.model import AtomId, Level, Recipe, RecipeMetadata
 from ctxpress.store.memory import MemoryStore
+from ctxpress.web.routes import _inspector_source_tree_for_json_value
 
 
 @pytest.fixture
@@ -525,8 +526,46 @@ def test_turn_context_inspector_rewrite_and_block_overlay():
     assert data["wire_view"]["messages"]
     assert data["block_overlay"]["view_mode"] == "atomic"
     assert data["block_overlay"]["blocks"]
+    block = next(item for item in data["block_overlay"]["blocks"] if item["source_span_details"])
+    span = block["source_span_details"][0]
+    assert block["resolved_atom_ids"]
+    assert span["json_path"].startswith(("/messages", "/system", "/tools"))
+    assert span["preview"]
+    assert span["source_text"]
+    assert span["source_text_available"] is True
     assert data["rewrite_view"]["rewrite_state"] == "rewritten"
     assert data["rewrite_view"]["changed_blocks"]
+
+
+def test_inspector_source_tree_extracts_tool_names():
+    tree = _inspector_source_tree_for_json_value(
+        [
+            {
+                "type": "function",
+                "function": {
+                    "name": "question",
+                    "description": "Ask the user questions during execution.",
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "bash",
+                    "description": "Execute shell commands.",
+                },
+            },
+        ]
+    )
+
+    assert tree == [
+        {
+            "label": "tools",
+            "children": [
+                {"label": "question", "description": "Ask the user questions during execution."},
+                {"label": "bash", "description": "Execute shell commands."},
+            ],
+        }
+    ]
 
 
 def test_tui_dto_endpoints_for_completed_turn():

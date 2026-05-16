@@ -164,19 +164,143 @@ def demo_snapshot() -> Snapshot:
                 "blocks": [
                     {
                         "block_id": "atom:system:0",
-                        "wire_refs": [],
-                        "source_spans": [],
+                        "block_type": "atomic",
+                        "resolved_atom_ids": ["atom:system:0"],
+                        "wire_refs": ["src_demo_system"],
+                        "source_spans": ["span_demo_system"],
+                        "source_ref_details": [
+                            {
+                                "source_ref_id": "src_demo_system",
+                                "request_id": "req_demo_hitl",
+                                "turn_id": "req_demo_hitl",
+                                "source_kind": "raw_request",
+                                "provider_format": "anthropic",
+                                "raw_state": "available",
+                                "content_hash": "demo_system_hash",
+                            }
+                        ],
+                        "source_span_details": [
+                            {
+                                "source_span_id": "span_demo_system",
+                                "source_ref_id": "src_demo_system",
+                                "json_path": "/system",
+                                "span_start": None,
+                                "span_end": None,
+                                "token_estimate": 2400,
+                                "preview": "System instructions and compression policy.",
+                                "source_text": "System instructions and compression policy.",
+                                "source_text_available": True,
+                            }
+                        ],
                         "selected_depth": "full",
                         "summary_status": "summary_missing",
                         "cache_risk": "cache_risk_unknown",
+                        "title": "System",
+                        "kind": "system",
+                        "gist": "System instructions and compression policy.",
+                        "tokens": 2400,
                     },
                     {
                         "block_id": "atom:history:12",
-                        "wire_refs": [],
-                        "source_spans": [],
+                        "block_type": "atomic",
+                        "resolved_atom_ids": ["atom:history:12"],
+                        "wire_refs": ["src_demo_message_12"],
+                        "source_spans": ["span_demo_message_12"],
+                        "source_ref_details": [
+                            {
+                                "source_ref_id": "src_demo_message_12",
+                                "request_id": "req_demo_hitl",
+                                "turn_id": "req_demo_hitl",
+                                "source_kind": "raw_request",
+                                "provider_format": "anthropic",
+                                "raw_state": "available",
+                                "content_hash": "demo_history_hash",
+                            }
+                        ],
+                        "source_span_details": [
+                            {
+                                "source_span_id": "span_demo_message_12",
+                                "source_ref_id": "src_demo_message_12",
+                                "json_path": "/messages/12",
+                                "span_start": None,
+                                "span_end": None,
+                                "token_estimate": 8900,
+                                "preview": "Please implement the migration and keep raw states explicit.",
+                                "source_text": (
+                                    "RAW message body: Please implement the migration and keep raw "
+                                    "states explicit."
+                                ),
+                                "source_text_available": True,
+                            }
+                        ],
                         "selected_depth": "preview",
                         "summary_status": "summary_stale",
                         "cache_risk": "safe",
+                        "title": "Current User",
+                        "kind": "current_user",
+                        "gist": "Please implement the migration and keep raw states explicit.",
+                        "tokens": 8900,
+                    },
+                    {
+                        "block_id": "atom:tools:0",
+                        "block_type": "atomic",
+                        "resolved_atom_ids": ["atom:tools:0"],
+                        "wire_refs": ["src_demo_tools"],
+                        "source_spans": ["span_demo_tools"],
+                        "source_ref_details": [
+                            {
+                                "source_ref_id": "src_demo_tools",
+                                "request_id": "req_demo_hitl",
+                                "turn_id": "req_demo_hitl",
+                                "source_kind": "raw_request",
+                                "provider_format": "anthropic",
+                                "raw_state": "available",
+                                "content_hash": "demo_tools_hash",
+                            }
+                        ],
+                        "source_span_details": [
+                            {
+                                "source_span_id": "span_demo_tools",
+                                "source_ref_id": "src_demo_tools",
+                                "json_path": "/tools",
+                                "span_start": None,
+                                "span_end": None,
+                                "token_estimate": 9698,
+                                "preview": "Tools definition for question and bash.",
+                                "source_text": (
+                                    '[{"function":{"name":"question","description":"Ask the '
+                                    'user questions during execution."}},{"function":{"name":"bash",'
+                                    '"description":"Execute shell commands."}}]'
+                                ),
+                                "source_text_available": True,
+                                "source_tree": [
+                                    {
+                                        "label": "tools",
+                                        "children": [
+                                            {"label": "question"},
+                                            {"label": "bash"},
+                                            {"label": "read_file"},
+                                            {"label": "write_file"},
+                                            {"label": "search"},
+                                            {"label": "glob"},
+                                            {"label": "patch"},
+                                            {"label": "test"},
+                                            {"label": "lint"},
+                                            {"label": "build"},
+                                            {"label": "inspect"},
+                                            {"label": "summarize"},
+                                        ],
+                                    }
+                                ],
+                            }
+                        ],
+                        "selected_depth": "full",
+                        "summary_status": "ready",
+                        "cache_risk": "safe",
+                        "title": "Tools Def",
+                        "kind": "tools_def",
+                        "gist": "Defines question and bash tools.",
+                        "tokens": 9698,
                     },
                 ],
             },

@@ -27,7 +27,7 @@ def render_app(state: TuiState, *, width: int, height: int) -> RenderableType:
     body: RenderableType = _body(state, mode, width, height - 2)
     overlay = _overlay(state)
     if overlay is not None:
-        body = _with_overlay(body, overlay)
+        body = _with_overlay(body, overlay, size=_overlay_size(state))
 
     root = Layout(name="root")
     root.split_column(
@@ -141,13 +141,19 @@ def _desktop_overview(state: TuiState, height: int) -> RenderableType:
     return layout
 
 
-def _with_overlay(body: RenderableType, overlay: RenderableType) -> Layout:
+def _with_overlay(body: RenderableType, overlay: RenderableType, *, size: int = 5) -> Layout:
     layout = Layout(name="body-with-overlay")
     layout.split_column(
         Layout(body, name="main", ratio=1, minimum_size=1),
-        Layout(overlay, name="overlay", size=5),
+        Layout(overlay, name="overlay", size=size),
     )
     return layout
+
+
+def _overlay_size(state: TuiState) -> int:
+    if state.overlay == "inspector_detail":
+        return 14
+    return 5
 
 
 def _side_by_side(
@@ -513,7 +519,7 @@ def _inspector_panel(state: TuiState) -> Panel:
         _tab("raw", view),
     )
     if view == "blocks":
-        body = _inspector_blocks(inspector)
+        body = _inspector_blocks(state, inspector)
     elif view == "rewrite":
         body = _inspector_rewrite(inspector)
     elif view == "raw":
@@ -565,23 +571,46 @@ def _inspector_wire(inspector: dict[str, Any]) -> RenderableType:
     return table
 
 
-def _inspector_blocks(inspector: dict[str, Any]) -> RenderableType:
+def _inspector_blocks(state: TuiState, inspector: dict[str, Any]) -> RenderableType:
     overlay = as_dict(inspector.get("block_overlay"))
     table = Table(box=box.SIMPLE, expand=True)
-    table.add_column("block")
-    table.add_column("depth")
-    table.add_column("summary")
-    table.add_column("cache")
-    for block in as_list(overlay.get("blocks"))[:10]:
-        row = as_dict(block)
+    table.add_column("", width=1)
+    table.add_column("block", ratio=2, min_width=14, overflow="ellipsis", no_wrap=True)
+    table.add_column("depth", width=7, no_wrap=True)
+    table.add_column("summary", width=15, overflow="ellipsis", no_wrap=True)
+    table.add_column("cache", width=8, overflow="ellipsis", no_wrap=True)
+    table.add_column("source", ratio=3, min_width=15, overflow="ellipsis")
+    blocks = state.inspector_blocks()
+    start, end, selected = _window_for_selection(
+        len(blocks), state.selected_inspector_block_index, 8
+    )
+    for idx, row in enumerate(blocks[start:end], start=start):
+        block_id = _block_id(row)
+        expanded = block_id in state.expanded_inspector_blocks
+        style = f"bold {THEME.selected_fg} on {THEME.selected_bg}" if idx == selected else ""
         table.add_row(
-            clip(row.get("block_id"), 28),
+            ">" if idx == selected else " ",
+            _inspector_block_label(row, expanded),
             str(row.get("selected_depth", "")),
             str(row.get("summary_status", "")),
             str(row.get("cache_risk", "")),
+            _inspector_source_summary(row),
+            style=style,
         )
-    if not table.rows:
-        table.add_row(str(overlay.get("state", "unavailable")), "", "", "")
+    if not blocks:
+        table.add_row("", str(overlay.get("state", "unavailable")), "", "", "", "")
+    table.caption = "j/k block  e or Enter expand  g gist  m messages  t tree  " + _position_hint(
+        start, end, len(blocks)
+    )
+    if selected >= 0 and blocks:
+        selected_block = blocks[selected]
+        block_id = _block_id(selected_block)
+        if block_id in state.expanded_inspector_blocks:
+            return Group(
+                table,
+                Text(f"expanded {block_id}", style=THEME.proc_misc),
+                _inspector_block_detail(selected_block),
+            )
     return table
 
 
@@ -922,10 +951,12 @@ def _overlay(state: TuiState) -> Panel | None:
     if state.overlay == "help":
         return _panel(
             Text(
-                "Keys: j/k requests, j/k blocks in HITL, tab screen, w/b/r/a inspector views, "
-                "e expand/collapse, Space/f/s/v/m/t edit depth, o omit, p pin, P preview, Enter release, "
-                "E edit summary, C confirm candidate, R reject candidate, W save recipe, S stage, "
-                "A apply staged, D discard staged, u use-auto, x fallback-transparent, / filter."
+                "Keys: j/k requests or inspector blocks, j/k blocks in HITL, tab screen, "
+                "w/b/r/a inspector views, e expand/collapse, Space/f/s/v/m/t edit depth, "
+                "g full gist, m full messages, t full tree, o omit, p pin, P preview, Enter release or "
+                "expand block, E edit summary, C confirm candidate, R reject candidate, "
+                "W save recipe, S stage, A apply staged, D discard staged, u use-auto, "
+                "x fallback-transparent, / filter."
             ),
             title="help",
             border_style=THEME.title,
@@ -943,6 +974,8 @@ def _overlay(state: TuiState) -> Panel | None:
             title="edit summary",
             border_style=THEME.compression_box,
         )
+    if state.overlay == "inspector_detail" and state.inspector_detail_overlay is not None:
+        return _inspector_detail_overlay(state)
     if state.overlay == "filter":
         return _panel(
             Text(f"filter: {state.filter_text}"),
@@ -996,6 +1029,244 @@ def _selected_hitl_block_row(state: TuiState) -> dict[str, Any]:
     if not blocks:
         return {}
     return blocks[min(state.selected_block_index, len(blocks) - 1)]
+
+
+def _selected_inspector_overlay_block(state: TuiState) -> dict[str, Any]:
+    detail = state.inspector_detail_overlay
+    if detail is None:
+        return {}
+    for block in state.inspector_blocks():
+        row = as_dict(block)
+        if _block_id(row) == detail.block_id:
+            return row
+    return state.selected_inspector_block()
+
+
+def _inspector_detail_overlay(state: TuiState) -> Panel:
+    detail = state.inspector_detail_overlay
+    row = _selected_inspector_overlay_block(state)
+    block_id = _block_id(row) or (detail.block_id if detail is not None else "")
+    kind = detail.kind if detail is not None else "detail"
+    if kind == "messages":
+        lines = _inspector_full_messages_lines(row)
+    elif kind == "tree":
+        lines = _inspector_full_tree_lines(row)
+    else:
+        lines = _inspector_full_gist_lines(row)
+    body, start, end = _scrollable_overlay_text(
+        lines,
+        detail.scroll if detail is not None else 0,
+        visible_lines=9,
+    )
+    if detail is not None:
+        detail.scroll = start
+    body.append("j/k scroll  PgUp/PgDn page  Esc close", style=THEME.graph_text)
+    return _panel(
+        body,
+        title=f"full {kind} {clip(block_id, 32)} {start + 1}-{end}/{max(1, len(lines))}",
+        border_style=THEME.assembly_box,
+    )
+
+
+def _scrollable_overlay_text(
+    lines: list[tuple[str, str]], scroll: int, *, visible_lines: int
+) -> tuple[Text, int, int]:
+    count = len(lines)
+    start = 0 if count <= visible_lines else max(0, min(scroll, count - visible_lines))
+    end = min(count, start + visible_lines)
+    detail = Text()
+    for line, style in lines[start:end]:
+        detail.append(line + "\n", style=style)
+    if count > visible_lines:
+        if start > 0:
+            detail.append("^ more above\n", style=THEME.warning_fg)
+        if end < count:
+            detail.append("v more below\n", style=THEME.warning_fg)
+    return detail, start, end
+
+
+def _inspector_full_gist_lines(row: dict[str, Any]) -> list[tuple[str, str]]:
+    gist = str(row.get("gist") or "no gist")
+    return [
+        ("· gist", f"bold {THEME.proc_misc}"),
+        *((line, THEME.main_fg) for line in gist.splitlines() or [""]),
+    ]
+
+
+def _inspector_full_messages_lines(row: dict[str, Any]) -> list[tuple[str, str]]:
+    lines: list[tuple[str, str]] = []
+    spans = [as_dict(span) for span in as_list(row.get("source_span_details"))]
+    if not spans:
+        return [("· messages", f"bold {THEME.proc_misc}"), ("no message details", THEME.main_fg)]
+    for index, span in enumerate(spans):
+        if index:
+            lines.append(("────────────────────────────────────────", THEME.div_line))
+        path = str(span.get("json_path") or "unknown")
+        estimate = tokens(span.get("token_estimate"))
+        lines.append((f"· {path}  {estimate}", f"bold {THEME.proc_misc}"))
+        lines.extend((line, THEME.main_fg) for line in _span_source_text(span).splitlines())
+    return lines
+
+
+def _inspector_full_tree_lines(row: dict[str, Any]) -> list[tuple[str, str]]:
+    lines: list[tuple[str, str]] = []
+    spans = [as_dict(span) for span in as_list(row.get("source_span_details"))]
+    for index, span in enumerate(spans):
+        tree_lines = _span_source_tree_lines(span)
+        if not tree_lines:
+            continue
+        if lines:
+            lines.append(("────────────────────────────────────────", THEME.div_line))
+        path = str(span.get("json_path") or f"source[{index}]")
+        lines.append((f"· {path}", f"bold {THEME.proc_misc}"))
+        lines.extend((line, THEME.main_fg) for line in tree_lines)
+    if not lines:
+        return [("· tree", f"bold {THEME.proc_misc}"), ("no source tree", THEME.main_fg)]
+    return lines
+
+
+def _span_source_text(span: dict[str, Any]) -> str:
+    text_value = span.get("source_text")
+    if text_value is None or text_value == "":
+        text_value = span.get("preview")
+    text_value = str(text_value or "(empty)")
+    return text_value
+
+
+def _span_source_tree_lines(span: dict[str, Any]) -> list[str]:
+    roots = [as_dict(node) for node in as_list(span.get("source_tree"))]
+    lines: list[str] = []
+    for index, node in enumerate(roots):
+        last = index == len(roots) - 1
+        lines.extend(_source_tree_node_lines(node, prefix="", last=last))
+    return lines
+
+
+def _source_tree_node_lines(node: dict[str, Any], *, prefix: str, last: bool) -> list[str]:
+    label = str(node.get("label") or "node")
+    branch = "└─ " if last else "├─ "
+    lines = [f"{prefix}{branch}{label}"]
+    children = [as_dict(child) for child in as_list(node.get("children"))]
+    child_prefix = prefix + ("   " if last else "│  ")
+    for index, child in enumerate(children):
+        lines.extend(
+            _source_tree_node_lines(
+                child,
+                prefix=child_prefix,
+                last=index == len(children) - 1,
+            )
+        )
+    return lines
+
+
+def _inspector_block_label(row: dict[str, Any], expanded: bool) -> str:
+    marker = "-" if expanded else "+"
+    label = str(row.get("title") or row.get("kind") or row.get("block_id") or "")
+    block_id = _block_id(row)
+    if label and block_id and label != block_id:
+        return clip(f"{marker} {label} {block_id}", 44)
+    return clip(f"{marker} {block_id or label}", 44)
+
+
+def _inspector_source_summary(row: dict[str, Any]) -> str:
+    spans = [as_dict(span) for span in as_list(row.get("source_span_details"))]
+    paths = [str(span.get("json_path") or "") for span in spans if span.get("json_path")]
+    if paths:
+        suffix = f" +{len(paths) - 3}" if len(paths) > 3 else ""
+        return clip(", ".join(paths[:3]) + suffix, 54)
+    span_ids = [str(span_id) for span_id in as_list(row.get("source_spans")) if str(span_id)]
+    if span_ids:
+        suffix = f" +{len(span_ids) - 2}" if len(span_ids) > 2 else ""
+        return clip(", ".join(span_ids[:2]) + suffix, 54)
+    refs = [str(ref_id) for ref_id in as_list(row.get("wire_refs")) if str(ref_id)]
+    return clip(", ".join(refs[:2]) or "no source spans", 54)
+
+
+def _inspector_block_detail(row: dict[str, Any]) -> Text:
+    detail = Text()
+    sections: list[tuple[str, list[str], str]] = []
+    gist = str(row.get("gist") or "")
+    if gist:
+        sections.append(("gist", [_detail_preview_text(gist)], "g full" if len(gist) > 260 else ""))
+    atom_ids = [
+        str(atom_id)
+        for atom_id in (as_list(row.get("resolved_atom_ids")) or as_list(row.get("atom_ids")))
+        if str(atom_id)
+    ]
+    if atom_ids:
+        suffix = f" +{len(atom_ids) - 4}" if len(atom_ids) > 4 else ""
+        sections.append(("atoms", [clip(", ".join(atom_ids[:4]) + suffix, 110)], ""))
+    refs = [as_dict(ref) for ref in as_list(row.get("source_ref_details"))]
+    if refs:
+        ref_labels = [
+            str(ref.get("source_kind") or ref.get("source_ref_id") or "")
+            for ref in refs[:3]
+            if ref.get("source_kind") or ref.get("source_ref_id")
+        ]
+        if ref_labels:
+            sections.append(("refs", [clip(", ".join(ref_labels), 110)], ""))
+    spans = [as_dict(span) for span in as_list(row.get("source_span_details"))]
+    if spans:
+        tree_lines = []
+        for span in spans:
+            path = str(span.get("json_path") or "unknown")
+            span_tree_lines = _span_source_tree_lines(span)
+            if span_tree_lines:
+                tree_lines.append(path)
+                tree_lines.extend(span_tree_lines)
+        if tree_lines:
+            sections.append(("tree", _inline_tree_lines(tree_lines), "t full"))
+        message_lines = []
+        has_long_messages = len(spans) > 6
+        for span in spans[:6]:
+            path = str(span.get("json_path") or "unknown")
+            estimate = tokens(span.get("token_estimate"))
+            source_text = _span_source_text(span)
+            has_long_messages = has_long_messages or len(source_text) > 260
+            message_lines.append(f"{path}  {estimate}\n{_detail_preview_text(source_text)}")
+        if len(spans) > 6:
+            message_lines.append(f"... +{len(spans) - 6} more")
+        sections.append(("messages", message_lines, "m full" if has_long_messages else ""))
+    elif as_list(row.get("source_spans")):
+        sections.append(
+            (
+                "source_spans",
+                [
+                    clip(
+                        ", ".join(str(span_id) for span_id in as_list(row.get("source_spans"))), 110
+                    )
+                ],
+                "",
+            )
+        )
+    if not sections:
+        sections.append(("details", ["no source details"], ""))
+    for index, (title, lines, hint) in enumerate(sections):
+        _append_inspector_detail_section(detail, title, lines, hint=hint, first=index == 0)
+    return detail
+
+
+def _detail_preview_text(value: str) -> str:
+    return value if len(value) <= 260 else clip(value, 260)
+
+
+def _inline_tree_lines(lines: list[str], limit: int = 8) -> list[str]:
+    if len(lines) <= limit:
+        return lines
+    return [*lines[:limit], f"... +{len(lines) - limit} more"]
+
+
+def _append_inspector_detail_section(
+    detail: Text, title: str, lines: list[str], *, hint: str = "", first: bool
+) -> None:
+    if not first:
+        detail.append("────────────────────────────────────────\n", style=THEME.div_line)
+    detail.append(f"· {title}", style=f"bold {THEME.proc_misc}")
+    if hint:
+        detail.append(f"  {hint}", style=THEME.warning_fg)
+    detail.append("\n")
+    for line in lines:
+        detail.append(f"{line}\n", style=THEME.main_fg)
 
 
 def _hitl_block_label(state: TuiState, row: dict[str, Any]) -> str:

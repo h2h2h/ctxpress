@@ -221,6 +221,13 @@ class SummaryEditState:
 
 
 @dataclass
+class InspectorDetailOverlay:
+    kind: str
+    block_id: str
+    scroll: int = 0
+
+
+@dataclass
 class HitlDraftState:
     request_id: str
     base_plan_id: str
@@ -245,11 +252,14 @@ class TuiState:
     overlay: str | None = None
     confirm: ConfirmOverlay | None = None
     summary_edit: SummaryEditState | None = None
+    inspector_detail_overlay: InspectorDetailOverlay | None = None
     selected_request_index: int = 0
     selected_block_index: int = 0
+    selected_inspector_block_index: int = 0
     snapshot_data: Snapshot = field(default_factory=dict)
     hitl_drafts: dict[str, HitlDraftState] = field(default_factory=dict)
     expanded_hitl_blocks: set[str] = field(default_factory=set)
+    expanded_inspector_blocks: set[str] = field(default_factory=set)
     status: str = ""
     last_error: str = ""
     should_quit: bool = False
@@ -336,6 +346,18 @@ class TuiState:
                 child_row["row_level"] = 1
                 rows.append(child_row)
         return rows
+
+    def inspector_blocks(self) -> list[JsonDict]:
+        inspector = as_dict(self.snapshot_data.get("inspector"))
+        overlay = as_dict(inspector.get("block_overlay"))
+        return [as_dict(block) for block in as_list(overlay.get("blocks"))]
+
+    def selected_inspector_block(self) -> JsonDict:
+        blocks = self.inspector_blocks()
+        if not blocks:
+            return {}
+        index = clamp_index(self.selected_inspector_block_index, len(blocks))
+        return blocks[index]
 
     def selected_hitl_block(self) -> JsonDict:
         blocks = self.hitl_blocks()
@@ -492,6 +514,9 @@ class TuiState:
         if self.filter_active:
             self._dispatch_filter_key(key)
             return
+        if self.overlay == "inspector_detail":
+            self._dispatch_inspector_detail_key(key)
+            return
         if key in {"q", "ctrl-c"}:
             self.should_quit = True
         elif key == "?":
@@ -530,6 +555,20 @@ class TuiState:
             self.request_action("discard_staged_plan")
         elif self.screen == "hitl" and key in {"e", "right", "left"}:
             self.toggle_selected_expansion(force=(key == "right"), collapse=(key == "left"))
+        elif (
+            self.screen == "inspector"
+            and self.inspector_view == "blocks"
+            and key in {"e", "enter", "right", "left"}
+        ):
+            self.toggle_selected_inspector_block_expansion(
+                force=(key == "right"), collapse=(key == "left")
+            )
+        elif (
+            self.screen == "inspector"
+            and self.inspector_view == "blocks"
+            and key in {"g", "m", "t"}
+        ):
+            self.open_inspector_detail_overlay({"g": "gist", "m": "messages", "t": "tree"}[key])
         elif key == "v":
             self.overlay = None if self.overlay == "view" else "view"
         elif key == "c":
@@ -546,6 +585,12 @@ class TuiState:
             self._move_block(1)
         elif key in {"k", "up"} and self.screen == "hitl":
             self._move_block(-1)
+        elif (
+            key in {"j", "down"} and self.screen == "inspector" and self.inspector_view == "blocks"
+        ):
+            self._move_inspector_block(1)
+        elif key in {"k", "up"} and self.screen == "inspector" and self.inspector_view == "blocks":
+            self._move_inspector_block(-1)
         elif key in {"j", "down"}:
             self._move_request(1)
         elif key in {"k", "up"}:
@@ -698,6 +743,68 @@ class TuiState:
         state = "expanded" if block_id in self.expanded_hitl_blocks else "collapsed"
         self.status = f"{block_id} {state}"
         return True
+
+    def toggle_selected_inspector_block_expansion(
+        self, *, force: bool = False, collapse: bool = False
+    ) -> bool:
+        block = self.selected_inspector_block()
+        block_id = _block_id(block)
+        if not block_id:
+            return False
+        if collapse:
+            self.expanded_inspector_blocks.discard(block_id)
+        elif force:
+            self.expanded_inspector_blocks.add(block_id)
+        elif block_id in self.expanded_inspector_blocks:
+            self.expanded_inspector_blocks.remove(block_id)
+        else:
+            self.expanded_inspector_blocks.add(block_id)
+        state = "expanded" if block_id in self.expanded_inspector_blocks else "collapsed"
+        self.status = f"{block_id} {state}"
+        return True
+
+    def open_inspector_detail_overlay(self, kind: str) -> bool:
+        block = self.selected_inspector_block()
+        block_id = _block_id(block)
+        if not block_id or kind not in {"gist", "messages", "tree"}:
+            return False
+        if kind == "gist" and not str(block.get("gist") or ""):
+            self.status = f"{block_id} has no gist"
+            return False
+        if kind == "messages" and not as_list(block.get("source_span_details")):
+            self.status = f"{block_id} has no message details"
+            return False
+        if kind == "tree" and not any(
+            as_list(as_dict(span).get("source_tree"))
+            for span in as_list(block.get("source_span_details"))
+        ):
+            self.status = f"{block_id} has no source tree"
+            return False
+        self.inspector_detail_overlay = InspectorDetailOverlay(kind=kind, block_id=block_id)
+        self.overlay = "inspector_detail"
+        self.status = f"{block_id} full {kind}"
+        return True
+
+    def _dispatch_inspector_detail_key(self, key: str) -> None:
+        detail = self.inspector_detail_overlay
+        if detail is None:
+            self.overlay = None
+            return
+        if key == "esc":
+            self.inspector_detail_overlay = None
+            self.overlay = None
+        elif key in {"j", "down"}:
+            detail.scroll += 1
+        elif key in {"k", "up"}:
+            detail.scroll = max(0, detail.scroll - 1)
+        elif key in {"pagedown", "ctrl-f"}:
+            detail.scroll += 8
+        elif key in {"pageup", "ctrl-b"}:
+            detail.scroll = max(0, detail.scroll - 8)
+        elif key == "home":
+            detail.scroll = 0
+        elif key == "end":
+            detail.scroll = 10_000
 
     def hitl_block_flags(self, block: JsonDict) -> str:
         draft = self.active_draft()
@@ -885,10 +992,13 @@ class TuiState:
         self.screen = order[(index + 1) % len(order)]
 
     def _move_request(self, delta: int) -> None:
+        before = self.selected_request_index
         self.selected_request_index = clamp_index(
             self.selected_request_index + delta,
             len(self.visible_requests()),
         )
+        if self.selected_request_index != before:
+            self.selected_inspector_block_index = 0
 
     def _move_block(self, delta: int) -> None:
         self.selected_block_index = clamp_index(
@@ -896,11 +1006,20 @@ class TuiState:
             len(self.hitl_blocks()),
         )
 
+    def _move_inspector_block(self, delta: int) -> None:
+        self.selected_inspector_block_index = clamp_index(
+            self.selected_inspector_block_index + delta,
+            len(self.inspector_blocks()),
+        )
+
     def _clamp_selection(self) -> None:
         self.selected_request_index = clamp_index(
             self.selected_request_index, len(self.visible_requests())
         )
         self.selected_block_index = clamp_index(self.selected_block_index, len(self.hitl_blocks()))
+        self.selected_inspector_block_index = clamp_index(
+            self.selected_inspector_block_index, len(self.inspector_blocks())
+        )
 
     def _set_selected_omit(self, source: TuiDataSource | None) -> bool:
         block = self.selected_hitl_block()

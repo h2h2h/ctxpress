@@ -8,6 +8,7 @@ architecture work plus an abtop-inspired TUI.
 | Document | Purpose |
 |---|---|
 | [`../AGENTS.md`](../AGENTS.md) | Shared `/goal` automation rules and project invariants. |
+| [`ctxpress-user-manual.md`](ctxpress-user-manual.md) | Complete Chinese TUI-first user manual covering setup, modes, Rich TUI, HITL, feedback, staged plans, and troubleshooting. |
 | [`rfc/0005-contract-freeze-architecture-tui.md`](rfc/0005-contract-freeze-architecture-tui.md) | Frozen boundary contracts for architecture/TUI parallel work. |
 | [`rfc/0006-m6-semantic-feedback-staged-plans.md`](rfc/0006-m6-semantic-feedback-staged-plans.md) | M6 contract for human summaries, semantic feedback, saved recipes, and staged plans. |
 | [`context-observation-compression-assembly-design.md`](context-observation-compression-assembly-design.md) | Observation, Compression, and Assembly architecture design. |
@@ -16,7 +17,7 @@ architecture work plus an abtop-inspired TUI.
 | [`tui-user-guide.md`](tui-user-guide.md) | How to run the TUI with OpenCode and read every UI pane. |
 | [`01-architecture.md`](01-architecture.md) | Current architecture overview; should be updated as RFC0005 lands. |
 | [`00-vision.md`](00-vision.md) | Product vision, positioning, and non-negotiable invariants. |
-| [`product-function-guide.md`](product-function-guide.md) | Existing user-facing behavior and Web UI/HITL function reference. |
+| [`product-function-guide.md`](product-function-guide.md) | Legacy product behavior reference retained for historical context. |
 
 The next implementation wave should run as two full `/goal` sessions:
 
@@ -45,7 +46,7 @@ not completion points for these goals.
 
 | RFC | Status | Purpose |
 |---|---|---|
-| [`rfc/0006-m6-semantic-feedback-staged-plans.md`](rfc/0006-m6-semantic-feedback-staged-plans.md) | Proposed | M6 semantic feedback, human summary, saved recipe, and staged plan contract. |
+| [`rfc/0006-m6-semantic-feedback-staged-plans.md`](rfc/0006-m6-semantic-feedback-staged-plans.md) | Implemented reference | M6 semantic feedback, human summary, saved recipe, and staged plan contract. |
 | [`rfc/0005-contract-freeze-architecture-tui.md`](rfc/0005-contract-freeze-architecture-tui.md) | Current | Architecture/TUI contract freeze. |
 | [`rfc/0004-phase3-multilevel-hitl-ga.md`](rfc/0004-phase3-multilevel-hitl-ga.md) | Historical reference | Phase 3 L2 summary, segments, cache warning, HITL GA. |
 | [`rfc/0003-phase2-context-recipe-foundation.md`](rfc/0003-phase2-context-recipe-foundation.md) | Historical reference | Current Recipe compatibility layer and HITL beta foundation. |

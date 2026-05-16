@@ -105,6 +105,59 @@ def test_inspector_views_render_wire_blocks_rewrite_and_raw() -> None:
     blocks = _render_text(state, 120, 32)
     assert "summary_missing" in blocks
     assert "summary_stale" in blocks
+    assert "j/k block" in blocks
+
+    state.dispatch_key("j")
+    assert state.selected_inspector_block_index == 1
+    state.dispatch_key("enter")
+    expanded_blocks = _render_text(state, 140, 40)
+    assert state.confirm is None
+    assert "· gist" in expanded_blocks
+    assert "· atoms" in expanded_blocks
+    assert "· refs" in expanded_blocks
+    assert "· messages" in expanded_blocks
+    assert "/messages/12" in expanded_blocks
+    assert "RAW message body: Please implement the migration" in expanded_blocks
+
+    state.dispatch_key("g")
+    gist_overlay = _render_text(state, 140, 40)
+    assert "full gist" in gist_overlay
+    assert "· gist" in gist_overlay
+    assert "Please implement the migration and keep raw states explicit." in gist_overlay
+    state.dispatch_key("esc")
+    assert state.overlay is None
+
+    state.dispatch_key("m")
+    messages_overlay = _render_text(state, 140, 40)
+    assert "full messages" in messages_overlay
+    assert "· /messages/12" in messages_overlay
+    assert (
+        "RAW message body: Please implement the migration and keep raw states explicit."
+        in messages_overlay
+    )
+    state.dispatch_key("esc")
+
+    state.dispatch_key("j")
+    assert state.selected_inspector_block_index == 2
+    state.dispatch_key("enter")
+    tools_tree = _render_text(state, 140, 40)
+    assert "· tree" in tools_tree
+    assert "t full" in tools_tree
+    assert "... +" in tools_tree
+    assert "· messages" in tools_tree
+    assert "Execute shell commands." in tools_tree
+    assert "question" in tools_tree
+    assert "bash" in tools_tree
+    assert "summarize" not in tools_tree
+
+    state.dispatch_key("t")
+    full_tree = _render_text(state, 140, 40)
+    assert "full tree" in full_tree
+    assert "v more below" in full_tree
+    state.dispatch_key("end")
+    full_tree_end = _render_text(state, 140, 40)
+    assert "summarize" in full_tree_end
+    state.dispatch_key("esc")
 
     state.dispatch_key("r")
     rewrite = _render_text(state, 120, 32)

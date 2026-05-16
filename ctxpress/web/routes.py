@@ -1263,7 +1263,7 @@ def _block_overlay_for_turn(
     recipe = _get_recipe_for_request(store, turn.request_id)
     selected = dict(recipe.block_levels) if recipe is not None else {}
     summaries = _summary_map_for_atoms(store, atoms, config)
-    blocks, descriptors, _refs, _spans = contract_blocks_from_atoms(
+    blocks, descriptors, refs, spans = contract_blocks_from_atoms(
         atoms,
         provider_format=turn.format,
         turn_id=turn.request_id,
@@ -1272,16 +1272,46 @@ def _block_overlay_for_turn(
         raw_available=True,
     )
     descriptors_by_id = {d.block_id: d for d in descriptors}
+    refs_by_id = {ref.source_ref_id: ref for ref in refs}
+    spans_by_id = {span.source_span_id: span for span in spans}
+
+    def source_span_detail(span_id: str) -> dict | None:
+        span = spans_by_id.get(span_id)
+        if span is None:
+            return None
+        detail = span.as_dict()
+        raw_value = _resolve_json_path(raw, span.json_path)
+        detail["source_text"] = _inspector_source_text_for_json_value(raw_value)
+        detail["source_text_available"] = raw_value is not None
+        detail["source_tree"] = _inspector_source_tree_for_json_value(raw_value)
+        return detail
+
     return {
         "view_mode": "atomic",
         "blocks": [
             {
                 "block_id": block.block_id,
+                "block_type": block.block_type,
+                "resolved_atom_ids": [str(atom_id) for atom_id in block.atom_ids],
                 "wire_refs": list(block.source_refs),
                 "source_spans": list(block.source_spans),
+                "source_ref_details": [
+                    refs_by_id[ref_id].as_dict()
+                    for ref_id in block.source_refs
+                    if ref_id in refs_by_id
+                ],
+                "source_span_details": [
+                    detail
+                    for span_id in block.source_spans
+                    if (detail := source_span_detail(span_id)) is not None
+                ],
                 "selected_depth": descriptors_by_id[block.block_id].selected_depth.value,
                 "summary_status": descriptors_by_id[block.block_id].summary_status,
                 "cache_risk": descriptors_by_id[block.block_id].cache_risk,
+                "title": descriptors_by_id[block.block_id].title,
+                "kind": descriptors_by_id[block.block_id].kind,
+                "gist": descriptors_by_id[block.block_id].gist,
+                "tokens": descriptors_by_id[block.block_id].token_cost_by_depth.get("full"),
             }
             for block in blocks
         ],
@@ -1666,6 +1696,62 @@ def _display_text_for_json_value(value) -> str:
         parts = [_display_text_for_json_value(item) for item in value]
         return "\n".join(part for part in parts if part)
     return json.dumps(value, ensure_ascii=False, indent=2)
+
+
+def _inspector_source_text_for_json_value(value) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, ensure_ascii=False, indent=2)
+
+
+def _inspector_source_tree_for_json_value(value) -> list[dict]:
+    tools = _inspector_tool_nodes(value)
+    if tools:
+        return [{"label": "tools", "children": tools}]
+    return []
+
+
+def _inspector_tool_nodes(value) -> list[dict]:
+    if isinstance(value, dict):
+        for key in ("tools", "tool_calls", "content"):
+            nested = value.get(key)
+            if isinstance(nested, list):
+                nodes = _inspector_tool_nodes(nested)
+                if nodes:
+                    return nodes
+        node = _inspector_tool_node(value, 0)
+        return [node] if node is not None else []
+    if not isinstance(value, list):
+        return []
+    nodes = []
+    for index, item in enumerate(value):
+        if isinstance(item, dict):
+            node = _inspector_tool_node(item, index)
+            if node is not None:
+                nodes.append(node)
+    return nodes
+
+
+def _inspector_tool_node(item: dict, index: int) -> dict | None:
+    function = item.get("function") if isinstance(item.get("function"), dict) else {}
+    input_schema = item.get("input_schema") if isinstance(item.get("input_schema"), dict) else {}
+    name = item.get("name") or function.get("name") or item.get("tool_name")
+    if not name and (function or input_schema or item.get("type") in {"function", "tool_use"}):
+        name = item.get("id") or f"tool[{index}]"
+    if not name:
+        return None
+    description = item.get("description") or function.get("description")
+    schema = input_schema or function.get("parameters")
+    node = {"label": str(name)}
+    if description:
+        node["description"] = str(description)
+    if isinstance(schema, dict):
+        properties = schema.get("properties")
+        if isinstance(properties, dict) and properties:
+            node["children"] = [{"label": str(key)} for key in list(properties)[:8]]
+    return node
 
 
 def _clip_compare_text(text: str) -> str:
