@@ -31,7 +31,8 @@ class _BlockContext:
     raw_payload: dict | None
     provider_format: str
     atoms: list
-    atom: object
+    atom: object | None
+    atom_ids: tuple = ()
 
 
 def _log_background_segment_result(task: asyncio.Task) -> None:
@@ -2111,14 +2112,21 @@ def _turn_summary(turn) -> str:
 
 
 def _tui_hitl_review_dto(review, config: Config, app) -> dict:
-    from ctxpress.blocks.descriptors import context_block_from_atom, descriptor_from_atom
+    from ctxpress.blocks.compact import build_compact_view
+    from ctxpress.blocks.descriptors import (
+        context_block_from_atom,
+        context_block_from_compact_group,
+        descriptor_from_atom,
+        descriptor_from_compact_group,
+    )
 
-    block_rows = []
     levels = review.proposed_recipe.block_levels
     summary_statuses = _summary_statuses_for_atoms(app, review.atoms, config)
     summaries = _summary_map_from_statuses(summary_statuses)
     if not summaries:
         summaries = _summary_map_for_atoms(getattr(app.state, "store", None), review.atoms, config)
+    atoms_by_id = {atom.atom_id: atom for atom in review.atoms}
+    atom_rows = {}
     for atom in review.atoms:
         level = levels.get(atom.atom_id)
         status_entry = summary_statuses.get(str(atom.atom_id), {})
@@ -2154,6 +2162,76 @@ def _tui_hitl_review_dto(review, config: Config, app) -> dict:
                 "source_ref_details": [ref.as_dict() for ref in refs],
                 "raw_state": block.raw_state,
                 "pinned": atom.atom_id in review.proposed_recipe.pinned_atoms,
+                "block_type": "atomic",
+                "row_type": "atom",
+                "children": [],
+                "provenance": descriptor.provenance,
+            }
+        )
+        atom_rows[atom.atom_id] = row
+
+    compact_groups = list(
+        getattr(review, "compact_groups", None) or build_compact_view(review.atoms)
+    )
+    block_rows = []
+    for group in compact_groups:
+        group_atoms = [atoms_by_id[atom_id] for atom_id in group.atom_ids if atom_id in atoms_by_id]
+        if not group_atoms:
+            continue
+        group_level, group_depth = _tui_effective_depth_for_atom_ids(group.atom_ids, levels)
+        group_status = _tui_summary_status_rollup(
+            [atom_rows[atom.atom_id]["summary_status"] for atom in group_atoms]
+        )
+        block, refs, _spans = context_block_from_compact_group(
+            group,
+            atoms_by_id,
+            provider_format=review.format,
+            turn_id=review.request_id,
+            raw_available=review.raw_body is not None,
+        )
+        descriptor = descriptor_from_compact_group(
+            group,
+            atoms_by_id,
+            selected_level=group_level,
+            summaries=summaries,
+            summary_status=group_status,
+        )
+        source_refs = list(block.source_refs)
+        children = []
+        for atom in group_atoms:
+            child = dict(atom_rows[atom.atom_id])
+            child["parent_block_id"] = group.group_id
+            child["visible_by_default"] = False
+            children.append(child)
+        row = descriptor.as_dict()
+        row.update(
+            {
+                "block_id": group.group_id,
+                "depth": group_depth,
+                "selected_depth": group_depth,
+                "kind": "episode",
+                "episode_kind": str(group.kind),
+                "tokens": group.tokens,
+                "cache_risk": _tui_cache_risk_rollup(
+                    [str(child.get("cache_risk") or "cache_risk_unknown") for child in children]
+                ),
+                "status": group_status,
+                "summary_status": group_status,
+                "summary_error": _tui_summary_error_rollup(children),
+                "gist": descriptor.gist,
+                "resolved_atom_ids": [str(atom_id) for atom_id in group.atom_ids],
+                "source_refs": source_refs,
+                "source_ref_details": [ref.as_dict() for ref in refs],
+                "raw_state": block.raw_state,
+                "pinned": all(
+                    atom.atom_id in review.proposed_recipe.pinned_atoms for atom in group_atoms
+                ),
+                "protected": group.protected or any(atom.protected for atom in group_atoms),
+                "block_type": "episode",
+                "row_type": "episode",
+                "child_count": len(children),
+                "children": children,
+                "provenance": descriptor.provenance,
             }
         )
         block_rows.append(row)
@@ -2175,6 +2253,8 @@ def _tui_hitl_review_dto(review, config: Config, app) -> dict:
             "estimated_extra_cost_usd": 0.0,
         },
         "blocks": block_rows,
+        "atom_blocks": [atom_rows[atom.atom_id] for atom in review.atoms],
+        "view_mode": "episode",
         "actions": {
             "can_apply": True,
             "can_stage": True,
@@ -2187,6 +2267,60 @@ def _depth_value_for_level(level) -> str:
     from ctxpress.recipe.model import level_to_depth
 
     return level_to_depth(level).value
+
+
+def _tui_effective_depth_for_atom_ids(atom_ids, levels: dict) -> tuple[object, str]:
+    from ctxpress.recipe.model import Level
+
+    depths = []
+    for atom_id in atom_ids:
+        depths.append(_depth_value_for_level(levels.get(atom_id) or Level.L3_FULL))
+    unique = set(depths)
+    if len(unique) == 1 and depths:
+        depth = depths[0]
+        return levels.get(next(iter(atom_ids), None)) or Level.L3_FULL, depth
+    return Level.L3_FULL, "mixed"
+
+
+def _tui_summary_status_rollup(statuses: list[str]) -> str:
+    if not statuses:
+        return "summary_missing"
+    if all(status == "ready" for status in statuses):
+        return "ready"
+    for code in (
+        "summary_error",
+        "summary_unavailable",
+        "summary_missing",
+        "summary_stale",
+        "running",
+        "queued",
+    ):
+        if code in statuses:
+            return code
+    return statuses[0]
+
+
+def _tui_summary_error_rollup(children: list[dict]) -> str | None:
+    errors = [
+        str(child.get("summary_error"))
+        for child in children
+        if child.get("summary_error") is not None
+    ]
+    if not errors:
+        return None
+    if len(errors) == 1:
+        return errors[0]
+    return f"{len(errors)} child summary errors"
+
+
+def _tui_cache_risk_rollup(risks: list[str]) -> str:
+    if "breaking" in risks:
+        return "breaking"
+    if "cache_risk_unknown" in risks or "unknown" in risks:
+        return "cache_risk_unknown"
+    if risks and all(risk == "safe" for risk in risks):
+        return "safe"
+    return risks[0] if risks else "cache_risk_unknown"
 
 
 def _hitl_parse_level_overrides(body: dict, known_atoms: set, base_levels: dict):
@@ -2321,7 +2455,7 @@ def _unsafe_omit_action_preview_code(context: _BlockContext) -> str | None:
             context.raw_payload,
             context.provider_format,
             context.atoms,
-            (context.atom.atom_id,),
+            context.atom_ids,
         )
     except RecipeApplyError as exc:
         if exc.code == "protected_atom_omit":
@@ -2393,13 +2527,20 @@ def _tui_summary_status_and_gist(atom, status_entry: dict) -> tuple[str, str]:
 
 
 def _find_block_context(app, store, config: Config, block_id: str, *, request_id: str | None):
-    from ctxpress.blocks.descriptors import context_block_from_atom, descriptor_from_atom
+    from ctxpress.blocks.compact import build_compact_view
+    from ctxpress.blocks.descriptors import (
+        context_block_from_atom,
+        context_block_from_compact_group,
+        descriptor_from_atom,
+        descriptor_from_compact_group,
+    )
     from ctxpress.blocks.grouper import group_atoms
     from ctxpress.observe.tokens import build_counter
 
     review = _pending_review(app, request_id) if request_id else None
     if review is not None:
         atoms = review.atoms
+        compact_groups = list(getattr(review, "compact_groups", None) or build_compact_view(atoms))
         provider_format = review.format
         turn_id = review.request_id
         raw = review.raw_body
@@ -2418,6 +2559,7 @@ def _find_block_context(app, store, config: Config, block_id: str, *, request_id
             return None
         counter = build_counter(config.token_counter.type)
         atoms = group_atoms(raw, turn.format, turn.request_id, session_id, counter)
+        compact_groups = build_compact_view(atoms)
         provider_format = turn.format
         turn_id = turn.request_id
         summary_statuses = _summary_statuses_for_atoms(app, atoms, config)
@@ -2426,18 +2568,19 @@ def _find_block_context(app, store, config: Config, block_id: str, *, request_id
             summaries = _summary_map_for_atoms(store, atoms, config)
         recipe = _get_recipe_for_request(store, turn.request_id)
         selected = dict(recipe.block_levels) if recipe is not None else {}
+    atoms_by_id = {atom.atom_id: atom for atom in atoms}
+    atom_status_by_id: dict[str, str] = {}
     for atom in atoms:
+        status_entry = summary_statuses.get(str(atom.atom_id), {})
+        summary_status, _gist = _tui_summary_status_and_gist(atom, status_entry)
+        atom_status_by_id[str(atom.atom_id)] = summary_status
         if str(atom.atom_id) != block_id:
             continue
-        summary_status, _gist = _tui_summary_status_and_gist(
-            atom,
-            summary_statuses.get(str(atom.atom_id), {}),
-        )
         block, refs, _spans = context_block_from_atom(
             atom,
             provider_format=provider_format,
             turn_id=turn_id,
-            raw_available=True,
+            raw_available=raw is not None,
         )
         descriptor = descriptor_from_atom(
             atom,
@@ -2453,6 +2596,38 @@ def _find_block_context(app, store, config: Config, block_id: str, *, request_id
             provider_format=provider_format,
             atoms=atoms,
             atom=atom,
+            atom_ids=(atom.atom_id,),
+        )
+    for group in compact_groups:
+        if group.group_id != block_id:
+            continue
+        group_status = _tui_summary_status_rollup(
+            [atom_status_by_id.get(str(atom_id), "summary_missing") for atom_id in group.atom_ids]
+        )
+        block, refs, _spans = context_block_from_compact_group(
+            group,
+            atoms_by_id,
+            provider_format=provider_format,
+            turn_id=turn_id,
+            raw_available=raw is not None,
+        )
+        selected_level, _depth = _tui_effective_depth_for_atom_ids(group.atom_ids, selected)
+        descriptor = descriptor_from_compact_group(
+            group,
+            atoms_by_id,
+            selected_level=selected_level,
+            summaries=summaries,
+            summary_status=group_status,
+        )
+        return _BlockContext(
+            descriptor=descriptor,
+            block=block,
+            source_refs=refs,
+            raw_payload=raw,
+            provider_format=provider_format,
+            atoms=atoms,
+            atom=None,
+            atom_ids=tuple(group.atom_ids),
         )
     return None
 

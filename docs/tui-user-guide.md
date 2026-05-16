@@ -4,9 +4,10 @@ This guide explains how to run ctxpress with OpenCode and how to read each
 section of the terminal UI.
 
 > Current status: the TUI includes the HITL Assembly Lego Editor. It lets you
-> inspect blocks, edit a local draft by depth/pin/omit/reset, preview the draft,
-> and release the edited draft body. Remaining work is episode-level editing,
-> human semantic feedback, and staged/cache planner workflows described in
+> inspect episode blocks, expand into child atom rows, edit a local draft by
+> depth/pin/omit/reset, preview the draft, and release the edited draft body.
+> Remaining work is human semantic feedback and staged/cache planner workflows
+> described in
 > [`assembly-lego-editor-design.md`](assembly-lego-editor-design.md).
 
 ## Quick Start With OpenCode
@@ -181,6 +182,7 @@ ctxpress demo mode=desktop screen=overview proxy=running
 | `c` | Config overlay. |
 | `?` | Help overlay. |
 | `Space` | Cycle selected HITL block depth. |
+| `e` / `←` / `→` | Toggle/collapse/expand the selected HITL episode. |
 | `f/s/v/m/t` | Set selected HITL block to full/summary/preview/metadata/stub. |
 | `o` | Omit or restore the selected HITL block when safe. |
 | `p` | Pin or unpin the selected HITL block. |
@@ -363,7 +365,8 @@ Current behavior:
 
 ```text
 You can inspect the proposed block plan.
-You can move through blocks and inspect the selected block.
+You can move through episode blocks and inspect the selected block.
+You can expand an episode to reveal editable child atom rows.
 You can change selected block depth in a local draft.
 You can pin/unpin protected context choices in that draft.
 You can omit/restore a block when deterministic materializer validation says it is safe.
@@ -377,8 +380,9 @@ You can cancel HITL and forward the original payload transparently.
 Current scope:
 
 ```text
-The editor operates on atom-level block rows.
-Episode-level bulk editing is still a future enhancement.
+The editor defaults to human-readable episode/group rows.
+Episode-level edits are translated into deterministic atom-keyed draft bodies.
+Expanded child atom rows remain directly editable.
 The TUI does not yet edit summaries, confirm semantic candidates, save recipes,
 or stage/apply cache planner decisions.
 Protected or provider-unsafe edits are rejected explicitly instead of being
@@ -402,7 +406,8 @@ The broader editor roadmap is tracked in
 | Column | Meaning |
 |---|---|
 | marker | `>` marks the selected block. |
-| `block` | Human-readable block title. |
+| `block` | Human-readable block title. Episode rows use `+`/`-` for collapsed/expanded state; child atom rows are indented. |
+| `flags` | Draft flags: dirty, pinned, omitted, or `-`. Episode flags roll up child atom draft state. |
 | `depth` | Current draft/effective depth: full, summary, preview, metadata, stub, omit, etc. Dirty rows differ from the backend proposal. |
 | `tokens` | Estimated current block token cost. |
 | `status` | Summary readiness or action state. |
@@ -437,6 +442,8 @@ The broader editor roadmap is tracked in
 | Key | Meaning |
 |---|---|
 | `j/k` or `↑/↓` | Move through blocks on the HITL screen. |
+| `e` | Expand or collapse the selected episode row. |
+| `→` / `←` | Expand or collapse the selected episode row. |
 | `Space` | Cycle selected block depth. |
 | `f/s/v/m/t` | Set selected block to full/summary/preview/metadata/stub. |
 | `o` | Omit or restore selected block if safe. |
@@ -453,7 +460,6 @@ Not yet in the current TUI:
 
 | Area | Meaning |
 |---|---|
-| Episode editing | Apply one depth/pin/omit choice to an episode and its child atoms. |
 | Summary editing | Human-edit or approve a block summary from the TUI. |
 | Semantic feedback | Confirm/reject decision, constraint, or issue candidates. |
 | Stage/apply plan | Save a reusable recipe or staged cache planner decision. |

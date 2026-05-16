@@ -64,6 +64,19 @@
     TUI client bodies, and backend preview/release.
   - Ran demo smoke, live backend smoke with a held request and edited
     omit+preview release, targeted tests, Ruff checks, and full pytest.
+- Completed M5 Episode-Level Editing:
+  - Backend HITL review DTOs now default to episode/group rows with child atom
+    rows and an additive `atom_blocks` compatibility list.
+  - TUI HITL state now flattens expanded episode rows, preserves collapsed
+    episode defaults, and keeps draft/release bodies atom-keyed.
+  - Episode-level depth, pin, omit, and reset actions apply to resolved child
+    atom IDs; expanded atom rows remain directly editable.
+  - Group action preview resolves episode IDs back to child atoms for omit
+    safety validation.
+  - Demo fixture, TUI user guide, and assembly editor design docs now describe
+    episode-first editing.
+  - Added focused backend/TUI tests and ran focused, compatibility, lint,
+    format, demo, live ASGI, full pytest, and diff sanity validation.
 
 ## In Progress
 

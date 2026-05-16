@@ -36,6 +36,14 @@ baseline commit `f8eaf24`.
 | H8 | Release failure preserves the local draft and surfaces an error. | assembly lego design acceptance item 8 | `ctxpress/tui/state.py` | `test_hitl_release_failure_preserves_local_draft` | complete |
 | H9 | Protected/system blocks cannot be dangerously downgraded or omitted. | assembly lego design acceptance item 9; AGENTS invariants | `ctxpress/tui/state.py`; `ctxpress/web/routes.py` | `test_hitl_draft_rejects_protected_depth_downgrade`; `test_release_protected_downgrade`; `test_pending_preview_rejects_protected_omit`; `test_release_rejects_protected_omit` | complete |
 | H10 | Tests cover state reducer, client body, render dirty state, backend preview, and backend release. | assembly lego design acceptance item 10 | `tests/test_tui.py`; `tests/test_web_routes.py` | targeted and full pytest | complete |
+| M5-1 | HITL review DTOs/read models expose episode/group rows by default with kind, title/gist, children or resolved atom IDs, aggregate token costs, available/effective depths, summary rollup, cache rollup, protected state, source/provenance. | M5 goal; RFC0005; assembly lego design M5 | `ctxpress/web/routes.py`; `ctxpress/blocks/descriptors.py`; `tests/test_web_routes.py` | `test_tui_hitl_review_dto_episode_rows_include_children_and_aggregate_costs`; focused/full pytest | complete |
+| M5-2 | TUI renders episode rows by default and supports expand/collapse to child atom rows. | M5 goal; TUI guide | `ctxpress/tui/state.py`; `ctxpress/tui/render.py`; `ctxpress/tui/fixtures.py` | `test_hitl_episode_rows_default_collapsed_and_expand_child_atoms`; demo HITL smoke | complete |
+| M5-3 | Atom-level editing remains possible when an episode is expanded. | M5 goal | `ctxpress/tui/state.py`; `tests/test_tui.py` | `test_hitl_expanded_child_atom_edit_still_possible` | complete |
+| M5-4 | Episode-level depth/pin/omit/reset actions apply safe operations to resolved child atoms and produce deterministic atom-keyed draft bodies. | M5 goal; AGENTS Recipe atom-key invariant | `ctxpress/tui/state.py`; `ctxpress/web/routes.py` | `test_hitl_episode_depth_writes_atom_level_draft_body`; `test_hitl_episode_pin_omit_and_reset_apply_to_child_atoms`; live smoke | complete |
+| M5-5 | Preview and release submit atom-level draft bodies and never materialize provider payloads from UI-private episode state. | M5 goal; RFC0005 materializer ownership | `ctxpress/tui/state.py`; `ctxpress/tui/client.py`; `ctxpress/web/routes.py` | `test_hitl_preview_accepts_episode_resolved_atom_body`; `live-episode-smoke ok ...` | complete |
+| M5-6 | Partially unsafe, protected, or unavailable episode edits are explicitly rejected or degraded without polluting the draft. | M5 goal; assembly lego depth rules | `ctxpress/tui/state.py`; `ctxpress/web/routes.py`; `ctxpress/recipe/materializer.py` | `test_hitl_episode_rejects_unsafe_child_omit_without_polluting_draft`; existing protected/unavailable tests; focused/full pytest | complete |
+| M5-7 | Existing block-level editor behavior from commit `ca029da` is preserved. | M5 goal | `ctxpress/tui/state.py`; `ctxpress/web/routes.py`; existing tests | `tests/test_tui.py tests/test_web_routes.py` focused suite and full pytest pass | complete |
+| M5-8 | Docs and goal ledger reflect episode-level behavior and all requirements are verified. | M5 goal; AGENTS ledger rules | `docs/tui-user-guide.md`; `docs/assembly-lego-editor-design.md`; `.codex-goal/*` | docs updated; checklist audited; evidence recorded | complete |
 
 ## Constraints
 
@@ -53,6 +61,8 @@ baseline commit `f8eaf24`.
 | C10 | Missing summaries/raw/rewrite/cache-risk states are explicit and never faked. | AGENTS.md; RFC0005 | demo fixture/render tests and endpoint tests | complete |
 | C11 | Dangerous actions require a confirmation overlay. | TUI agent | state/action tests | complete |
 | C12 | HITL Lego backend changes are additive and do not require client SDK/plugin changes. | AGENTS.md; assembly lego design | Git diff inspection; full regression suite | complete |
+| C13 | M5 episode UI state remains a DTO/view layer; materializer stays deterministic and provider-schema safe. | M5 goal; AGENTS.md | No render backend imports; preview/release use existing deterministic backend endpoints; full pytest | complete |
+| C14 | M5 does not remove atom-level support or break existing Web UI/public API compatibility. | M5 goal | `atom_blocks` additive field, expanded child rows, existing tests, full pytest | complete |
 
 ## Tests
 
@@ -77,6 +87,14 @@ baseline commit `f8eaf24`.
 | `.venv/bin/ruff check ctxpress/ tests/` | HITL Lego lint baseline | `All checks passed!` | `.codex-goal/evidence.md` |
 | `.venv/bin/ruff format --check ctxpress/ tests/` | HITL Lego format baseline | `87 files already formatted` | `.codex-goal/evidence.md` |
 | `.venv/bin/pytest -q` | HITL Lego full Python regression suite | `565 passed, 2 warnings in 50.31s` | `.codex-goal/evidence.md` |
+| `.venv/bin/pytest -q tests/test_tui.py tests/test_web_routes.py` | M5 focused TUI/backend validation | `146 passed in 21.80s` | `.codex-goal/evidence.md` |
+| `.venv/bin/pytest -q tests/test_architecture_contracts.py tests/test_sqlite_store.py tests/test_recipe_model.py tests/test_hold.py` | M5 recipe/materializer/store compatibility | `85 passed in 1.07s` | `.codex-goal/evidence.md` |
+| `.venv/bin/ruff check ctxpress/ tests/` | M5 Python lint baseline | `All checks passed!` | `.codex-goal/evidence.md` |
+| `.venv/bin/ruff format --check ctxpress/ tests/` | M5 Python format baseline | `87 files already formatted` | `.codex-goal/evidence.md` |
+| `.venv/bin/pytest -q` | M5 full Python regression suite | `573 passed, 2 warnings in 50.24s` | `.codex-goal/evidence.md` |
+| `.venv/bin/python -m ctxpress.cli tui --demo --once --size 120x32` | M5 demo overview smoke | passed, rendered stable demo overview with episode fixture loaded | `.codex-goal/evidence.md` |
+| `.venv/bin/python -c '...'` | M5 demo HITL expand smoke and live ASGI episode release smoke | `demo-hitl ok rows=4 ...`; `live-episode-smoke ok episode=cg:episode ...` | `.codex-goal/evidence.md` |
+| `git diff --check` | M5 whitespace/diff sanity | passed with no output | `.codex-goal/evidence.md` |
 
 ## Completion Audit
 

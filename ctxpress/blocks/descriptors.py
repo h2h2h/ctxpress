@@ -208,7 +208,7 @@ def descriptor_from_compact_group(
         available_depths=tuple(available_depths),
         summary_status=summary_status or ("ready" if summary_ready else "summary_missing"),
         confidence=1.0,
-        protected=group.protected,
+        protected=group.protected or any(atom.protected for atom in atoms),
         cache_risk=cache_risk,
         selected_depth=selected_depth,
         rationale=f"Selected {selected_depth.value} for deterministic compact episode.",

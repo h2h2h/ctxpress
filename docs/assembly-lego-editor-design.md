@@ -9,11 +9,15 @@
 > [`rfc/0005-contract-freeze-architecture-tui.md`](rfc/0005-contract-freeze-architecture-tui.md)
 >
 > Purpose: 记录 HITL Assembly Editor 的设计意图、已落地的 core Lego editing
-> 能力，以及下一阶段 episode-level / semantic feedback / staged plan 增强。
+> 与 episode-level editing 能力，以及下一阶段 semantic feedback / staged plan
+> 增强。
 >
 > Implementation note: core block-level Lego editing 已在
 > `ca029da implement hitl assembly lego editor` 中落地：depth、pin/unpin、
 > omit/restore、reset、aggregate preview、edited draft release 均已可用。
+> M5 episode-level editing 已在当前目标中落地：HITL 默认显示 episode/group
+> rows，`e`/arrow 展开 child atoms，episode depth/pin/omit/reset 会展开成
+> atom-keyed draft body。
 
 ---
 
@@ -47,7 +51,6 @@ HITL Assembly Editor (core block-level editing)
 
 ```text
 Higher-level Assembly Workflow
-  episode-level editing
   human semantic feedback
   summary editing
   reusable/staged recipe workflow
@@ -151,7 +154,7 @@ ctxpress 应该给用户足够自由，但自由必须落在安全边界内：
 | 本地 draft changes | 已实现 | 显示 dirty count 和 change list |
 | 整体 draft preview | 已实现 | token/cache/materialization preview |
 | release edited plan | 已实现 | release body 带 draft `block_levels/pinned_atoms/operations` |
-| episode bulk edit | 未实现 | episode 操作展开到 child atoms |
+| episode bulk edit | 已实现 | episode 操作展开到 child atoms，展开后仍可编辑 atom |
 | summary/semantic feedback | 未实现 | edit summary、confirm/reject candidate |
 | save/stage workflow | 未实现 | save recipe、stage/apply cache planner decision |
 
@@ -169,18 +172,18 @@ POST /_api/hitl/{request_id}/use-auto
 POST /_api/hitl/{request_id}/cancel
 ```
 
-但 TUI 还没有把这些能力组合成 editor：
+TUI 现在已经把这些能力组合成 editor：
 
 ```text
-没有 draft state
-没有 block action reducer
-没有 aggregate preview refresh
-release() 总是提交空 body 或 proposed plan 默认体
+有 local draft state
+有 block/episode action reducer
+有 aggregate preview refresh
+release() 提交 edited atom-keyed draft body
 ```
 
-### 3.3 数据差距
+### 3.3 数据契约
 
-为了让 TUI 不猜字段，HITL review DTO 需要稳定提供：
+为了让 TUI 不猜字段，HITL review DTO 稳定提供：
 
 ```text
 block_id
@@ -539,12 +542,13 @@ Enter 提交当前 draft body。
 
 ### M5: Episode-Level Editing
 
-目标：用户默认操作 episode block，而不是 atom 噪音。当前尚未实现。
+目标：用户默认操作 episode block，而不是 atom 噪音。当前已实现。
 
 ```text
-DTO 提供 resolved_atom_ids。
-episode depth 操作展开到 atom block_levels。
-支持展开 episode 查看 child atoms。
+DTO 默认提供 episode/group rows，并保留 atom_blocks/children。
+episode depth/pin/omit/reset 操作展开到 atom block_levels/pinned_atoms/omitted_atoms。
+支持展开 episode 查看并直接编辑 child atoms。
+preview/release body 保持 atom-keyed；TUI 不从私有 episode state materialize payload。
 ```
 
 ### M6: Human Semantic Feedback

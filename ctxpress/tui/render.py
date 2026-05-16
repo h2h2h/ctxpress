@@ -663,7 +663,7 @@ def _hitl_panel(state: TuiState) -> Panel:
             _block_detail_panel(state),
             _action_preview_panel(state),
             Text(
-                "j/k block  Space cycle  f/s/v/m/t depth  o omit  p pin  r reset  "
+                "j/k block  e expand  Space cycle  f/s/v/m/t depth  o omit  p pin  r reset  "
                 "P preview  Enter release",
                 style=THEME.graph_text,
             ),
@@ -710,24 +710,14 @@ def _hitl_blocks_table(state: TuiState) -> Table:
     table.add_column("risk", width=12, overflow="ellipsis", no_wrap=True)
     table.add_column("gist", ratio=3, overflow="ellipsis")
     blocks = state.hitl_blocks()
-    draft = state.active_draft()
     start, end, selected = _window_for_selection(len(blocks), state.selected_block_index, 8)
     for idx, row in enumerate(blocks[start:end], start=start):
-        block_id = str(row.get("block_id") or "")
         effective = state.effective_block_depth(row)
-        flags = ""
-        if draft is not None:
-            if block_id in draft.depth_overrides or block_id in draft.omitted_blocks:
-                flags += "*"
-            if block_id in draft.pinned_blocks:
-                flags += "P"
-            if block_id in draft.omitted_blocks:
-                flags += "O"
         style = f"bold {THEME.selected_fg} on {THEME.selected_bg}" if idx == selected else ""
         table.add_row(
             ">" if idx == selected else " ",
-            clip(row.get("title") or row.get("block_id"), 36),
-            flags or "-",
+            _hitl_block_label(state, row),
+            state.hitl_block_flags(row),
             effective,
             tokens(row.get("tokens")),
             str(row.get("summary_status") or row.get("status") or ""),
@@ -752,6 +742,8 @@ def _block_detail_panel(state: TuiState) -> Panel:
     gist = selected.get("gist") or detail.get("gist") or detail.get("rationale") or ""
     summary_error = selected.get("summary_error") or detail.get("summary_error")
     available = as_list(selected.get("available_depths")) or as_list(detail.get("available_depths"))
+    child_count = integer(selected.get("child_count"))
+    atom_count = len(as_list(selected.get("resolved_atom_ids")))
     draft = state.active_draft()
     rejected = as_dict(draft.rejected_action) if draft is not None else {}
     lines = [
@@ -786,6 +778,8 @@ def _block_detail_panel(state: TuiState) -> Panel:
                 ),
                 THEME.graph_text,
             ),
+            _muted("  atoms "),
+            _value(str(atom_count or 1), THEME.graph_text),
         ),
         Text.assemble(_label("gist"), _value(clip(gist, 110), THEME.main_fg)),
         Text(
@@ -802,6 +796,16 @@ def _block_detail_panel(state: TuiState) -> Panel:
             Text.assemble(
                 _label("error"),
                 _value(clip(summary_error, 110), THEME.warning_fg),
+            )
+        )
+    if child_count:
+        state_text = (
+            "expanded" if _block_id(selected) in state.expanded_hitl_blocks else "collapsed"
+        )
+        lines.append(
+            Text.assemble(
+                _label("children"),
+                _value(f"{child_count} {state_text}", THEME.graph_text),
             )
         )
     if rejected:
@@ -893,7 +897,7 @@ def _overlay(state: TuiState) -> Panel | None:
         return _panel(
             Text(
                 "Keys: j/k requests, j/k blocks in HITL, tab screen, w/b/r/a inspector views, "
-                "Space/f/s/v/m/t edit depth, o omit, p pin, P preview, Enter release, "
+                "e expand/collapse, Space/f/s/v/m/t edit depth, o omit, p pin, P preview, Enter release, "
                 "u use-auto, x fallback-transparent, / filter, v view, c config."
             ),
             title="help",
@@ -952,6 +956,20 @@ def _selected_hitl_block_row(state: TuiState) -> dict[str, Any]:
     if not blocks:
         return {}
     return blocks[min(state.selected_block_index, len(blocks) - 1)]
+
+
+def _hitl_block_label(state: TuiState, row: dict[str, Any]) -> str:
+    title = clip(row.get("title") or row.get("block_id"), 36)
+    if row.get("parent_block_id"):
+        return clip("  " + title, 36)
+    if as_list(row.get("children")):
+        marker = "-" if _block_id(row) in state.expanded_hitl_blocks else "+"
+        return clip(f"{marker} {title}", 36)
+    return title
+
+
+def _block_id(row: dict[str, Any]) -> str:
+    return str(row.get("block_id") or "")
 
 
 def _ratio(numerator: object, denominator: object) -> float:

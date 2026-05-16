@@ -49,3 +49,17 @@ changes must remain additive and contract-shaped, render code must remain pure,
 dangerous actions must still require confirmation, and tests/smoke evidence must
 cover the reducer, client body, render dirty state, backend preview/release, and
 failure preservation behavior.
+
+## Active Follow-up Goal: M5 Episode-Level Editing
+
+Fully implement M5 Episode-Level Editing for the HITL Assembly Editor.
+
+Acceptance requires the TUI to default to human-readable episode/group blocks,
+allow expanding an episode to its child atom blocks, keep atom-level editing
+available, and translate every episode-level depth/pin/omit/reset edit into
+deterministic atom-level draft bodies for preview and release.
+
+Backend DTO/read-model changes must be additive and expose episode/group rows
+with resolved child atom IDs, aggregate depth/token/status/cache/provenance
+fields, and child atom rows. Unsafe or partially unavailable episode edits must
+be rejected or explicitly degraded; they must not silently pollute the draft.

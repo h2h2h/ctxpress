@@ -805,16 +805,30 @@ def test_tui_hitl_review_dto_from_pending_review():
     assert data["plan_id"] == "plan_req_pending"
     assert data["actions"]["can_fallback_transparent"] is True
     assert data["blocks"]
-    blocks = {block["block_id"]: block for block in data["blocks"]}
-    assert blocks[ready_atom_id]["status"] == "ready"
-    assert blocks[ready_atom_id]["gist"] == "Runtime ready HITL summary."
-    assert blocks[ready_atom_id]["resolved_atom_ids"] == [ready_atom_id]
-    assert "summary" in blocks[ready_atom_id]["available_depths"]
-    assert blocks[ready_atom_id]["token_cost_by_depth"]["summary"] > 0
-    assert blocks[ready_atom_id]["source_refs"]
-    assert blocks[unavailable_atom_id]["status"] == "summary_error"
-    assert blocks[unavailable_atom_id]["summary_error"] == "HTTP 429: rate limited"
-    assert blocks[unavailable_atom_id]["protected"] is True
+    assert data["view_mode"] == "episode"
+    atom_blocks = {block["block_id"]: block for block in data["atom_blocks"]}
+    assert atom_blocks[ready_atom_id]["status"] == "ready"
+    assert atom_blocks[ready_atom_id]["gist"] == "Runtime ready HITL summary."
+    assert atom_blocks[ready_atom_id]["resolved_atom_ids"] == [ready_atom_id]
+    assert "summary" in atom_blocks[ready_atom_id]["available_depths"]
+    assert atom_blocks[ready_atom_id]["token_cost_by_depth"]["summary"] > 0
+    assert atom_blocks[ready_atom_id]["source_refs"]
+    assert atom_blocks[unavailable_atom_id]["status"] == "summary_error"
+    assert atom_blocks[unavailable_atom_id]["summary_error"] == "HTTP 429: rate limited"
+    assert atom_blocks[unavailable_atom_id]["protected"] is True
+
+    ready_episode = next(
+        block for block in data["blocks"] if ready_atom_id in block["resolved_atom_ids"]
+    )
+    assert ready_episode["block_type"] == "episode"
+    assert ready_episode["row_type"] == "episode"
+    assert ready_episode["child_count"] == len(ready_episode["children"])
+    ready_child = next(
+        child for child in ready_episode["children"] if child["block_id"] == ready_atom_id
+    )
+    assert ready_child["row_type"] == "atom"
+    assert ready_child["parent_block_id"] == ready_episode["block_id"]
+    assert ready_child["resolved_atom_ids"] == [ready_atom_id]
 
     detail = c.get(f"/_api/tui/blocks/{unavailable_atom_id}?request_id=req_pending")
     assert detail.status_code == 200
@@ -2875,6 +2889,198 @@ def _review_for_hold(
             "messages": [{"role": "assistant", "content": "free atom raw body"}],
         },
     )
+
+
+def _episode_review_for_hold(request_id: str) -> PendingReview:
+    from ctxpress.blocks.model import Atom, AtomKind, CompactGroup, RawRequestRef
+
+    atom_one = AtomId("a_one")
+    atom_two = AtomId("a_two")
+    proposed = Recipe(
+        recipe_id=f"recipe:auto:{request_id}:episode",
+        request_id=request_id,
+        conversation_id=None,
+        session_id="s_episode",
+        base_request_id=request_id,
+        block_levels={atom_one: Level.L3_FULL, atom_two: Level.L3_FULL},
+        metadata=RecipeMetadata(
+            source="auto",
+            proposed_at=0.0,
+            finalized_at=None,
+            estimated_tokens_in=75,
+            estimated_tokens_saved=0,
+            apply_status="not_applied",
+        ),
+    )
+    atoms = [
+        Atom(
+            atom_id=atom_one,
+            content_hash="ch_one",
+            request_id=request_id,
+            conversation_id=None,
+            session_id="s_episode",
+            position=0,
+            raw_ref=RawRequestRef(request_id=request_id, json_paths=("/messages/0",)),
+            json_paths=("/messages/0",),
+            kind=AtomKind.ASSISTANT_MSG,
+            tokens=50,
+            summary_l1="first assistant note",
+            protected=False,
+        ),
+        Atom(
+            atom_id=atom_two,
+            content_hash="ch_two",
+            request_id=request_id,
+            conversation_id=None,
+            session_id="s_episode",
+            position=1,
+            raw_ref=RawRequestRef(request_id=request_id, json_paths=("/messages/1",)),
+            json_paths=("/messages/1",),
+            kind=AtomKind.ASSISTANT_MSG,
+            tokens=25,
+            summary_l1="second assistant note",
+            protected=False,
+        ),
+    ]
+    return PendingReview(
+        request_id=request_id,
+        session_id="s_episode",
+        conversation_id=None,
+        format="anthropic",
+        model="claude-3-opus",
+        proposed_recipe=proposed,
+        atoms=atoms,
+        compact_groups=[
+            CompactGroup(
+                group_id="cg:episode",
+                kind=AtomKind.ASSISTANT_MSG,
+                position=0,
+                atom_ids=(atom_one, atom_two),
+                tokens=75,
+                summary_l1="assistant episode",
+                protected=False,
+            )
+        ],
+        preview={
+            "total_original_tokens": 75,
+            "total_rewritten_tokens": 75,
+            "estimated_tokens_saved": 0,
+            "changed_atoms": [],
+            "per_atom_diff": [],
+        },
+        raw_body={
+            "model": "claude-3-opus",
+            "messages": [
+                {"role": "assistant", "content": "first assistant note"},
+                {"role": "assistant", "content": "second assistant note"},
+            ],
+        },
+    )
+
+
+def test_tui_hitl_review_dto_episode_rows_include_children_and_aggregate_costs():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+        hitl=HitlConfig(enabled=True),
+    )
+    app = create_app(cfg, bus, store)
+    app.state.coordinator._reviews["episode_dto"] = _episode_review_for_hold("episode_dto")
+    c = TestClient(app, raise_server_exceptions=False)
+
+    r = c.get("/_api/tui/hitl-review/episode_dto")
+
+    assert r.status_code == 200
+    data = r.json()
+    assert data["view_mode"] == "episode"
+    assert [block["block_id"] for block in data["atom_blocks"]] == ["a_one", "a_two"]
+    assert len(data["blocks"]) == 1
+    episode = data["blocks"][0]
+    assert episode["block_id"] == "cg:episode"
+    assert episode["block_type"] == "episode"
+    assert episode["row_type"] == "episode"
+    assert episode["resolved_atom_ids"] == ["a_one", "a_two"]
+    assert episode["tokens"] == 75
+    assert episode["token_cost_by_depth"]["full"] == 75
+    assert episode["token_cost_by_depth"]["omit"] == 0
+    assert episode["available_depths"] == ["metadata", "preview", "full", "stub", "omit"]
+    assert episode["summary_status"] == "summary_unavailable"
+    assert episode["cache_risk"] == "cache_risk_unknown"
+    assert episode["protected"] is False
+    assert episode["child_count"] == 2
+    assert [child["block_id"] for child in episode["children"]] == ["a_one", "a_two"]
+    assert all(child["parent_block_id"] == "cg:episode" for child in episode["children"])
+    assert all(child["row_type"] == "atom" for child in episode["children"])
+    assert len(episode["source_refs"]) == 2
+
+
+def test_tui_action_preview_accepts_episode_block_and_resolves_children():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+        hitl=HitlConfig(enabled=True),
+    )
+    app = create_app(cfg, bus, store)
+    app.state.coordinator._reviews["episode_preview"] = _episode_review_for_hold("episode_preview")
+    c = TestClient(app, raise_server_exceptions=False)
+
+    r = c.post(
+        "/_api/tui/action-preview",
+        json={
+            "request_id": "episode_preview",
+            "action": "set_depth",
+            "target_block_id": "cg:episode",
+            "from_depth": "full",
+            "to_depth": "omit",
+        },
+    )
+
+    assert r.status_code == 200
+    preview = r.json()["preview"]
+    assert preview["status"] == "ok"
+    assert preview["effective_depth"] == "omit"
+    assert preview["tokens_before"] == 75
+    assert preview["tokens_after"] == 0
+    assert preview["estimated_tokens_saved"] == 75
+    assert "cache_risk_unknown" in preview["warnings"]
+
+
+def test_hitl_preview_accepts_episode_resolved_atom_body():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+        hitl=HitlConfig(enabled=True),
+    )
+    app = create_app(cfg, bus, store)
+    app.state.coordinator._reviews["episode_body"] = _episode_review_for_hold("episode_body")
+    c = TestClient(app, raise_server_exceptions=False)
+
+    r = c.post(
+        "/_api/hitl/episode_body/preview",
+        json={
+            "block_levels": {"a_one": "L1_PREVIEW", "a_two": "L1_PREVIEW"},
+            "pinned_atoms": [],
+            "omitted_atoms": [],
+            "operations": [
+                {"op": "SET_LEVEL", "atom_id": "a_one", "args": {"level": "L1_PREVIEW"}},
+                {"op": "SET_LEVEL", "atom_id": "a_two", "args": {"level": "L1_PREVIEW"}},
+            ],
+        },
+    )
+
+    assert r.status_code == 200
+    data = r.json()
+    assert data["changed_atoms"] == ["a_one", "a_two"]
+    assert {diff["atom_id"]: diff["level"] for diff in data["per_atom_diff"]} == {
+        "a_one": "L1_PREVIEW",
+        "a_two": "L1_PREVIEW",
+    }
 
 
 @pytest.mark.asyncio

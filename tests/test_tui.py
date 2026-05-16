@@ -588,6 +588,81 @@ def test_live_source_release_uses_edited_draft_body() -> None:
     assert captured["release"]["body"]["block_levels"] == {"a_free": "L1_PREVIEW"}
 
 
+def test_hitl_episode_rows_default_collapsed_and_expand_child_atoms() -> None:
+    state = _episode_state()
+
+    assert [_block["block_id"] for _block in state.hitl_blocks()] == ["cg_episode"]
+
+    state.dispatch_key("e")
+
+    assert [_block["block_id"] for _block in state.hitl_blocks()] == [
+        "cg_episode",
+        "a_one",
+        "a_two",
+    ]
+    rendered = _render_text(state, 140, 40)
+    assert "cg_episode expanded" in rendered
+    assert "1-3/3" in rendered
+
+    state.dispatch_key("e")
+
+    assert [_block["block_id"] for _block in state.hitl_blocks()] == ["cg_episode"]
+
+
+def test_hitl_episode_depth_writes_atom_level_draft_body() -> None:
+    state = _episode_state()
+
+    assert state.set_selected_depth("preview") is True
+
+    assert state.draft_dirty_count() == 2
+    body = state.draft_body()
+    assert body["block_levels"] == {"a_one": "L1_PREVIEW", "a_two": "L1_PREVIEW"}
+    assert body["operations"] == [
+        {"op": "SET_LEVEL", "atom_id": "a_one", "args": {"level": "L1_PREVIEW"}},
+        {"op": "SET_LEVEL", "atom_id": "a_two", "args": {"level": "L1_PREVIEW"}},
+    ]
+    assert "cg_episode" not in body["block_levels"]
+
+
+def test_hitl_expanded_child_atom_edit_still_possible() -> None:
+    state = _episode_state()
+    state.dispatch_key("e")
+    state.selected_block_index = 1
+
+    state.dispatch_key("m")
+
+    assert state.draft_body()["block_levels"] == {"a_one": "L0_METADATA"}
+    assert state.effective_block_depth(state.hitl_blocks()[0]) == "mixed"
+
+
+def test_hitl_episode_pin_omit_and_reset_apply_to_child_atoms() -> None:
+    state = _episode_state()
+    source = _RecordingSource()
+
+    state.dispatch_key("p")
+    assert state.draft_body()["pinned_atoms"] == ["a_one", "a_two"]
+
+    state.dispatch_key("r")
+    assert state.draft_body()["pinned_atoms"] == []
+
+    state.dispatch_key("o", source)
+    assert state.draft_body()["omitted_atoms"] == ["a_one", "a_two"]
+
+    state.dispatch_key("r")
+    assert state.draft_body()["omitted_atoms"] == []
+
+
+def test_hitl_episode_rejects_unsafe_child_omit_without_polluting_draft() -> None:
+    state = _episode_state()
+    source = _RecordingSource(omit_code="omit_schema_uncertain")
+
+    state.dispatch_key("o", source)
+
+    assert state.draft_dirty_count() == 0
+    assert state.draft_body()["omitted_atoms"] == []
+    assert "omit_schema_uncertain" in state.status
+
+
 def test_hitl_selected_block_shows_summary_error_detail() -> None:
     state = TuiState(screen="hitl")
     state.snapshot_data = {
@@ -739,6 +814,123 @@ def _lego_state(*, summary_available: bool = True) -> TuiState:
                 "preview": 12,
                 "metadata": 8,
                 "stub": 4,
+                "omit": 0,
+            },
+        },
+        "action_preview": {"preview": {"status": "ok"}},
+    }
+    return state
+
+
+def _episode_state() -> TuiState:
+    atom_rows = [
+        {
+            "block_id": "a_one",
+            "resolved_atom_ids": ["a_one"],
+            "title": "First atom",
+            "depth": "full",
+            "selected_depth": "full",
+            "kind": "message",
+            "tokens": 120,
+            "summary_status": "ready",
+            "protected": False,
+            "available_depths": ["full", "summary", "preview", "metadata", "stub", "omit"],
+            "token_cost_by_depth": {
+                "full": 120,
+                "summary": 34,
+                "preview": 16,
+                "metadata": 8,
+                "stub": 4,
+                "omit": 0,
+            },
+            "gist": "first child atom",
+            "block_type": "atomic",
+            "row_type": "atom",
+        },
+        {
+            "block_id": "a_two",
+            "resolved_atom_ids": ["a_two"],
+            "title": "Second atom",
+            "depth": "full",
+            "selected_depth": "full",
+            "kind": "message",
+            "tokens": 80,
+            "summary_status": "ready",
+            "protected": False,
+            "available_depths": ["full", "summary", "preview", "metadata", "stub", "omit"],
+            "token_cost_by_depth": {
+                "full": 80,
+                "summary": 20,
+                "preview": 12,
+                "metadata": 8,
+                "stub": 4,
+                "omit": 0,
+            },
+            "gist": "second child atom",
+            "block_type": "atomic",
+            "row_type": "atom",
+        },
+    ]
+    state = TuiState(screen="hitl")
+    state.snapshot_data = {
+        "overview": {"proxy": {"status": "running"}, "counters": {}, "summary_workers": {}},
+        "context_cache": {"window": {}, "cache": {}, "mix": {}, "outside": {}},
+        "health": {"status": "ok"},
+        "requests": {
+            "selected_request_id": "req_episode",
+            "requests": [{"request_id": "req_episode"}],
+        },
+        "hitl_review": {
+            "request_id": "req_episode",
+            "plan_id": "plan_episode",
+            "budget": {"payload_tokens": 200, "context_window": 1000, "saved_tokens": 0},
+            "cache": {"risk": "cache_risk_unknown"},
+            "blocks": [
+                {
+                    "block_id": "cg_episode",
+                    "resolved_atom_ids": ["a_one", "a_two"],
+                    "title": "Episode",
+                    "depth": "full",
+                    "selected_depth": "full",
+                    "kind": "episode",
+                    "episode_kind": "message",
+                    "tokens": 200,
+                    "summary_status": "ready",
+                    "protected": False,
+                    "available_depths": [
+                        "full",
+                        "summary",
+                        "preview",
+                        "metadata",
+                        "stub",
+                        "omit",
+                    ],
+                    "token_cost_by_depth": {
+                        "full": 200,
+                        "summary": 54,
+                        "preview": 28,
+                        "metadata": 16,
+                        "stub": 8,
+                        "omit": 0,
+                    },
+                    "gist": "editable grouped episode",
+                    "child_count": 2,
+                    "children": atom_rows,
+                    "block_type": "episode",
+                    "row_type": "episode",
+                }
+            ],
+            "atom_blocks": atom_rows,
+        },
+        "block_detail": {
+            "block_id": "cg_episode",
+            "summary_status": "ready",
+            "token_cost_by_depth": {
+                "full": 200,
+                "summary": 54,
+                "preview": 28,
+                "metadata": 16,
+                "stub": 8,
                 "omit": 0,
             },
         },

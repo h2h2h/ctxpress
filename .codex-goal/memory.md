@@ -42,6 +42,12 @@ Facts, constraints, and context that must survive compaction or new sessions.
 - Omit edits must use deterministic materializer safety validation and must not
   allow protected atom removal.
 - TUI render code still must not import backend domain models or perform I/O.
+- M5 Episode-Level Editing must default HITL review to episode/group rows while
+  preserving expanded child atom editing.
+- Episode UI state is only a view; preview/release bodies must remain
+  deterministic atom-keyed draft bodies.
+- Partially unsafe, protected, or unavailable episode edits must be rejected or
+  explicitly degraded with visible warnings, never silently applied to a subset.
 
 ## Current Baseline
 

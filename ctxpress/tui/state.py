@@ -192,6 +192,7 @@ class TuiState:
     selected_block_index: int = 0
     snapshot_data: Snapshot = field(default_factory=dict)
     hitl_drafts: dict[str, HitlDraftState] = field(default_factory=dict)
+    expanded_hitl_blocks: set[str] = field(default_factory=set)
     status: str = ""
     last_error: str = ""
     should_quit: bool = False
@@ -246,10 +247,38 @@ class TuiState:
         ]
 
     def hitl_blocks(self) -> list[JsonDict]:
-        return [
-            as_dict(item)
-            for item in as_list(as_dict(self.snapshot_data.get("hitl_review")).get("blocks"))
-        ]
+        visible: list[JsonDict] = []
+        for block in self.hitl_root_blocks():
+            visible.append(block)
+            block_id = _block_id(block)
+            if block_id not in self.expanded_hitl_blocks:
+                continue
+            for child in as_list(block.get("children")):
+                child_row = dict(as_dict(child))
+                child_row["parent_block_id"] = block_id
+                child_row["row_level"] = 1
+                visible.append(child_row)
+        return visible
+
+    def hitl_root_blocks(self) -> list[JsonDict]:
+        roots = []
+        for item in as_list(as_dict(self.snapshot_data.get("hitl_review")).get("blocks")):
+            row = dict(as_dict(item))
+            row.setdefault("row_level", 0)
+            roots.append(row)
+        return roots
+
+    def all_hitl_blocks(self) -> list[JsonDict]:
+        rows: list[JsonDict] = []
+        for block in self.hitl_root_blocks():
+            rows.append(block)
+            block_id = _block_id(block)
+            for child in as_list(block.get("children")):
+                child_row = dict(as_dict(child))
+                child_row["parent_block_id"] = block_id
+                child_row["row_level"] = 1
+                rows.append(child_row)
+        return rows
 
     def selected_hitl_block(self) -> JsonDict:
         blocks = self.hitl_blocks()
@@ -269,13 +298,16 @@ class TuiState:
             return draft
         base_depths: dict[str, str] = {}
         base_pins: set[str] = set()
-        for block in self.hitl_blocks():
+        for block in self.all_hitl_blocks():
             block_id = _block_id(block)
             if not block_id:
                 continue
-            base_depths[block_id] = _base_depth(block)
+            base_depth = _base_depth(block)
+            base_depths[block_id] = base_depth
+            for atom_id in _resolved_atom_ids(block):
+                base_depths.setdefault(atom_id, base_depth)
             if bool(block.get("pinned")):
-                base_pins.add(block_id)
+                base_pins.update(_resolved_atom_ids(block))
         draft = HitlDraftState(
             request_id=request_id,
             base_plan_id=plan_id,
@@ -293,7 +325,13 @@ class TuiState:
     def effective_block_depth(self, block: JsonDict) -> str:
         block_id = _block_id(block)
         draft = self.active_draft()
+        atom_ids = _resolved_atom_ids(block)
         if block_id and draft is not None:
+            if _is_episode_block(block) and atom_ids:
+                depths = {self._effective_atom_depth(atom_id) for atom_id in atom_ids}
+                if len(depths) == 1:
+                    return next(iter(depths))
+                return "mixed"
             if block_id in draft.omitted_blocks:
                 return "omit"
             if block_id in draft.pinned_blocks:
@@ -314,7 +352,23 @@ class TuiState:
         if draft is None:
             return 0
         delta = 0
-        for block in self.hitl_blocks():
+        atom_rows = {
+            _block_id(block): block
+            for block in self.all_hitl_blocks()
+            if not _is_episode_block(block)
+        }
+        for block in self.hitl_root_blocks():
+            atom_ids = _resolved_atom_ids(block)
+            if _is_episode_block(block) and len(atom_ids) > 1:
+                for atom_id in atom_ids:
+                    atom_row = atom_rows.get(atom_id, {"block_id": atom_id})
+                    base = draft.base_depth_by_block.get(atom_id, _base_depth(atom_row))
+                    effective = self._effective_atom_depth(atom_id)
+                    costs = as_dict(atom_row.get("token_cost_by_depth"))
+                    delta += _depth_cost(costs, effective, atom_row.get("tokens")) - _depth_cost(
+                        costs, base, atom_row.get("tokens")
+                    )
+                continue
             costs = as_dict(block.get("token_cost_by_depth"))
             if not costs:
                 costs = as_dict(
@@ -341,7 +395,7 @@ class TuiState:
         draft = self.ensure_hitl_draft()
         if draft is None:
             return {"block_levels": {}, "pinned_atoms": [], "omitted_atoms": [], "operations": []}
-        blocks = {_block_id(block): block for block in self.hitl_blocks()}
+        blocks = {_block_id(block): block for block in self.all_hitl_blocks()}
         block_levels: JsonDict = {}
         operations: list[JsonDict] = []
         for block_id, depth in sorted(draft.depth_overrides.items()):
@@ -400,6 +454,8 @@ class TuiState:
             self.reset_selected_block()
         elif self.screen == "hitl" and key == "P":
             self.preview_draft(source)
+        elif self.screen == "hitl" and key in {"e", "right", "left"}:
+            self.toggle_selected_expansion(force=(key == "right"), collapse=(key == "left"))
         elif key == "v":
             self.overlay = None if self.overlay == "view" else "view"
         elif key == "c":
@@ -464,6 +520,7 @@ class TuiState:
             return False
         block = self.selected_hitl_block()
         block_id = _block_id(block)
+        atom_ids = _resolved_atom_ids(block)
         draft = self.ensure_hitl_draft()
         if not block_id or draft is None:
             self._reject_hitl_action(depth, "no_block")
@@ -476,34 +533,38 @@ class TuiState:
         if depth not in _available_depths(block):
             self._reject_hitl_action(depth, _unavailable_depth_code(block, depth))
             return False
-        base = draft.base_depth_by_block.get(block_id, _base_depth(block))
-        draft.omitted_blocks.discard(block_id)
-        if depth == base:
-            draft.depth_overrides.pop(block_id, None)
-        else:
-            draft.depth_overrides[block_id] = depth
+        for atom_id in atom_ids:
+            base = draft.base_depth_by_block.get(atom_id, _base_depth(block))
+            draft.omitted_blocks.discard(atom_id)
+            if depth == base:
+                draft.depth_overrides.pop(atom_id, None)
+            else:
+                draft.depth_overrides[atom_id] = depth
         draft.last_error = ""
         draft.rejected_action = None
         draft.last_preview = None
-        self.status = f"{block_id} depth={depth}"
+        self.status = f"{block_id} depth={depth} atoms={len(atom_ids)}"
         return True
 
     def toggle_selected_pin(self) -> bool:
         block = self.selected_hitl_block()
         block_id = _block_id(block)
+        atom_ids = _resolved_atom_ids(block)
         draft = self.ensure_hitl_draft()
         if not block_id or draft is None:
             return False
-        if block_id in draft.omitted_blocks:
+        if any(atom_id in draft.omitted_blocks for atom_id in atom_ids):
             self._reject_hitl_action("pin", "block_omitted")
             return False
-        if block_id in draft.pinned_blocks:
-            draft.pinned_blocks.remove(block_id)
+        if all(atom_id in draft.pinned_blocks for atom_id in atom_ids):
+            for atom_id in atom_ids:
+                draft.pinned_blocks.discard(atom_id)
             self.status = f"{block_id} unpinned"
         else:
-            draft.pinned_blocks.add(block_id)
-            draft.depth_overrides.pop(block_id, None)
-            self.status = f"{block_id} pinned"
+            for atom_id in atom_ids:
+                draft.pinned_blocks.add(atom_id)
+                draft.depth_overrides.pop(atom_id, None)
+            self.status = f"{block_id} pinned atoms={len(atom_ids)}"
         draft.last_error = ""
         draft.rejected_action = None
         draft.last_preview = None
@@ -512,11 +573,13 @@ class TuiState:
     def toggle_selected_omit(self, source: TuiDataSource | None = None) -> bool:
         block = self.selected_hitl_block()
         block_id = _block_id(block)
+        atom_ids = _resolved_atom_ids(block)
         draft = self.ensure_hitl_draft()
         if not block_id or draft is None:
             return False
-        if block_id in draft.omitted_blocks:
-            draft.omitted_blocks.remove(block_id)
+        if atom_ids and all(atom_id in draft.omitted_blocks for atom_id in atom_ids):
+            for atom_id in atom_ids:
+                draft.omitted_blocks.discard(atom_id)
             draft.last_error = ""
             draft.rejected_action = None
             draft.last_preview = None
@@ -527,20 +590,60 @@ class TuiState:
     def reset_selected_block(self) -> bool:
         block = self.selected_hitl_block()
         block_id = _block_id(block)
+        atom_ids = _resolved_atom_ids(block)
         draft = self.ensure_hitl_draft()
         if not block_id or draft is None:
             return False
-        draft.depth_overrides.pop(block_id, None)
-        draft.omitted_blocks.discard(block_id)
-        if block_id in draft.base_pinned_blocks:
-            draft.pinned_blocks.add(block_id)
-        else:
-            draft.pinned_blocks.discard(block_id)
+        for atom_id in atom_ids:
+            draft.depth_overrides.pop(atom_id, None)
+            draft.omitted_blocks.discard(atom_id)
+            if atom_id in draft.base_pinned_blocks:
+                draft.pinned_blocks.add(atom_id)
+            else:
+                draft.pinned_blocks.discard(atom_id)
         draft.last_error = ""
         draft.rejected_action = None
         draft.last_preview = None
-        self.status = f"{block_id} reset"
+        self.status = f"{block_id} reset atoms={len(atom_ids)}"
         return True
+
+    def toggle_selected_expansion(self, *, force: bool = False, collapse: bool = False) -> bool:
+        block = self.selected_hitl_block()
+        block_id = _block_id(block)
+        if not block_id or not as_list(block.get("children")):
+            return False
+        if collapse:
+            self.expanded_hitl_blocks.discard(block_id)
+        elif force:
+            self.expanded_hitl_blocks.add(block_id)
+        elif block_id in self.expanded_hitl_blocks:
+            self.expanded_hitl_blocks.remove(block_id)
+        else:
+            self.expanded_hitl_blocks.add(block_id)
+        self._clamp_selection()
+        state = "expanded" if block_id in self.expanded_hitl_blocks else "collapsed"
+        self.status = f"{block_id} {state}"
+        return True
+
+    def hitl_block_flags(self, block: JsonDict) -> str:
+        draft = self.active_draft()
+        if draft is None:
+            return "-"
+        atom_ids = _resolved_atom_ids(block)
+        dirty = any(
+            atom_id in draft.depth_overrides or atom_id in draft.omitted_blocks
+            for atom_id in atom_ids
+        )
+        pinned = any(atom_id in draft.pinned_blocks for atom_id in atom_ids)
+        omitted = any(atom_id in draft.omitted_blocks for atom_id in atom_ids)
+        flags = ""
+        if dirty:
+            flags += "*"
+        if pinned:
+            flags += "P"
+        if omitted:
+            flags += "O"
+        return flags or "-"
 
     def preview_draft(self, source: TuiDataSource | None = None) -> bool:
         draft = self.ensure_hitl_draft()
@@ -642,6 +745,7 @@ class TuiState:
     def _set_selected_omit(self, source: TuiDataSource | None) -> bool:
         block = self.selected_hitl_block()
         block_id = _block_id(block)
+        atom_ids = _resolved_atom_ids(block)
         draft = self.ensure_hitl_draft()
         if not block_id or draft is None:
             return False
@@ -667,13 +771,14 @@ class TuiState:
             if preview_status == "rejected" or preview_code:
                 self._reject_hitl_action("omit", str(preview_code or preview_status))
                 return False
-        draft.omitted_blocks.add(block_id)
-        draft.depth_overrides.pop(block_id, None)
-        draft.pinned_blocks.discard(block_id)
+        for atom_id in atom_ids:
+            draft.omitted_blocks.add(atom_id)
+            draft.depth_overrides.pop(atom_id, None)
+            draft.pinned_blocks.discard(atom_id)
         draft.last_error = ""
         draft.rejected_action = None
         draft.last_preview = None
-        self.status = f"{block_id} omitted"
+        self.status = f"{block_id} omitted atoms={len(atom_ids)}"
         return True
 
     def _reject_hitl_action(self, requested_depth: str, code: str) -> None:
@@ -688,6 +793,22 @@ class TuiState:
             draft.rejected_action = rejected
             draft.last_error = code
         self.status = f"{requested_depth} rejected: {code}"
+
+    def _effective_atom_depth(self, atom_id: str) -> str:
+        draft = self.active_draft()
+        if draft is not None:
+            if atom_id in draft.omitted_blocks:
+                return "omit"
+            if atom_id in draft.pinned_blocks:
+                return "full"
+            if atom_id in draft.depth_overrides:
+                return draft.depth_overrides[atom_id]
+            if atom_id in draft.base_depth_by_block:
+                return draft.base_depth_by_block[atom_id]
+        for block in self.all_hitl_blocks():
+            if _block_id(block) == atom_id:
+                return _base_depth(block)
+        return "full"
 
 
 def _block_id(block: JsonDict | None) -> str:
@@ -725,6 +846,10 @@ def _resolved_atom_ids(block: JsonDict) -> list[str]:
         return [str(atom_id) for atom_id in atoms if str(atom_id)]
     block_id = _block_id(block)
     return [block_id] if block_id else []
+
+
+def _is_episode_block(block: JsonDict) -> bool:
+    return str(block.get("block_type") or block.get("row_type") or "") == "episode"
 
 
 def _depth_cost(costs: JsonDict, depth: str, fallback: object) -> int:

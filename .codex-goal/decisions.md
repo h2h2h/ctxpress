@@ -77,3 +77,17 @@ Record design/product/implementation decisions that future turns must preserve.
 - Impact: Existing block-level recipe compatibility remains intact; omit is
   additive, persisted in recipe JSON, rejected for protected/unsafe atoms, and
   applied only when HITL/auto rewrite is explicitly enabled.
+
+## 2026-05-16 - Episode Rows Are A View, Drafts Stay Atom-Keyed
+
+- Decision: Expose episode/group rows as the default HITL TUI view while keeping
+  preview and release draft bodies atom-keyed through `block_levels`,
+  `pinned_atoms`, and `omitted_atoms`.
+- Source: M5 goal, AGENTS.md `Recipe.block_levels` invariant, RFC0005 resolved
+  atom IDs contract, and `docs/assembly-lego-editor-design.md`.
+- Reason: Episode rows are the human-readable editing unit, but the current
+  compatibility layer and deterministic materializer still operate on atoms.
+- Impact: HITL review DTOs include episode rows with `children`,
+  `resolved_atom_ids`, and additive `atom_blocks`; TUI expand/collapse and
+  reducer state are DTO/view behavior only. Backend preview/release remains the
+  authority for provider-safe materialization and omit validation.
