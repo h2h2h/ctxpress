@@ -14,6 +14,15 @@ from pathlib import Path
 import pytest
 
 from ctxpress.blocks.summarizer import SummaryRecord
+from ctxpress.feedback.model import (
+    CacheImpact,
+    FeedbackEvent,
+    SavedRecipe,
+    SemanticBlock,
+    SemanticCandidate,
+    StagedPlan,
+    SummaryArtifact,
+)
 from ctxpress.observe.events import (
     CacheHint,
     PayloadAnalysis,
@@ -79,18 +88,19 @@ def store(db_path: Path) -> SqliteStore:
     s.close()
 
 
-def test_fresh_db_creates_v4_schema(store: SqliteStore, db_path: Path) -> None:
-    assert store.user_version() == 4
+def test_fresh_db_creates_v5_schema(store: SqliteStore, db_path: Path) -> None:
+    assert store.user_version() == 5
     assert store.journal_mode().lower() == "wal"
     count = store._conn.execute(
         "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN "
         "('events','sessions','canonical_turns','_schema_version','recipes','summary_cache',"
         "'segments','segment_atoms','source_refs','source_spans','context_blocks',"
         "'block_sources','block_descriptors','summary_cache_refs','assembly_plans',"
-        "'assembly_items','materialized_payloads')"
+        "'assembly_items','materialized_payloads','feedback_events','summary_artifacts',"
+        "'semantic_candidates','semantic_blocks','saved_recipes','staged_plans')"
     ).fetchone()[0]
-    assert count == 17
-    vrow = store._conn.execute("SELECT version FROM _schema_version WHERE version = 4").fetchone()
+    assert count == 23
+    vrow = store._conn.execute("SELECT version FROM _schema_version WHERE version = 5").fetchone()
     assert vrow is not None
 
 
@@ -161,7 +171,7 @@ def test_fresh_db_segment_tables_exist(store: SqliteStore) -> None:
     assert pk_cols == ["segment_id", "atom_id"]
 
 
-def test_v1_db_migrates_to_v4(db_path: Path) -> None:
+def test_v1_db_migrates_to_v5(db_path: Path) -> None:
     import sqlite3
 
     conn = sqlite3.connect(str(db_path))
@@ -191,7 +201,7 @@ def test_v1_db_migrates_to_v4(db_path: Path) -> None:
     conn.close()
 
     s = SqliteStore(db_path)
-    assert s.user_version() == 4
+    assert s.user_version() == 5
 
     event_count = s._conn.execute("SELECT count(*) FROM events").fetchone()[0]
     assert event_count == 1
@@ -205,13 +215,15 @@ def test_v1_db_migrates_to_v4(db_path: Path) -> None:
     assert len(segment_cols) > 0, "segments table not created during migration"
     source_ref_cols = s._conn.execute("PRAGMA table_info(source_refs)").fetchall()
     assert len(source_ref_cols) > 0, "source_refs table not created during migration"
+    feedback_cols = s._conn.execute("PRAGMA table_info(feedback_events)").fetchall()
+    assert len(feedback_cols) > 0, "feedback_events table not created during migration"
 
-    vrow = s._conn.execute("SELECT version FROM _schema_version WHERE version = 4").fetchone()
+    vrow = s._conn.execute("SELECT version FROM _schema_version WHERE version = 5").fetchone()
     assert vrow is not None
     s.close()
 
 
-def test_v2_db_migrates_to_v4_preserves_recipes(db_path: Path) -> None:
+def test_v2_db_migrates_to_v5_preserves_recipes(db_path: Path) -> None:
     import sqlite3
 
     conn = sqlite3.connect(str(db_path))
@@ -249,7 +261,7 @@ def test_v2_db_migrates_to_v4_preserves_recipes(db_path: Path) -> None:
     conn.close()
 
     s = SqliteStore(db_path)
-    assert s.user_version() == 4
+    assert s.user_version() == 5
     recipe_count = s._conn.execute("SELECT count(*) FROM recipes").fetchone()[0]
     assert recipe_count == 1
     summary_cols = s._conn.execute("PRAGMA table_info(summary_cache)").fetchall()
@@ -258,6 +270,8 @@ def test_v2_db_migrates_to_v4_preserves_recipes(db_path: Path) -> None:
     assert len(segment_cols) > 0
     plan_cols = s._conn.execute("PRAGMA table_info(assembly_plans)").fetchall()
     assert len(plan_cols) > 0
+    feedback_cols = s._conn.execute("PRAGMA table_info(feedback_events)").fetchall()
+    assert len(feedback_cols) > 0
     s.close()
 
 
@@ -298,12 +312,37 @@ def test_existing_v3_db_backfills_architecture_contract_tables(db_path: Path) ->
     conn.close()
 
     s = SqliteStore(db_path)
-    assert s.user_version() == 4
+    assert s.user_version() == 5
     assert s._conn.execute("PRAGMA table_info(segments)").fetchall()
     assert s._conn.execute("PRAGMA table_info(segment_atoms)").fetchall()
     assert s._conn.execute("PRAGMA table_info(source_refs)").fetchall()
     assert s._conn.execute("PRAGMA table_info(block_descriptors)").fetchall()
     assert s._conn.execute("PRAGMA table_info(assembly_plans)").fetchall()
+    assert s._conn.execute("PRAGMA table_info(staged_plans)").fetchall()
+    s.close()
+
+
+def test_existing_v4_db_backfills_m6_feedback_tables(db_path: Path) -> None:
+    import sqlite3
+
+    conn = sqlite3.connect(str(db_path))
+    conn.executescript(
+        "CREATE TABLE IF NOT EXISTS _schema_version "
+        "(version INTEGER PRIMARY KEY, applied_at REAL NOT NULL);"
+        "INSERT INTO _schema_version (version, applied_at) VALUES (4, 0.0);"
+        "PRAGMA user_version = 4;"
+    )
+    conn.commit()
+    conn.close()
+
+    s = SqliteStore(db_path)
+    assert s.user_version() == 5
+    assert s._conn.execute("PRAGMA table_info(feedback_events)").fetchall()
+    assert s._conn.execute("PRAGMA table_info(summary_artifacts)").fetchall()
+    assert s._conn.execute("PRAGMA table_info(semantic_candidates)").fetchall()
+    assert s._conn.execute("PRAGMA table_info(semantic_blocks)").fetchall()
+    assert s._conn.execute("PRAGMA table_info(saved_recipes)").fetchall()
+    assert s._conn.execute("PRAGMA table_info(staged_plans)").fetchall()
     s.close()
 
 
@@ -410,6 +449,118 @@ def test_summary_cache_upserts_same_hash_and_model(store: SqliteStore) -> None:
     assert store.get_summary("hash-a", "static:model") == new
 
 
+def test_m6_feedback_artifacts_round_trip(store: SqliteStore) -> None:
+    event = FeedbackEvent(
+        event_id="fb1",
+        event_type="edit_summary",
+        request_id="req1",
+        session_id="sess1",
+        conversation_id="conv1",
+        target_type="block",
+        target_id="atom:1",
+        target_content_hash="hash1",
+        payload_before={"summary": "old"},
+        payload_after={"summary": "new"},
+        created_at=1.0,
+    )
+    summary = SummaryArtifact(
+        summary_id="sum1",
+        target_block_id="atom:1",
+        resolved_atom_ids=("atom:1",),
+        content_hash="hash1",
+        summary_text="human summary",
+        created_at=1.0,
+        updated_at=2.0,
+        source_refs=("ref1",),
+        request_id="req1",
+        session_id="sess1",
+        conversation_id="conv1",
+    )
+    candidate = SemanticCandidate(
+        candidate_id="cand1",
+        kind="constraint",
+        text="must keep raw available",
+        state="candidate",
+        source="rule",
+        confidence=0.8,
+        target_block_id="atom:1",
+        resolved_atom_ids=("atom:1",),
+        content_hash="hash1",
+        source_refs=("ref1",),
+        rationale="test",
+        created_at=1.0,
+        updated_at=1.0,
+        request_id="req1",
+        session_id="sess1",
+        conversation_id="conv1",
+    )
+    semantic = SemanticBlock(
+        block_id="sem1",
+        block_type="constraint",
+        semantic_id="semid1",
+        candidate_id="cand1",
+        text="must keep raw available",
+        trust_level="human_confirmed",
+        strength="guideline",
+        status="active",
+        resolved_atom_ids=("atom:1",),
+        content_hash="hash1",
+        source_refs=("ref1",),
+        created_at=2.0,
+        updated_at=2.0,
+        request_id="req1",
+        session_id="sess1",
+        conversation_id="conv1",
+    )
+    saved = SavedRecipe(
+        saved_recipe_id="saved1",
+        name="Conversation default",
+        scope="conversation",
+        status="active",
+        source_plan_id="plan1",
+        recipe_compat={"block_levels": {"atom:1": "L1_PREVIEW"}},
+        selectors={"kind": "conversation"},
+        created_at=1.0,
+        updated_at=1.0,
+        request_id="req1",
+        session_id="sess1",
+        conversation_id="conv1",
+    )
+    staged = StagedPlan(
+        staged_plan_id="stage1",
+        plan_id="plan1",
+        request_id="req1",
+        base_request_id="req1",
+        session_id="sess1",
+        conversation_id="conv1",
+        status="staged",
+        recipe_compat={"block_levels": {"atom:1": "L1_PREVIEW"}},
+        cache_impact=CacheImpact(
+            strategy="balanced",
+            risk="safe",
+            invalidated_cached_tokens=0,
+            confidence="high",
+        ),
+        created_at=1.0,
+    )
+
+    store.write_feedback_event(event)
+    store.write_summary_artifact(summary)
+    store.write_semantic_candidate(candidate)
+    store.write_semantic_block(semantic)
+    store.write_saved_recipe(saved)
+    store.write_staged_plan(staged)
+
+    assert store.list_feedback_events(request_id="req1")[0] == event
+    assert store.get_effective_summary_for_atom("atom:1", "hash1") == summary
+    assert store.get_semantic_candidate("cand1") == candidate
+    assert store.list_semantic_blocks(conversation_id="conv1")[0] == semantic
+    assert store.list_saved_recipes(scope="conversation")[0] == saved
+    assert store.get_staged_plan("stage1") == staged
+    store.set_staged_plan_status("stage1", "applied")
+    assert store.get_staged_plan("stage1").status == "applied"
+
+
 def test_delete_sessions_cleans_architecture_derived_artifacts(store: SqliteStore) -> None:
     from ctxpress.blocks.descriptors import contract_blocks_from_atoms
     from ctxpress.blocks.grouper import group_atoms
@@ -508,6 +659,88 @@ def test_delete_sessions_cleans_architecture_derived_artifacts(store: SqliteStor
     )
     store.write_summary(deleted_summary, session_id="sess_del", block_id="blk_del")
     store.write_summary(kept_summary, session_id="sess_keep", block_id="blk_keep")
+    store.write_feedback_event(
+        FeedbackEvent(
+            event_id="fb_del",
+            event_type="edit_summary",
+            request_id="req_del",
+            session_id="sess_del",
+            conversation_id=None,
+            target_type="block",
+            target_id="blk_del",
+            target_content_hash="hash-del",
+            payload_after={"summary": "delete"},
+            created_at=1.0,
+        )
+    )
+    store.write_summary_artifact(
+        SummaryArtifact(
+            summary_id="sum_del",
+            target_block_id="blk_del",
+            resolved_atom_ids=("atom_del",),
+            content_hash="hash-del",
+            summary_text="delete human summary",
+            request_id="req_del",
+            session_id="sess_del",
+        )
+    )
+    store.write_semantic_candidate(
+        SemanticCandidate(
+            candidate_id="cand_del",
+            kind="constraint",
+            text="delete candidate",
+            state="candidate",
+            source="rule",
+            confidence=0.9,
+            target_block_id="blk_del",
+            resolved_atom_ids=("atom_del",),
+            content_hash="hash-del",
+            source_refs=(),
+            rationale="test",
+            created_at=1.0,
+            updated_at=1.0,
+            request_id="req_del",
+            session_id="sess_del",
+        )
+    )
+    store.write_semantic_block(
+        SemanticBlock(
+            block_id="sem_del",
+            block_type="constraint",
+            semantic_id="sem_id_del",
+            candidate_id="cand_del",
+            text="delete semantic",
+            trust_level="human_confirmed",
+            strength="guideline",
+            status="active",
+            session_id="sess_del",
+        )
+    )
+    store.write_saved_recipe(
+        SavedRecipe(
+            saved_recipe_id="saved_del",
+            name="delete recipe",
+            scope="conversation",
+            status="active",
+            source_plan_id=None,
+            recipe_compat={"block_levels": {"atom_del": "L1_PREVIEW"}},
+            session_id="sess_del",
+        )
+    )
+    store.write_staged_plan(
+        StagedPlan(
+            staged_plan_id="stage_del",
+            plan_id="plan_del",
+            request_id="req_del",
+            base_request_id="req_del",
+            session_id="sess_del",
+            conversation_id=None,
+            status="staged",
+            recipe_compat={"block_levels": {"atom_del": "L1_PREVIEW"}},
+            cache_impact=CacheImpact(),
+            created_at=1.0,
+        )
+    )
 
     store.delete_sessions(["sess_del"])
 
@@ -517,6 +750,12 @@ def test_delete_sessions_cleans_architecture_derived_artifacts(store: SqliteStor
     assert store._conn.execute("SELECT count(*) FROM block_descriptors").fetchone()[0] == 0
     assert store._conn.execute("SELECT count(*) FROM assembly_plans").fetchone()[0] == 0
     assert store._conn.execute("SELECT count(*) FROM materialized_payloads").fetchone()[0] == 0
+    assert store._conn.execute("SELECT count(*) FROM feedback_events").fetchone()[0] == 0
+    assert store._conn.execute("SELECT count(*) FROM summary_artifacts").fetchone()[0] == 0
+    assert store._conn.execute("SELECT count(*) FROM semantic_candidates").fetchone()[0] == 0
+    assert store._conn.execute("SELECT count(*) FROM semantic_blocks").fetchone()[0] == 0
+    assert store._conn.execute("SELECT count(*) FROM saved_recipes").fetchone()[0] == 0
+    assert store._conn.execute("SELECT count(*) FROM staged_plans").fetchone()[0] == 0
     assert store._conn.execute("SELECT count(*) FROM recipes").fetchone()[0] == 0
     assert store.get_summary("hash-del", "static:model") is None
     assert store.get_summary("hash-keep", "static:model") == kept_summary

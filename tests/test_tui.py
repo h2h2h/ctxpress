@@ -196,6 +196,26 @@ def test_client_fetches_live_snapshot_and_actions() -> None:
             return _json({"status": "released", "action": "use_auto"})
         if path == "/_api/hitl/req1/cancel":
             return _json({"status": "cancelled", "action": "fallback_transparent"})
+        if path == "/_api/tui/blocks/block1/summary":
+            posted["edit_summary"] = json_body(request)
+            return _json({"status": "ok"})
+        if path == "/_api/tui/semantic-candidates/cand1/confirm":
+            posted["confirm_candidate"] = json_body(request)
+            return _json({"status": "confirmed"})
+        if path == "/_api/tui/semantic-candidates/cand1/reject":
+            posted["reject_candidate"] = json_body(request)
+            return _json({"status": "rejected"})
+        if path == "/_api/tui/recipes":
+            posted["save_recipe"] = json_body(request)
+            return _json({"status": "saved"})
+        if path == "/_api/hitl/req1/stage":
+            posted["stage_plan"] = json_body(request)
+            return _json({"status": "staged"})
+        if path == "/_api/tui/staged-plans/stage1/apply":
+            posted["apply_staged_plan"] = json_body(request)
+            return _json({"status": "released"})
+        if path == "/_api/tui/staged-plans/stage1" and request.method == "DELETE":
+            return _json({"status": "discarded"})
         return httpx.Response(404, json={"code": "not_found", "error": path})
 
     client = TuiClient(
@@ -213,6 +233,19 @@ def test_client_fetches_live_snapshot_and_actions() -> None:
         assert client.release("req1", {"pinned_atoms": ["a1"]})["status"] == "released"
         assert client.use_auto("req1")["action"] == "use_auto"
         assert client.cancel("req1")["action"] == "fallback_transparent"
+        assert client.edit_summary("block1", {"summary_text": "edited"})["status"] == "ok"
+        assert (
+            client.confirm_candidate("cand1", {"target_content_hash": "h"})["status"] == "confirmed"
+        )
+        assert (
+            client.reject_candidate("cand1", {"target_content_hash": "h"})["status"] == "rejected"
+        )
+        assert client.save_recipe({"name": "saved"})["status"] == "saved"
+        assert client.stage_plan("req1", {"block_levels": {}})["status"] == "staged"
+        assert (
+            client.apply_staged_plan("stage1", {"cache_impact_ack": True})["status"] == "released"
+        )
+        assert client.discard_staged_plan("stage1")["status"] == "discarded"
     finally:
         client.close()
 
@@ -221,6 +254,10 @@ def test_client_fetches_live_snapshot_and_actions() -> None:
     assert posted["action_preview"]["to_depth"] == "omit"
     assert posted["hitl_preview"]["block_levels"]["a1"] == "L1_PREVIEW"
     assert posted["release"]["pinned_atoms"] == ["a1"]
+    assert posted["edit_summary"]["summary_text"] == "edited"
+    assert posted["confirm_candidate"]["target_content_hash"] == "h"
+    assert posted["save_recipe"]["name"] == "saved"
+    assert posted["apply_staged_plan"]["cache_impact_ack"] is True
 
 
 def test_client_prefers_backend_selected_pending_request() -> None:
@@ -499,6 +536,39 @@ def test_hitl_draft_pin_omit_and_release_body_are_sent() -> None:
     assert source.release_body["pinned_atoms"] == []
 
 
+def test_m6_hitl_keys_edit_summary_candidates_and_staged_plans() -> None:
+    state = _lego_state()
+    source = _RecordingSource()
+
+    state.dispatch_key("E")
+    assert state.summary_edit is not None
+    state.dispatch_key("!")
+    state.dispatch_key("enter", source)
+    assert state.summary_edit is None
+    assert source.actions["edit_summary"]["summary_text"].endswith("!")
+
+    for key, action in (
+        ("C", "confirm_candidate"),
+        ("R", "reject_candidate"),
+        ("W", "save_recipe"),
+        ("S", "stage_plan"),
+        ("A", "apply_staged_plan"),
+        ("D", "discard_staged_plan"),
+    ):
+        state.dispatch_key(key)
+        assert state.confirm is not None
+        assert state.confirm.action == action
+        state.dispatch_key("y", source)
+        assert state.confirm is None
+
+    assert source.actions["confirm_candidate"]["target_content_hash"] == "ch_free"
+    assert source.actions["reject_candidate"]["target_content_hash"] == "ch_free"
+    assert source.actions["save_recipe"]["request_id"] == "req1"
+    assert source.actions["stage_plan"]["plan_id"] == "plan1"
+    assert source.actions["apply_staged_plan"]["staged_plan_id"] == "stage1"
+    assert source.actions["discard_staged_plan"]["staged_plan_id"] == "stage1"
+
+
 def test_hitl_draft_rejects_unsafe_omit_and_keeps_draft_clean() -> None:
     state = _lego_state()
     state.selected_block_index = 1
@@ -770,6 +840,13 @@ def _lego_state(*, summary_available: bool = True) -> TuiState:
             "plan_id": "plan1",
             "budget": {"payload_tokens": 200, "context_window": 1000, "saved_tokens": 0},
             "cache": {"risk": "cache_risk_unknown"},
+            "staged_plans": [
+                {
+                    "staged_plan_id": "stage1",
+                    "status": "staged",
+                    "recipe_compat": {"block_levels": {"a_free": "L1_PREVIEW"}},
+                }
+            ],
             "blocks": [
                 {
                     "block_id": "a_prot",
@@ -808,6 +885,28 @@ def _lego_state(*, summary_available: bool = True) -> TuiState:
         "block_detail": {
             "block_id": "a_free",
             "summary_status": summary_status,
+            "content_hash": "ch_free",
+            "resolved_atom_ids": ["a_free"],
+            "gist": "editable history",
+            "summary_artifacts": [
+                {
+                    "summary_id": "sum1",
+                    "summary_text": "editable history",
+                    "status": "active",
+                    "content_hash": "ch_free",
+                }
+            ],
+            "semantic_candidates": [
+                {
+                    "candidate_id": "cand1",
+                    "kind": "constraint",
+                    "text": "keep raw",
+                    "state": "candidate",
+                    "content_hash": "ch_free",
+                    "resolved_atom_ids": ["a_free"],
+                }
+            ],
+            "confirmed_semantic_blocks": [],
             "token_cost_by_depth": {
                 "full": 100,
                 "summary": 30,
@@ -951,6 +1050,7 @@ class _RecordingSource(DemoDataSource):
         self.preview_error = preview_error
         self.release_error = release_error
         self.release_body: dict = {}
+        self.actions: dict[str, dict] = {}
 
     def preview_block_depth(
         self,
@@ -981,4 +1081,19 @@ class _RecordingSource(DemoDataSource):
                 raise self.release_error
             self.release_body = state.draft_body()
             return {"status": "released"}
+        if action == "edit_summary":
+            self.actions[action] = state.summary_edit.body() if state.summary_edit else {}
+            return {"status": "ok"}
+        if action in {"confirm_candidate", "reject_candidate"}:
+            candidate = state.selected_candidate()
+            self.actions[action] = {"target_content_hash": candidate.get("content_hash")}
+            return {"status": "confirmed" if action == "confirm_candidate" else "rejected"}
+        if action in {"save_recipe", "stage_plan"}:
+            from ctxpress.tui.state import _action_body_for_state
+
+            self.actions[action] = _action_body_for_state(action, state)
+            return {"status": "saved" if action == "save_recipe" else "staged"}
+        if action in {"apply_staged_plan", "discard_staged_plan"}:
+            self.actions[action] = state.selected_staged_plan()
+            return {"status": "released" if action == "apply_staged_plan" else "discarded"}
         return super().perform_action(action, state)

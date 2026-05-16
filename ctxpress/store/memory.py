@@ -59,6 +59,12 @@ class MemoryStore:
         self._total_requests = 0
         self._untracked_requests = 0
         self._raw_bodies: dict[str, dict] = {}
+        self._feedback_events: dict[str, object] = {}
+        self._summary_artifacts: dict[str, object] = {}
+        self._semantic_candidates: dict[str, object] = {}
+        self._semantic_blocks: dict[str, object] = {}
+        self._saved_recipes: dict[str, object] = {}
+        self._staged_plans: dict[str, object] = {}
 
     # ------------------------------------------------------------ ingestion
 
@@ -176,3 +182,216 @@ class MemoryStore:
             for t in sess.turns:
                 rid_set.add(t.request_id)
         self._raw_bodies = {k: v for k, v in self._raw_bodies.items() if k not in rid_set}
+        session_set = set(session_ids)
+        self._feedback_events = _drop_by_session(self._feedback_events, session_set)
+        self._summary_artifacts = _drop_by_session(self._summary_artifacts, session_set)
+        self._semantic_candidates = _drop_by_session(self._semantic_candidates, session_set)
+        self._semantic_blocks = _drop_by_session(self._semantic_blocks, session_set)
+        self._saved_recipes = _drop_by_session(self._saved_recipes, session_set)
+        self._staged_plans = _drop_by_session(self._staged_plans, session_set)
+
+    # ---------------------------------------------------- feedback artifacts
+
+    def write_feedback_event(self, event) -> None:
+        event_id = getattr(event, "event_id", "")
+        if event_id:
+            self._feedback_events[str(event_id)] = event
+
+    def list_feedback_events(
+        self,
+        *,
+        request_id: str | None = None,
+        session_id: str | None = None,
+        conversation_id: str | None = None,
+        target_id: str | None = None,
+        event_type: str | None = None,
+    ) -> list:
+        return _filter_artifacts(
+            self._feedback_events.values(),
+            request_id=request_id,
+            session_id=session_id,
+            conversation_id=conversation_id,
+            target_id=target_id,
+            event_type=event_type,
+            sort_field="created_at",
+        )
+
+    def write_summary_artifact(self, artifact) -> None:
+        summary_id = getattr(artifact, "summary_id", "")
+        if summary_id:
+            self._summary_artifacts[str(summary_id)] = artifact
+
+    def list_summary_artifacts(
+        self,
+        *,
+        target_block_id: str | None = None,
+        content_hash: str | None = None,
+        request_id: str | None = None,
+        session_id: str | None = None,
+        conversation_id: str | None = None,
+        status: str | None = None,
+    ) -> list:
+        return _filter_artifacts(
+            self._summary_artifacts.values(),
+            target_block_id=target_block_id,
+            content_hash=content_hash,
+            request_id=request_id,
+            session_id=session_id,
+            conversation_id=conversation_id,
+            status=status,
+            sort_field="updated_at",
+        )
+
+    def get_effective_summary_artifact(self, target_block_id: str, content_hash: str):
+        for artifact in self.list_summary_artifacts(
+            target_block_id=target_block_id,
+            content_hash=content_hash,
+        ):
+            if _is_effective_human_summary(artifact):
+                return artifact
+        return None
+
+    def get_effective_summary_for_atom(self, atom_id: str, content_hash: str):
+        direct = self.get_effective_summary_artifact(atom_id, content_hash)
+        if direct is not None:
+            return direct
+        for artifact in self.list_summary_artifacts(content_hash=content_hash, status="active"):
+            if _is_effective_human_summary(artifact) and tuple(
+                getattr(artifact, "resolved_atom_ids", ())
+            ) == (atom_id,):
+                return artifact
+        return None
+
+    def write_semantic_candidate(self, candidate) -> None:
+        candidate_id = getattr(candidate, "candidate_id", "")
+        if candidate_id:
+            self._semantic_candidates[str(candidate_id)] = candidate
+
+    def get_semantic_candidate(self, candidate_id: str):
+        return self._semantic_candidates.get(candidate_id)
+
+    def list_semantic_candidates(
+        self,
+        *,
+        target_block_id: str | None = None,
+        request_id: str | None = None,
+        session_id: str | None = None,
+        conversation_id: str | None = None,
+        state: str | None = None,
+    ) -> list:
+        return _filter_artifacts(
+            self._semantic_candidates.values(),
+            target_block_id=target_block_id,
+            request_id=request_id,
+            session_id=session_id,
+            conversation_id=conversation_id,
+            state=state,
+            sort_field="updated_at",
+        )
+
+    def write_semantic_block(self, block) -> None:
+        block_id = getattr(block, "block_id", "")
+        if block_id:
+            self._semantic_blocks[str(block_id)] = block
+
+    def list_semantic_blocks(
+        self,
+        *,
+        conversation_id: str | None = None,
+        session_id: str | None = None,
+        status: str | None = "active",
+    ) -> list:
+        return _filter_artifacts(
+            self._semantic_blocks.values(),
+            conversation_id=conversation_id,
+            session_id=session_id,
+            status=status,
+            sort_field="updated_at",
+        )
+
+    def write_saved_recipe(self, recipe) -> None:
+        saved_recipe_id = getattr(recipe, "saved_recipe_id", "")
+        if saved_recipe_id:
+            self._saved_recipes[str(saved_recipe_id)] = recipe
+
+    def list_saved_recipes(
+        self,
+        *,
+        scope: str | None = None,
+        status: str | None = None,
+        session_id: str | None = None,
+        conversation_id: str | None = None,
+    ) -> list:
+        return _filter_artifacts(
+            self._saved_recipes.values(),
+            scope=scope,
+            status=status,
+            session_id=session_id,
+            conversation_id=conversation_id,
+            sort_field="updated_at",
+        )
+
+    def write_staged_plan(self, plan) -> None:
+        staged_plan_id = getattr(plan, "staged_plan_id", "")
+        if staged_plan_id:
+            self._staged_plans[str(staged_plan_id)] = plan
+
+    def get_staged_plan(self, staged_plan_id: str):
+        return self._staged_plans.get(staged_plan_id)
+
+    def list_staged_plans(
+        self,
+        *,
+        request_id: str | None = None,
+        session_id: str | None = None,
+        conversation_id: str | None = None,
+        status: str | None = None,
+    ) -> list:
+        return _filter_artifacts(
+            self._staged_plans.values(),
+            request_id=request_id,
+            session_id=session_id,
+            conversation_id=conversation_id,
+            status=status,
+            sort_field="created_at",
+        )
+
+    def set_staged_plan_status(self, staged_plan_id: str, status: str) -> None:
+        plan = self._staged_plans.get(staged_plan_id)
+        if plan is None:
+            return
+        import dataclasses
+
+        self._staged_plans[staged_plan_id] = dataclasses.replace(plan, status=status)
+
+
+def _filter_artifacts(artifacts, *, sort_field: str, **filters) -> list:
+    rows = []
+    for artifact in artifacts:
+        include = True
+        for key, expected in filters.items():
+            if expected is None:
+                continue
+            if getattr(artifact, key, None) != expected:
+                include = False
+                break
+        if include:
+            rows.append(artifact)
+    return sorted(rows, key=lambda item: getattr(item, sort_field, 0.0) or 0.0, reverse=True)
+
+
+def _drop_by_session(artifacts: dict[str, object], session_ids: set[str]) -> dict[str, object]:
+    return {
+        key: value
+        for key, value in artifacts.items()
+        if getattr(value, "session_id", None) not in session_ids
+    }
+
+
+def _is_effective_human_summary(artifact) -> bool:
+    return (
+        getattr(artifact, "source", None) == "human"
+        and getattr(artifact, "trust_level", None) == "human_verified"
+        and getattr(artifact, "status", None) == "active"
+        and getattr(artifact, "freshness", None) == "fresh"
+    )

@@ -225,3 +225,118 @@ Result:
 - Full pytest passed: `573 passed, 2 warnings in 50.24s`. Warnings were the
   existing websocket deprecation warnings from dependency imports.
 - `git diff --check` passed with no output.
+
+## 2026-05-16 - M6 Semantic Feedback And Staged Plans Start
+
+Purpose:
+
+- Start the full M6 goal from RFC0006, read required documents and current
+  ledger, confirm baseline, and map M6 requirements before implementation.
+
+Commands run:
+
+```bash
+git status --short --branch
+git log -5 --oneline
+sed -n '...' AGENTS.md docs/agents/goal-prompts.md docs/agents/architecture-agent.md docs/agents/tui-agent.md docs/00-vision.md docs/01-architecture.md docs/rfc/0005-contract-freeze-architecture-tui.md docs/rfc/0006-m6-semantic-feedback-staged-plans.md docs/context-observation-compression-assembly-design.md docs/assembly-lego-editor-design.md docs/tui-user-guide.md
+sed -n '...' .codex-goal/{objective.md,checklist.md,progress.md,evidence.md,memory.md,decisions.md}
+sed -n '...' ctxpress/config.py ctxpress/store/memory.py ctxpress/store/sqlite.py ctxpress/recipe/model.py ctxpress/tui/state.py ctxpress/tui/client.py
+rg -n 'summary|semantic|candidate|feedback|recipe|staged|human|stage|delete_sessions|summary_cache|SQLite|Migration|migrations' ctxpress tests docs
+```
+
+Result:
+
+- Worktree was clean on `codex/tui-full`.
+- Baseline includes M5 commit `7ea8199 implement hitl episode editing`; branch
+  tip was `f3ce429 docs define m6 semantic feedback contract`.
+- Required M6 prompt/RFC/docs were read. RFC0006 is the M6 source of truth.
+- Current implementation has summary cache, Recipe/AssemblyPlan, HITL preview
+  and release, TUI state/client/render foundations, and SQLite v4 schema, but
+  no M6 FeedbackEvent/SummaryArtifact/SemanticCandidate/SavedRecipe/StagedPlan
+  artifact family yet.
+- Added M6 objective, memory, progress, checklist rows, and pending validation
+  commands to `.codex-goal/`.
+
+## 2026-05-16 - M6 Semantic Feedback And Staged Plans Validation
+
+Purpose:
+
+- Validate RFC0006 artifact persistence, write endpoints, additive DTO fields,
+  live/demo TUI actions, staged apply/discard behavior, docs, and regression
+  safety.
+
+Commands run:
+
+```bash
+.venv/bin/pytest -q tests/test_sqlite_store.py::test_fresh_db_creates_v5_schema tests/test_sqlite_store.py::test_existing_v4_db_backfills_m6_feedback_tables tests/test_sqlite_store.py::test_m6_feedback_artifacts_round_trip tests/test_sqlite_store.py::test_delete_sessions_cleans_architecture_derived_artifacts tests/test_web_routes.py::test_m6_edit_summary_requires_fresh_hash_and_becomes_effective tests/test_web_routes.py::test_m6_candidate_confirm_reject_and_requirement_guard tests/test_web_routes.py::test_m6_save_stage_discard_and_apply_staged_plan tests/test_tui.py::test_client_fetches_live_snapshot_and_actions tests/test_tui.py::test_m6_hitl_keys_edit_summary_candidates_and_staged_plans
+.venv/bin/pytest -q tests/test_sqlite_store.py tests/test_tui.py
+.venv/bin/pytest -q tests/test_web_routes.py
+.venv/bin/ruff check ctxpress/ tests/
+.venv/bin/ruff format --check ctxpress/ tests/
+.venv/bin/pytest -q
+npm run typecheck  # workdir: frontend
+npm run build      # workdir: frontend
+.venv/bin/python -m ctxpress.cli tui --demo --once --size 120x32
+.venv/bin/python -c '...'  # M6 live ASGI summary/candidate/save/stage/apply smoke
+.venv/bin/pytest -q tests/test_sqlite_store.py tests/test_tui.py tests/test_web_routes.py
+.venv/bin/pytest -q tests/test_architecture_contracts.py tests/test_sqlite_store.py tests/test_recipe_model.py tests/test_hold.py
+git diff --check
+```
+
+Result:
+
+- Focused M6 smoke tests passed: `9 passed in 0.68s`.
+- SQLite and TUI modules passed: `67 passed in 0.89s`.
+- Web route suite passed: `119 passed in 19.87s`.
+- Ruff lint passed: `All checks passed!`.
+- Ruff format check passed: `89 files already formatted`.
+- Full pytest passed: `579 passed, 2 warnings in 53.34s`. Warnings were the
+  existing websocket deprecation warnings from dependency imports.
+- Frontend typecheck passed: `tsc --noEmit`.
+- Frontend build passed: `tsc -b && vite build`.
+- Demo smoke passed and rendered overview/footer with M6 action hints.
+- M6 live ASGI smoke passed:
+  `m6-live-smoke ok summary=ok candidate=confirmed saved=saved staged=stage:6a2e049dbfc1ee88 applied=released`.
+  The smoke held a request, edited a human summary with a matching content
+  hash, confirmed a semantic candidate, saved an inactive recipe, staged a
+  draft plan, applied the staged plan, and confirmed the coordinator received
+  an edited recipe.
+- Combined M6 storage/TUI/web suite passed: `186 passed in 18.89s`.
+- M6 compatibility suite passed: `87 passed in 1.14s`.
+- `git diff --check` passed with no output.
+
+## 2026-05-16 - Saved Recipe Review Fix Validation
+
+Purpose:
+
+- Fix review findings that saved recipes defaulted to active and pin-only saved
+  recipes were rejected.
+
+Commands run:
+
+```bash
+.venv/bin/pytest -q tests/test_web_routes.py::test_m6_save_stage_discard_and_apply_staged_plan
+.venv/bin/ruff check ctxpress/web/routes.py tests/test_web_routes.py
+.venv/bin/ruff format --check ctxpress/web/routes.py tests/test_web_routes.py
+.venv/bin/pytest -q tests/test_tui.py tests/test_web_routes.py tests/test_sqlite_store.py
+.venv/bin/ruff check ctxpress/ tests/
+.venv/bin/ruff format --check ctxpress/ tests/
+npm run typecheck  # workdir: frontend
+npm run build      # workdir: frontend
+.venv/bin/python -m ctxpress.cli tui --demo --once --size 120x32
+.venv/bin/pytest -q
+git diff --check
+```
+
+Result:
+
+- Targeted saved-recipe regression test passed: `1 passed in 0.33s`.
+- M6 storage/TUI/web suite passed: `186 passed in 23.30s`.
+- Ruff lint passed: `All checks passed!`.
+- Ruff format check passed: `89 files already formatted`.
+- Frontend typecheck passed: `tsc --noEmit`.
+- Frontend build passed: `tsc -b && vite build`.
+- Demo smoke passed and rendered the stable overview with M6 action hints.
+- Full pytest passed: `579 passed, 2 warnings in 50.02s`. Warnings were the
+  existing websocket deprecation warnings from dependency imports.
+- `git diff --check` passed with no output.

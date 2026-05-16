@@ -3506,6 +3506,211 @@ async def test_pending_detail_includes_summary_statuses_with_scheduler(tmp_path)
 
 
 @pytest.mark.asyncio
+async def test_m6_edit_summary_requires_fresh_hash_and_becomes_effective(hitl_client):
+    import httpx
+
+    c, bus, store, app = hitl_client
+    coordinator = app.state.coordinator
+    review = _review_for_hold("m6_summary")
+    proposed = review.proposed_recipe
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as ac:
+        hold_task = asyncio.ensure_future(
+            coordinator.hold("m6_summary", "s1", None, proposed, timeout_s=5.0, review=review)
+        )
+        await asyncio.sleep(0.05)
+
+        stale = await ac.put(
+            "/_api/tui/blocks/a_free/summary",
+            json={
+                "request_id": "m6_summary",
+                "target_content_hash": "old_hash",
+                "summary_text": "human edited summary",
+            },
+        )
+        assert stale.status_code == 409
+        assert stale.json()["code"] == "stale_target"
+
+        ok = await ac.put(
+            "/_api/tui/blocks/a_free/summary",
+            json={
+                "request_id": "m6_summary",
+                "target_content_hash": "ch_free",
+                "summary_text": "human edited summary",
+            },
+        )
+        assert ok.status_code == 200
+        assert ok.json()["summary_artifact"]["trust_level"] == "human_verified"
+
+        detail = await ac.get("/_api/tui/blocks/a_free?request_id=m6_summary")
+        assert detail.status_code == 200
+        assert detail.json()["summary_artifacts"][0]["summary_text"] == "human edited summary"
+
+        review_resp = await ac.get("/_api/tui/hitl-review/m6_summary")
+        atom = next(row for row in review_resp.json()["atom_blocks"] if row["block_id"] == "a_free")
+        assert atom["summary_status"] == "ready"
+        assert atom["gist"] == "human edited summary"
+
+        coordinator.cancel("m6_summary", proposed)
+        await hold_task
+
+
+@pytest.mark.asyncio
+async def test_m6_candidate_confirm_reject_and_requirement_guard(hitl_client):
+    import httpx
+
+    from ctxpress.feedback.model import SemanticCandidate
+
+    c, bus, store, app = hitl_client
+    candidate = SemanticCandidate(
+        candidate_id="cand_m6",
+        kind="constraint",
+        text="Keep raw recoverable.",
+        state="candidate",
+        source="rule",
+        confidence=0.9,
+        target_block_id="a_free",
+        resolved_atom_ids=("a_free",),
+        content_hash="ch_free",
+        source_refs=("source:m6:/messages/0",),
+        rationale="test",
+        created_at=1.0,
+        updated_at=1.0,
+        request_id="m6_candidate",
+        session_id="s1",
+    )
+    reject_candidate = SemanticCandidate(
+        candidate_id="cand_m6_reject",
+        kind="fact",
+        text="Reject me.",
+        state="candidate",
+        source="rule",
+        confidence=0.5,
+        target_block_id="a_free",
+        resolved_atom_ids=("a_free",),
+        content_hash="ch_free",
+        source_refs=(),
+        rationale="test",
+        created_at=1.0,
+        updated_at=1.0,
+        request_id="m6_candidate",
+        session_id="s1",
+    )
+    store.write_semantic_candidate(candidate)
+    store.write_semantic_candidate(reject_candidate)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as ac:
+        needs_guard = await ac.post(
+            "/_api/tui/semantic-candidates/cand_m6/confirm",
+            json={"strength": "guideline"},
+        )
+        assert needs_guard.status_code == 400
+        assert needs_guard.json()["code"] == "missing_freshness_guard"
+
+        needs_requirement_confirm = await ac.post(
+            "/_api/tui/semantic-candidates/cand_m6/confirm",
+            json={"target_content_hash": "ch_free", "strength": "requirement"},
+        )
+        assert needs_requirement_confirm.status_code == 400
+        assert needs_requirement_confirm.json()["code"] == "requirement_confirmation_required"
+
+        ok = await ac.post(
+            "/_api/tui/semantic-candidates/cand_m6/confirm",
+            json={"target_content_hash": "ch_free"},
+        )
+        assert ok.status_code == 200
+        assert ok.json()["semantic_block"]["strength"] == "guideline"
+        assert store.get_semantic_candidate("cand_m6").state == "confirmed"
+
+        rejected = await ac.post(
+            "/_api/tui/semantic-candidates/cand_m6_reject/reject",
+            json={"target_content_hash": "ch_free"},
+        )
+        assert rejected.status_code == 200
+        assert rejected.json()["candidate"]["state"] == "rejected"
+
+
+@pytest.mark.asyncio
+async def test_m6_save_stage_discard_and_apply_staged_plan(hitl_client):
+    import httpx
+
+    c, bus, store, app = hitl_client
+    coordinator = app.state.coordinator
+    review = _review_for_hold("m6_stage")
+    proposed = review.proposed_recipe
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as ac:
+        hold_task = asyncio.ensure_future(
+            coordinator.hold("m6_stage", "s1", None, proposed, timeout_s=5.0, review=review)
+        )
+        await asyncio.sleep(0.05)
+
+        saved = await ac.post(
+            "/_api/tui/recipes",
+            json={
+                "request_id": "m6_stage",
+                "name": "Conversation draft",
+                "block_levels": {"a_free": "L1_PREVIEW"},
+            },
+        )
+        assert saved.status_code == 200
+        assert saved.json()["saved_recipe"]["scope"] == "conversation"
+        assert saved.json()["saved_recipe"]["status"] == "paused"
+        assert saved.json()["saved_recipe"]["auto_apply"] is False
+        assert store.list_saved_recipes(session_id="s1", status="active") == []
+
+        pinned_only = await ac.post(
+            "/_api/tui/recipes",
+            json={
+                "request_id": "m6_stage",
+                "name": "Pinned draft",
+                "pinned_atoms": ["a_free"],
+            },
+        )
+        assert pinned_only.status_code == 200
+        assert pinned_only.json()["saved_recipe"]["recipe_compat"]["pinned_atoms"] == ["a_free"]
+        assert pinned_only.json()["saved_recipe"]["status"] == "paused"
+
+        staged = await ac.post(
+            "/_api/hitl/m6_stage/stage",
+            json={"block_levels": {"a_free": "L1_PREVIEW"}},
+        )
+        assert staged.status_code == 200
+        staged_plan_id = staged.json()["staged_plan"]["staged_plan_id"]
+        assert store.get_staged_plan(staged_plan_id).status == "staged"
+
+        review_resp = await ac.get("/_api/tui/hitl-review/m6_stage")
+        assert review_resp.json()["staged_plan_count"] == 1
+        assert review_resp.json()["saved_recipe_count"] == 0
+
+        discarded = await ac.delete(f"/_api/tui/staged-plans/{staged_plan_id}")
+        assert discarded.status_code == 200
+        assert store.get_staged_plan(staged_plan_id).status == "discarded"
+
+        restaged = await ac.post(
+            "/_api/hitl/m6_stage/stage",
+            json={"block_levels": {"a_free": "L1_PREVIEW"}},
+        )
+        staged_plan_id = restaged.json()["staged_plan"]["staged_plan_id"]
+        applied = await ac.post(
+            f"/_api/tui/staged-plans/{staged_plan_id}/apply",
+            json={"cache_impact_ack": True},
+        )
+        assert applied.status_code == 200
+        assert applied.json()["status"] == "released"
+        assert store.get_staged_plan(staged_plan_id).status == "applied"
+
+        result = await hold_task
+        assert result.block_levels[AtomId("a_free")] == Level.L1_PREVIEW
+
+
+@pytest.mark.asyncio
 async def test_pending_detail_404(hitl_client):
     import httpx
 

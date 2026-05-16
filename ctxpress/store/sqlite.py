@@ -36,7 +36,7 @@ from ctxpress.store.memory import MemoryStore
 
 _log = logging.getLogger(__name__)
 
-_CURRENT_VERSION = 4
+_CURRENT_VERSION = 5
 
 _SCHEMA_V1 = """\
 CREATE TABLE IF NOT EXISTS _schema_version (
@@ -271,6 +271,147 @@ CREATE INDEX IF NOT EXISTS idx_materialized_payloads_request
     ON materialized_payloads(request_id);
 """
 
+_SCHEMA_V5_MIGRATION = """\
+CREATE TABLE IF NOT EXISTS feedback_events (
+    event_id             TEXT PRIMARY KEY,
+    event_type           TEXT NOT NULL,
+    request_id           TEXT,
+    session_id           TEXT,
+    conversation_id      TEXT,
+    target_type          TEXT NOT NULL,
+    target_id            TEXT NOT NULL,
+    target_content_hash  TEXT,
+    actor                TEXT NOT NULL,
+    source               TEXT NOT NULL,
+    payload_before_json  TEXT NOT NULL,
+    payload_after_json   TEXT NOT NULL,
+    created_at           REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_feedback_events_session
+    ON feedback_events(session_id);
+CREATE INDEX IF NOT EXISTS idx_feedback_events_request
+    ON feedback_events(request_id);
+CREATE INDEX IF NOT EXISTS idx_feedback_events_conversation
+    ON feedback_events(conversation_id);
+
+CREATE TABLE IF NOT EXISTS summary_artifacts (
+    summary_id             TEXT PRIMARY KEY,
+    target_block_id        TEXT NOT NULL,
+    resolved_atom_ids_json TEXT NOT NULL,
+    content_hash           TEXT NOT NULL,
+    summary_text           TEXT NOT NULL,
+    source                 TEXT NOT NULL,
+    trust_level            TEXT NOT NULL,
+    status                 TEXT NOT NULL,
+    freshness              TEXT NOT NULL,
+    created_by             TEXT NOT NULL,
+    created_at             REAL NOT NULL,
+    updated_at             REAL NOT NULL,
+    source_refs_json       TEXT NOT NULL,
+    request_id             TEXT,
+    session_id             TEXT,
+    conversation_id        TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_summary_artifacts_target
+    ON summary_artifacts(target_block_id, content_hash, status, freshness);
+CREATE INDEX IF NOT EXISTS idx_summary_artifacts_session
+    ON summary_artifacts(session_id);
+
+CREATE TABLE IF NOT EXISTS semantic_candidates (
+    candidate_id           TEXT PRIMARY KEY,
+    kind                   TEXT NOT NULL,
+    text                   TEXT NOT NULL,
+    state                  TEXT NOT NULL,
+    source                 TEXT NOT NULL,
+    confidence             REAL,
+    target_block_id        TEXT,
+    resolved_atom_ids_json TEXT NOT NULL,
+    content_hash           TEXT NOT NULL,
+    source_refs_json       TEXT NOT NULL,
+    rationale              TEXT NOT NULL,
+    created_at             REAL NOT NULL,
+    updated_at             REAL NOT NULL,
+    request_id             TEXT,
+    session_id             TEXT,
+    conversation_id        TEXT,
+    suppression_key        TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_semantic_candidates_target
+    ON semantic_candidates(target_block_id, state);
+CREATE INDEX IF NOT EXISTS idx_semantic_candidates_session
+    ON semantic_candidates(session_id);
+
+CREATE TABLE IF NOT EXISTS semantic_blocks (
+    block_id               TEXT PRIMARY KEY,
+    block_type             TEXT NOT NULL,
+    semantic_id            TEXT NOT NULL,
+    candidate_id           TEXT,
+    text                   TEXT NOT NULL,
+    trust_level            TEXT NOT NULL,
+    strength               TEXT NOT NULL,
+    status                 TEXT NOT NULL,
+    resolved_atom_ids_json TEXT NOT NULL,
+    content_hash           TEXT,
+    source_refs_json       TEXT NOT NULL,
+    created_at             REAL NOT NULL,
+    updated_at             REAL NOT NULL,
+    request_id             TEXT,
+    session_id             TEXT,
+    conversation_id        TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_semantic_blocks_session
+    ON semantic_blocks(session_id);
+CREATE INDEX IF NOT EXISTS idx_semantic_blocks_conversation
+    ON semantic_blocks(conversation_id, status);
+
+CREATE TABLE IF NOT EXISTS saved_recipes (
+    saved_recipe_id   TEXT PRIMARY KEY,
+    name              TEXT NOT NULL,
+    scope             TEXT NOT NULL,
+    status            TEXT NOT NULL,
+    source_plan_id    TEXT,
+    recipe_compat_json TEXT NOT NULL,
+    selectors_json    TEXT NOT NULL,
+    created_by        TEXT NOT NULL,
+    created_at        REAL NOT NULL,
+    updated_at        REAL NOT NULL,
+    request_id        TEXT,
+    session_id        TEXT,
+    conversation_id   TEXT,
+    auto_apply        INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_saved_recipes_scope
+    ON saved_recipes(scope, status);
+CREATE INDEX IF NOT EXISTS idx_saved_recipes_session
+    ON saved_recipes(session_id);
+
+CREATE TABLE IF NOT EXISTS staged_plans (
+    staged_plan_id     TEXT PRIMARY KEY,
+    plan_id            TEXT NOT NULL,
+    request_id         TEXT,
+    base_request_id    TEXT NOT NULL,
+    session_id         TEXT NOT NULL,
+    conversation_id    TEXT,
+    status             TEXT NOT NULL,
+    recipe_compat_json TEXT NOT NULL,
+    cache_impact_json  TEXT NOT NULL,
+    created_at         REAL NOT NULL,
+    expires_at         REAL
+);
+
+CREATE INDEX IF NOT EXISTS idx_staged_plans_session
+    ON staged_plans(session_id, status);
+CREATE INDEX IF NOT EXISTS idx_staged_plans_request
+    ON staged_plans(request_id, status);
+CREATE INDEX IF NOT EXISTS idx_staged_plans_conversation
+    ON staged_plans(conversation_id, status);
+"""
+
 _SECRET_HEADERS = frozenset({"authorization", "x-api-key", "anthropic-api-key", "api-key"})
 
 _KEY_PATTERNS = (
@@ -327,6 +468,30 @@ class SqliteStore:
             return
         placeholders = ",".join("?" * len(session_ids))
         with self._lock:
+            self._conn.execute(
+                f"DELETE FROM feedback_events WHERE session_id IN ({placeholders})",
+                session_ids,
+            )
+            self._conn.execute(
+                f"DELETE FROM summary_artifacts WHERE session_id IN ({placeholders})",
+                session_ids,
+            )
+            self._conn.execute(
+                f"DELETE FROM semantic_candidates WHERE session_id IN ({placeholders})",
+                session_ids,
+            )
+            self._conn.execute(
+                f"DELETE FROM semantic_blocks WHERE session_id IN ({placeholders})",
+                session_ids,
+            )
+            self._conn.execute(
+                f"DELETE FROM saved_recipes WHERE session_id IN ({placeholders})",
+                session_ids,
+            )
+            self._conn.execute(
+                f"DELETE FROM staged_plans WHERE session_id IN ({placeholders})",
+                session_ids,
+            )
             self._conn.execute(
                 f"DELETE FROM assembly_items WHERE plan_id IN ("
                 f"SELECT plan_id FROM assembly_plans WHERE session_id IN ({placeholders})"
@@ -756,6 +921,468 @@ class SqliteStore:
             )
             self._conn.commit()
 
+    def write_feedback_event(self, event) -> None:
+        from ctxpress.feedback.model import FeedbackEvent
+
+        if not isinstance(event, FeedbackEvent):
+            return
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO feedback_events "
+                "(event_id, event_type, request_id, session_id, conversation_id, target_type, "
+                "target_id, target_content_hash, actor, source, payload_before_json, "
+                "payload_after_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    event.event_id,
+                    event.event_type,
+                    event.request_id,
+                    event.session_id,
+                    event.conversation_id,
+                    event.target_type,
+                    event.target_id,
+                    event.target_content_hash,
+                    event.actor,
+                    event.source,
+                    json.dumps(event.payload_before, ensure_ascii=False, default=str),
+                    json.dumps(event.payload_after, ensure_ascii=False, default=str),
+                    event.created_at,
+                ),
+            )
+            self._conn.commit()
+
+    def list_feedback_events(
+        self,
+        *,
+        request_id: str | None = None,
+        session_id: str | None = None,
+        conversation_id: str | None = None,
+        target_id: str | None = None,
+        event_type: str | None = None,
+    ) -> list:
+        query = (
+            "SELECT event_id, event_type, request_id, session_id, conversation_id, "
+            "target_type, target_id, target_content_hash, actor, source, "
+            "payload_before_json, payload_after_json, created_at FROM feedback_events"
+        )
+        clauses = []
+        params: list[object] = []
+        if request_id is not None:
+            clauses.append("request_id = ?")
+            params.append(request_id)
+        if session_id is not None:
+            clauses.append("session_id = ?")
+            params.append(session_id)
+        if conversation_id is not None:
+            clauses.append("conversation_id = ?")
+            params.append(conversation_id)
+        if target_id is not None:
+            clauses.append("target_id = ?")
+            params.append(target_id)
+        if event_type is not None:
+            clauses.append("event_type = ?")
+            params.append(event_type)
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
+        query += " ORDER BY created_at DESC"
+        with self._lock:
+            rows = self._conn.execute(query, params).fetchall()
+        return [_feedback_event_from_row(row) for row in rows]
+
+    def write_summary_artifact(self, artifact) -> None:
+        from ctxpress.feedback.model import SummaryArtifact
+
+        if not isinstance(artifact, SummaryArtifact):
+            return
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO summary_artifacts "
+                "(summary_id, target_block_id, resolved_atom_ids_json, content_hash, "
+                "summary_text, source, trust_level, status, freshness, created_by, "
+                "created_at, updated_at, source_refs_json, request_id, session_id, "
+                "conversation_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    artifact.summary_id,
+                    artifact.target_block_id,
+                    json.dumps(list(artifact.resolved_atom_ids)),
+                    artifact.content_hash,
+                    artifact.summary_text,
+                    artifact.source,
+                    artifact.trust_level,
+                    artifact.status,
+                    artifact.freshness,
+                    artifact.created_by,
+                    artifact.created_at,
+                    artifact.updated_at,
+                    json.dumps(list(artifact.source_refs)),
+                    artifact.request_id,
+                    artifact.session_id,
+                    artifact.conversation_id,
+                ),
+            )
+            self._conn.commit()
+
+    def list_summary_artifacts(
+        self,
+        *,
+        target_block_id: str | None = None,
+        content_hash: str | None = None,
+        request_id: str | None = None,
+        session_id: str | None = None,
+        conversation_id: str | None = None,
+        status: str | None = None,
+    ) -> list:
+        query = (
+            "SELECT summary_id, target_block_id, resolved_atom_ids_json, content_hash, "
+            "summary_text, source, trust_level, status, freshness, created_by, created_at, "
+            "updated_at, source_refs_json, request_id, session_id, conversation_id "
+            "FROM summary_artifacts"
+        )
+        clauses = []
+        params: list[object] = []
+        if target_block_id is not None:
+            clauses.append("target_block_id = ?")
+            params.append(target_block_id)
+        if content_hash is not None:
+            clauses.append("content_hash = ?")
+            params.append(content_hash)
+        if request_id is not None:
+            clauses.append("request_id = ?")
+            params.append(request_id)
+        if session_id is not None:
+            clauses.append("session_id = ?")
+            params.append(session_id)
+        if conversation_id is not None:
+            clauses.append("conversation_id = ?")
+            params.append(conversation_id)
+        if status is not None:
+            clauses.append("status = ?")
+            params.append(status)
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
+        query += " ORDER BY updated_at DESC, created_at DESC"
+        with self._lock:
+            rows = self._conn.execute(query, params).fetchall()
+        return [_summary_artifact_from_row(row) for row in rows]
+
+    def get_effective_summary_artifact(self, target_block_id: str, content_hash: str):
+        rows = self.list_summary_artifacts(
+            target_block_id=target_block_id, content_hash=content_hash
+        )
+        for artifact in rows:
+            if (
+                artifact.source == "human"
+                and artifact.trust_level == "human_verified"
+                and artifact.status == "active"
+                and artifact.freshness == "fresh"
+            ):
+                return artifact
+        return None
+
+    def get_effective_summary_for_atom(self, atom_id: str, content_hash: str):
+        direct = self.get_effective_summary_artifact(atom_id, content_hash)
+        if direct is not None:
+            return direct
+        for artifact in self.list_summary_artifacts(content_hash=content_hash, status="active"):
+            if (
+                artifact.source == "human"
+                and artifact.trust_level == "human_verified"
+                and artifact.freshness == "fresh"
+                and tuple(artifact.resolved_atom_ids) == (atom_id,)
+            ):
+                return artifact
+        return None
+
+    def write_semantic_candidate(self, candidate) -> None:
+        from ctxpress.feedback.model import SemanticCandidate
+
+        if not isinstance(candidate, SemanticCandidate):
+            return
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO semantic_candidates "
+                "(candidate_id, kind, text, state, source, confidence, target_block_id, "
+                "resolved_atom_ids_json, content_hash, source_refs_json, rationale, "
+                "created_at, updated_at, request_id, session_id, conversation_id, "
+                "suppression_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    candidate.candidate_id,
+                    candidate.kind,
+                    candidate.text,
+                    candidate.state,
+                    candidate.source,
+                    candidate.confidence,
+                    candidate.target_block_id,
+                    json.dumps(list(candidate.resolved_atom_ids)),
+                    candidate.content_hash,
+                    json.dumps(list(candidate.source_refs)),
+                    candidate.rationale,
+                    candidate.created_at,
+                    candidate.updated_at,
+                    candidate.request_id,
+                    candidate.session_id,
+                    candidate.conversation_id,
+                    candidate.suppression_key,
+                ),
+            )
+            self._conn.commit()
+
+    def get_semantic_candidate(self, candidate_id: str):
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT candidate_id, kind, text, state, source, confidence, target_block_id, "
+                "resolved_atom_ids_json, content_hash, source_refs_json, rationale, "
+                "created_at, updated_at, request_id, session_id, conversation_id, "
+                "suppression_key FROM semantic_candidates WHERE candidate_id = ?",
+                (candidate_id,),
+            ).fetchone()
+        return _semantic_candidate_from_row(row) if row else None
+
+    def list_semantic_candidates(
+        self,
+        *,
+        target_block_id: str | None = None,
+        request_id: str | None = None,
+        session_id: str | None = None,
+        conversation_id: str | None = None,
+        state: str | None = None,
+    ) -> list:
+        query = (
+            "SELECT candidate_id, kind, text, state, source, confidence, target_block_id, "
+            "resolved_atom_ids_json, content_hash, source_refs_json, rationale, "
+            "created_at, updated_at, request_id, session_id, conversation_id, suppression_key "
+            "FROM semantic_candidates"
+        )
+        clauses = []
+        params: list[object] = []
+        if target_block_id is not None:
+            clauses.append("target_block_id = ?")
+            params.append(target_block_id)
+        if request_id is not None:
+            clauses.append("request_id = ?")
+            params.append(request_id)
+        if session_id is not None:
+            clauses.append("session_id = ?")
+            params.append(session_id)
+        if conversation_id is not None:
+            clauses.append("conversation_id = ?")
+            params.append(conversation_id)
+        if state is not None:
+            clauses.append("state = ?")
+            params.append(state)
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
+        query += " ORDER BY updated_at DESC, created_at DESC"
+        with self._lock:
+            rows = self._conn.execute(query, params).fetchall()
+        return [_semantic_candidate_from_row(row) for row in rows]
+
+    def write_semantic_block(self, block) -> None:
+        from ctxpress.feedback.model import SemanticBlock
+
+        if not isinstance(block, SemanticBlock):
+            return
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO semantic_blocks "
+                "(block_id, block_type, semantic_id, candidate_id, text, trust_level, "
+                "strength, status, resolved_atom_ids_json, content_hash, source_refs_json, "
+                "created_at, updated_at, request_id, session_id, conversation_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    block.block_id,
+                    block.block_type,
+                    block.semantic_id,
+                    block.candidate_id,
+                    block.text,
+                    block.trust_level,
+                    block.strength,
+                    block.status,
+                    json.dumps(list(block.resolved_atom_ids)),
+                    block.content_hash,
+                    json.dumps(list(block.source_refs)),
+                    block.created_at,
+                    block.updated_at,
+                    block.request_id,
+                    block.session_id,
+                    block.conversation_id,
+                ),
+            )
+            self._conn.commit()
+
+    def list_semantic_blocks(
+        self,
+        *,
+        conversation_id: str | None = None,
+        session_id: str | None = None,
+        status: str | None = "active",
+    ) -> list:
+        query = (
+            "SELECT block_id, block_type, semantic_id, candidate_id, text, trust_level, "
+            "strength, status, resolved_atom_ids_json, content_hash, source_refs_json, "
+            "created_at, updated_at, request_id, session_id, conversation_id "
+            "FROM semantic_blocks"
+        )
+        clauses = []
+        params: list[object] = []
+        if conversation_id is not None:
+            clauses.append("conversation_id = ?")
+            params.append(conversation_id)
+        if session_id is not None:
+            clauses.append("session_id = ?")
+            params.append(session_id)
+        if status is not None:
+            clauses.append("status = ?")
+            params.append(status)
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
+        query += " ORDER BY updated_at DESC, created_at DESC"
+        with self._lock:
+            rows = self._conn.execute(query, params).fetchall()
+        return [_semantic_block_from_row(row) for row in rows]
+
+    def write_saved_recipe(self, recipe) -> None:
+        from ctxpress.feedback.model import SavedRecipe
+
+        if not isinstance(recipe, SavedRecipe):
+            return
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO saved_recipes "
+                "(saved_recipe_id, name, scope, status, source_plan_id, recipe_compat_json, "
+                "selectors_json, created_by, created_at, updated_at, request_id, session_id, "
+                "conversation_id, auto_apply) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    recipe.saved_recipe_id,
+                    recipe.name,
+                    recipe.scope,
+                    recipe.status,
+                    recipe.source_plan_id,
+                    json.dumps(recipe.recipe_compat, ensure_ascii=False, default=str),
+                    json.dumps(recipe.selectors, ensure_ascii=False, default=str),
+                    recipe.created_by,
+                    recipe.created_at,
+                    recipe.updated_at,
+                    recipe.request_id,
+                    recipe.session_id,
+                    recipe.conversation_id,
+                    1 if recipe.auto_apply else 0,
+                ),
+            )
+            self._conn.commit()
+
+    def list_saved_recipes(
+        self,
+        *,
+        scope: str | None = None,
+        status: str | None = None,
+        session_id: str | None = None,
+        conversation_id: str | None = None,
+    ) -> list:
+        query = (
+            "SELECT saved_recipe_id, name, scope, status, source_plan_id, recipe_compat_json, "
+            "selectors_json, created_by, created_at, updated_at, request_id, session_id, "
+            "conversation_id, auto_apply FROM saved_recipes"
+        )
+        clauses = []
+        params: list[object] = []
+        if scope is not None:
+            clauses.append("scope = ?")
+            params.append(scope)
+        if status is not None:
+            clauses.append("status = ?")
+            params.append(status)
+        if session_id is not None:
+            clauses.append("session_id = ?")
+            params.append(session_id)
+        if conversation_id is not None:
+            clauses.append("conversation_id = ?")
+            params.append(conversation_id)
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
+        query += " ORDER BY updated_at DESC, created_at DESC"
+        with self._lock:
+            rows = self._conn.execute(query, params).fetchall()
+        return [_saved_recipe_from_row(row) for row in rows]
+
+    def write_staged_plan(self, plan) -> None:
+        from ctxpress.feedback.model import StagedPlan
+
+        if not isinstance(plan, StagedPlan):
+            return
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO staged_plans "
+                "(staged_plan_id, plan_id, request_id, base_request_id, session_id, "
+                "conversation_id, status, recipe_compat_json, cache_impact_json, "
+                "created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    plan.staged_plan_id,
+                    plan.plan_id,
+                    plan.request_id,
+                    plan.base_request_id,
+                    plan.session_id,
+                    plan.conversation_id,
+                    plan.status,
+                    json.dumps(plan.recipe_compat, ensure_ascii=False, default=str),
+                    json.dumps(plan.cache_impact.as_dict(), ensure_ascii=False, default=str),
+                    plan.created_at,
+                    plan.expires_at,
+                ),
+            )
+            self._conn.commit()
+
+    def get_staged_plan(self, staged_plan_id: str):
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT staged_plan_id, plan_id, request_id, base_request_id, session_id, "
+                "conversation_id, status, recipe_compat_json, cache_impact_json, created_at, "
+                "expires_at FROM staged_plans WHERE staged_plan_id = ?",
+                (staged_plan_id,),
+            ).fetchone()
+        return _staged_plan_from_row(row) if row else None
+
+    def list_staged_plans(
+        self,
+        *,
+        request_id: str | None = None,
+        session_id: str | None = None,
+        conversation_id: str | None = None,
+        status: str | None = None,
+    ) -> list:
+        query = (
+            "SELECT staged_plan_id, plan_id, request_id, base_request_id, session_id, "
+            "conversation_id, status, recipe_compat_json, cache_impact_json, created_at, "
+            "expires_at FROM staged_plans"
+        )
+        clauses = []
+        params: list[object] = []
+        if request_id is not None:
+            clauses.append("request_id = ?")
+            params.append(request_id)
+        if session_id is not None:
+            clauses.append("session_id = ?")
+            params.append(session_id)
+        if conversation_id is not None:
+            clauses.append("conversation_id = ?")
+            params.append(conversation_id)
+        if status is not None:
+            clauses.append("status = ?")
+            params.append(status)
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
+        query += " ORDER BY created_at DESC"
+        with self._lock:
+            rows = self._conn.execute(query, params).fetchall()
+        return [_staged_plan_from_row(row) for row in rows]
+
+    def set_staged_plan_status(self, staged_plan_id: str, status: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE staged_plans SET status = ? WHERE staged_plan_id = ?",
+                (status, staged_plan_id),
+            )
+            self._conn.commit()
+
     def get_segments(self, session_id: str):
         from ctxpress.blocks.model import Segment, SegmentId
         from ctxpress.recipe.model import AtomId
@@ -869,6 +1496,7 @@ class SqliteStore:
             conn.executescript(_SCHEMA_V2_MIGRATION)
             conn.executescript(_SCHEMA_V3_MIGRATION)
             conn.executescript(_SCHEMA_V4_MIGRATION)
+            conn.executescript(_SCHEMA_V5_MIGRATION)
             conn.execute(
                 "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
                 (_CURRENT_VERSION, _now()),
@@ -879,6 +1507,7 @@ class SqliteStore:
             conn.executescript(_SCHEMA_V2_MIGRATION)
             conn.executescript(_SCHEMA_V3_MIGRATION)
             conn.executescript(_SCHEMA_V4_MIGRATION)
+            conn.executescript(_SCHEMA_V5_MIGRATION)
             conn.execute(
                 "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
                 (_CURRENT_VERSION, _now()),
@@ -888,6 +1517,15 @@ class SqliteStore:
         elif version in (2, 3):
             conn.executescript(_SCHEMA_V3_MIGRATION)
             conn.executescript(_SCHEMA_V4_MIGRATION)
+            conn.executescript(_SCHEMA_V5_MIGRATION)
+            conn.execute(
+                "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
+                (_CURRENT_VERSION, _now()),
+            )
+            conn.execute(f"PRAGMA user_version = {_CURRENT_VERSION}")
+            conn.commit()
+        elif version == 4:
+            conn.executescript(_SCHEMA_V5_MIGRATION)
             conn.execute(
                 "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
                 (_CURRENT_VERSION, _now()),
@@ -897,6 +1535,7 @@ class SqliteStore:
         elif version == _CURRENT_VERSION:
             conn.executescript(_SCHEMA_V3_MIGRATION)
             conn.executescript(_SCHEMA_V4_MIGRATION)
+            conn.executescript(_SCHEMA_V5_MIGRATION)
             conn.commit()
         elif version < _CURRENT_VERSION:
             raise RuntimeError(
@@ -1122,6 +1761,174 @@ class WriteAheadStore:
                 getattr(payload, "materialized_payload_id", "?"),
             )
 
+    def write_feedback_event(self, event) -> None:
+        try:
+            self._sqlite.write_feedback_event(event)
+        except Exception:
+            _log.exception(
+                "sqlite write_feedback_event failed for %s",
+                getattr(event, "event_id", "?"),
+            )
+
+    def list_feedback_events(
+        self,
+        *,
+        request_id: str | None = None,
+        session_id: str | None = None,
+        conversation_id: str | None = None,
+        target_id: str | None = None,
+        event_type: str | None = None,
+    ) -> list:
+        return self._sqlite.list_feedback_events(
+            request_id=request_id,
+            session_id=session_id,
+            conversation_id=conversation_id,
+            target_id=target_id,
+            event_type=event_type,
+        )
+
+    def write_summary_artifact(self, artifact) -> None:
+        try:
+            self._sqlite.write_summary_artifact(artifact)
+        except Exception:
+            _log.exception(
+                "sqlite write_summary_artifact failed for %s",
+                getattr(artifact, "summary_id", "?"),
+            )
+
+    def list_summary_artifacts(
+        self,
+        *,
+        target_block_id: str | None = None,
+        content_hash: str | None = None,
+        request_id: str | None = None,
+        session_id: str | None = None,
+        conversation_id: str | None = None,
+        status: str | None = None,
+    ) -> list:
+        return self._sqlite.list_summary_artifacts(
+            target_block_id=target_block_id,
+            content_hash=content_hash,
+            request_id=request_id,
+            session_id=session_id,
+            conversation_id=conversation_id,
+            status=status,
+        )
+
+    def get_effective_summary_artifact(self, target_block_id: str, content_hash: str):
+        return self._sqlite.get_effective_summary_artifact(target_block_id, content_hash)
+
+    def get_effective_summary_for_atom(self, atom_id: str, content_hash: str):
+        return self._sqlite.get_effective_summary_for_atom(atom_id, content_hash)
+
+    def write_semantic_candidate(self, candidate) -> None:
+        try:
+            self._sqlite.write_semantic_candidate(candidate)
+        except Exception:
+            _log.exception(
+                "sqlite write_semantic_candidate failed for %s",
+                getattr(candidate, "candidate_id", "?"),
+            )
+
+    def get_semantic_candidate(self, candidate_id: str):
+        return self._sqlite.get_semantic_candidate(candidate_id)
+
+    def list_semantic_candidates(
+        self,
+        *,
+        target_block_id: str | None = None,
+        request_id: str | None = None,
+        session_id: str | None = None,
+        conversation_id: str | None = None,
+        state: str | None = None,
+    ) -> list:
+        return self._sqlite.list_semantic_candidates(
+            target_block_id=target_block_id,
+            request_id=request_id,
+            session_id=session_id,
+            conversation_id=conversation_id,
+            state=state,
+        )
+
+    def write_semantic_block(self, block) -> None:
+        try:
+            self._sqlite.write_semantic_block(block)
+        except Exception:
+            _log.exception(
+                "sqlite write_semantic_block failed for %s",
+                getattr(block, "block_id", "?"),
+            )
+
+    def list_semantic_blocks(
+        self,
+        *,
+        conversation_id: str | None = None,
+        session_id: str | None = None,
+        status: str | None = "active",
+    ) -> list:
+        return self._sqlite.list_semantic_blocks(
+            conversation_id=conversation_id,
+            session_id=session_id,
+            status=status,
+        )
+
+    def write_saved_recipe(self, recipe) -> None:
+        try:
+            self._sqlite.write_saved_recipe(recipe)
+        except Exception:
+            _log.exception(
+                "sqlite write_saved_recipe failed for %s",
+                getattr(recipe, "saved_recipe_id", "?"),
+            )
+
+    def list_saved_recipes(
+        self,
+        *,
+        scope: str | None = None,
+        status: str | None = None,
+        session_id: str | None = None,
+        conversation_id: str | None = None,
+    ) -> list:
+        return self._sqlite.list_saved_recipes(
+            scope=scope,
+            status=status,
+            session_id=session_id,
+            conversation_id=conversation_id,
+        )
+
+    def write_staged_plan(self, plan) -> None:
+        try:
+            self._sqlite.write_staged_plan(plan)
+        except Exception:
+            _log.exception(
+                "sqlite write_staged_plan failed for %s",
+                getattr(plan, "staged_plan_id", "?"),
+            )
+
+    def get_staged_plan(self, staged_plan_id: str):
+        return self._sqlite.get_staged_plan(staged_plan_id)
+
+    def list_staged_plans(
+        self,
+        *,
+        request_id: str | None = None,
+        session_id: str | None = None,
+        conversation_id: str | None = None,
+        status: str | None = None,
+    ) -> list:
+        return self._sqlite.list_staged_plans(
+            request_id=request_id,
+            session_id=session_id,
+            conversation_id=conversation_id,
+            status=status,
+        )
+
+    def set_staged_plan_status(self, staged_plan_id: str, status: str) -> None:
+        try:
+            self._sqlite.set_staged_plan_status(staged_plan_id, status)
+        except Exception:
+            _log.exception("sqlite set_staged_plan_status failed for %s", staged_plan_id)
+
     def clear(self) -> None:
         self._mem.clear()
 
@@ -1259,3 +2066,172 @@ def _scrub_secrets(obj: Any) -> Any:
             obj = pat.sub("[REDACTED]", obj)
         return obj
     return obj
+
+
+def _json_obj(raw: str | None) -> dict[str, object]:
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _json_list(raw: str | None) -> tuple[str, ...]:
+    if not raw:
+        return ()
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return ()
+    if not isinstance(parsed, list):
+        return ()
+    return tuple(str(item) for item in parsed)
+
+
+def _feedback_event_from_row(row):
+    from ctxpress.feedback.model import FeedbackEvent
+
+    return FeedbackEvent(
+        event_id=row[0],
+        event_type=row[1],
+        request_id=row[2],
+        session_id=row[3],
+        conversation_id=row[4],
+        target_type=row[5],
+        target_id=row[6],
+        target_content_hash=row[7],
+        actor=row[8],
+        source=row[9],
+        payload_before=_json_obj(row[10]),
+        payload_after=_json_obj(row[11]),
+        created_at=row[12],
+    )
+
+
+def _summary_artifact_from_row(row):
+    from ctxpress.feedback.model import SummaryArtifact
+
+    return SummaryArtifact(
+        summary_id=row[0],
+        target_block_id=row[1],
+        resolved_atom_ids=_json_list(row[2]),
+        content_hash=row[3],
+        summary_text=row[4],
+        source=row[5],
+        trust_level=row[6],
+        status=row[7],
+        freshness=row[8],
+        created_by=row[9],
+        created_at=row[10],
+        updated_at=row[11],
+        source_refs=_json_list(row[12]),
+        request_id=row[13],
+        session_id=row[14],
+        conversation_id=row[15],
+    )
+
+
+def _semantic_candidate_from_row(row):
+    from ctxpress.feedback.model import SemanticCandidate
+
+    return SemanticCandidate(
+        candidate_id=row[0],
+        kind=row[1],
+        text=row[2],
+        state=row[3],
+        source=row[4],
+        confidence=row[5],
+        target_block_id=row[6],
+        resolved_atom_ids=_json_list(row[7]),
+        content_hash=row[8],
+        source_refs=_json_list(row[9]),
+        rationale=row[10],
+        created_at=row[11],
+        updated_at=row[12],
+        request_id=row[13],
+        session_id=row[14],
+        conversation_id=row[15],
+        suppression_key=row[16],
+    )
+
+
+def _semantic_block_from_row(row):
+    from ctxpress.feedback.model import SemanticBlock
+
+    return SemanticBlock(
+        block_id=row[0],
+        block_type=row[1],
+        semantic_id=row[2],
+        candidate_id=row[3],
+        text=row[4],
+        trust_level=row[5],
+        strength=row[6],
+        status=row[7],
+        resolved_atom_ids=_json_list(row[8]),
+        content_hash=row[9],
+        source_refs=_json_list(row[10]),
+        created_at=row[11],
+        updated_at=row[12],
+        request_id=row[13],
+        session_id=row[14],
+        conversation_id=row[15],
+    )
+
+
+def _saved_recipe_from_row(row):
+    from ctxpress.feedback.model import SavedRecipe
+
+    return SavedRecipe(
+        saved_recipe_id=row[0],
+        name=row[1],
+        scope=row[2],
+        status=row[3],
+        source_plan_id=row[4],
+        recipe_compat=_json_obj(row[5]),
+        selectors=_json_obj(row[6]),
+        created_by=row[7],
+        created_at=row[8],
+        updated_at=row[9],
+        request_id=row[10],
+        session_id=row[11],
+        conversation_id=row[12],
+        auto_apply=bool(row[13]),
+    )
+
+
+def _staged_plan_from_row(row):
+    from ctxpress.feedback.model import CacheImpact, StagedPlan
+
+    cache_payload = _json_obj(row[8])
+    crossing = cache_payload.get("crossing_blocks", [])
+    if not isinstance(crossing, list):
+        crossing = []
+    estimated_extra_cost = cache_payload.get("estimated_extra_cost_usd")
+    if not isinstance(estimated_extra_cost, int | float):
+        estimated_extra_cost = None
+    return StagedPlan(
+        staged_plan_id=row[0],
+        plan_id=row[1],
+        request_id=row[2],
+        base_request_id=row[3],
+        session_id=row[4],
+        conversation_id=row[5],
+        status=row[6],
+        recipe_compat=_json_obj(row[7]),
+        cache_impact=CacheImpact(
+            strategy=str(cache_payload.get("strategy") or "balanced"),
+            risk=str(cache_payload.get("risk") or "unknown"),
+            frontier_position=cache_payload.get("frontier_position")
+            if isinstance(cache_payload.get("frontier_position"), int)
+            else None,
+            invalidated_cached_tokens=int(cache_payload.get("invalidated_cached_tokens") or 0),
+            estimated_extra_cost_usd=estimated_extra_cost,
+            crossing_blocks=tuple(str(item) for item in crossing),
+            requires_confirmation=bool(cache_payload.get("requires_confirmation")),
+            confidence=str(cache_payload.get("confidence") or "unknown"),
+        ),
+        created_at=row[9],
+        expires_at=row[10],
+    )

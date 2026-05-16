@@ -48,6 +48,19 @@ Facts, constraints, and context that must survive compaction or new sessions.
   deterministic atom-keyed draft bodies.
 - Partially unsafe, protected, or unavailable episode edits must be rejected or
   explicitly degraded with visible warnings, never silently applied to a subset.
+- M6 source of truth is
+  `docs/rfc/0006-m6-semantic-feedback-staged-plans.md`.
+- M6 write actions must include freshness guards where applicable and reject
+  stale targets with `stale_target`.
+- Human summaries may be used by HITL/auto only when `content_hash` matches,
+  freshness is fresh, status is active, trust is human-verified, and config
+  allows human summaries.
+- Semantic candidates are untrusted until human-confirmed; confirmed
+  constraints default to `guideline`, and `requirement` needs explicit
+  confirmation.
+- Saved recipes default to conversation scope and do not auto-apply by default.
+- Staged plan apply must revalidate protected atoms, raw availability, summary
+  freshness, and omit schema safety before materialization.
 
 ## Current Baseline
 

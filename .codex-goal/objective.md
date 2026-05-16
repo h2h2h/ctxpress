@@ -63,3 +63,22 @@ Backend DTO/read-model changes must be additive and expose episode/group rows
 with resolved child atom IDs, aggregate depth/token/status/cache/provenance
 fields, and child atom rows. Unsafe or partially unavailable episode edits must
 be rejected or explicitly degraded; they must not silently pollute the draft.
+
+## Active Follow-up Goal: M6 Semantic Feedback And Staged Plans
+
+Fully implement the M6 contract from
+`docs/rfc/0006-m6-semantic-feedback-staged-plans.md`.
+
+Acceptance requires live TUI support for human summary editing, semantic
+candidate confirm/reject, saved reusable recipes, staged plan apply/discard, and
+cache-breaking confirmations. Backend work must include FeedbackEvent
+persistence, human SummaryArtifact write/read/effective-summary selection,
+semantic candidate and confirmed semantic block artifacts, SavedRecipe and
+StagedPlan persistence, privacy-safe session deletion, additive TUI DTO fields
+and endpoints, and tests/docs/evidence for every RFC0006 acceptance item.
+
+Conservative RFC0006 defaults apply unless proven impossible by current code:
+human summaries may be used by HITL/auto only when content hashes match and
+config allows them; confirmed constraints default to `guideline` while
+`requirement` needs explicit confirmation; saved recipes default to
+conversation scope and never auto-apply on creation.

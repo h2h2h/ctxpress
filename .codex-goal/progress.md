@@ -77,14 +77,30 @@
     episode-first editing.
   - Added focused backend/TUI tests and ran focused, compatibility, lint,
     format, demo, live ASGI, full pytest, and diff sanity validation.
+- Completed M6 Semantic Feedback And Staged Plans:
+  - Added RFC0006 feedback artifact models and SQLite v5 persistence for
+    feedback events, human summary artifacts, semantic candidates/blocks,
+    saved recipes, and staged plans, plus MemoryStore support for non-persistent
+    live mode.
+  - Added delete-session cleanup for M6 artifacts and migration coverage from
+    old schema versions.
+  - Added human summary effective-selection logic with content-hash freshness
+    guards and config gating in web/proxy summary maps.
+  - Added additive backend endpoints for summary edit, candidate confirm/reject,
+    saved recipes, staged plan stage/apply/discard, and TUI list/DTO fields.
+  - Wired live/demo TUI client/state/render support for `E/C/R/W/S/A/D` actions
+    and feedback/staged-plan panels without render-time I/O.
+  - Updated architecture/TUI/assembly docs and goal ledger.
+  - Ran M6 focused tests, compatibility tests, Ruff lint/format, full pytest,
+    frontend typecheck/build, demo smoke, live ASGI smoke, and diff sanity.
 
 ## In Progress
 
-- None.
+- Completion audit for M6.
 
 ## Remaining
 
-- None.
+- None after audit.
 
 ## Blockers
 

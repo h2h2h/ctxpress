@@ -79,7 +79,7 @@ def _footer(state: TuiState) -> Text:
         text_line.append(state.last_error, style=THEME.warning_fg)
         text_line.append("  ")
     text_line.append(
-        "1 overview  2 inspector  3 hitl  / filter  v view  c config  ? help  q quit",
+        "1 overview  2 inspector  3 hitl  / filter  E summary  S stage  A apply  ? help  q quit",
         style=THEME.graph_text,
     )
     return text_line
@@ -282,6 +282,8 @@ def _context_cache_panel(state: TuiState) -> Panel:
     outside = as_dict(data.get("outside"))
     omitted = integer(outside.get("omitted_recoverable_tokens"))
     staged = integer(outside.get("staged_plan_count"))
+    saved = integer(outside.get("saved_recipe_count"))
+    semantic = integer(outside.get("semantic_artifact_count"))
     lines = [
         Text.assemble(
             _label("window"),
@@ -334,6 +336,10 @@ def _context_cache_panel(state: TuiState) -> Panel:
             _value(f"omit {tokens(omitted)}", THEME.warning_fg if omitted else THEME.graph_text),
             _muted("  staged "),
             _value(str(staged), THEME.warning_fg if staged else THEME.graph_text),
+            _muted("  saved "),
+            _value(str(saved), THEME.proc_misc if saved else THEME.graph_text),
+            _muted("  sem "),
+            _value(str(semantic), THEME.proc_misc if semantic else THEME.graph_text),
         ),
     ]
     return _panel(Group(*lines), title="context/cache", border_style=THEME.context_box)
@@ -653,6 +659,10 @@ def _hitl_panel(state: TuiState) -> Panel:
             _value(f"{token_delta:+d}", delta_style),
             _muted("  preview "),
             badge(state.draft_preview_status()),
+            _muted("  staged "),
+            _value(str(integer(review.get("staged_plan_count"))), THEME.warning_fg),
+            _muted("  saved "),
+            _value(str(integer(review.get("saved_recipe_count"))), THEME.graph_text),
         ),
     )
     return _panel(
@@ -664,7 +674,7 @@ def _hitl_panel(state: TuiState) -> Panel:
             _action_preview_panel(state),
             Text(
                 "j/k block  e expand  Space cycle  f/s/v/m/t depth  o omit  p pin  r reset  "
-                "P preview  Enter release",
+                "P preview  E summary  C/R candidate  W save  S stage  A apply  D discard",
                 style=THEME.graph_text,
             ),
         ),
@@ -744,6 +754,9 @@ def _block_detail_panel(state: TuiState) -> Panel:
     available = as_list(selected.get("available_depths")) or as_list(detail.get("available_depths"))
     child_count = integer(selected.get("child_count"))
     atom_count = len(as_list(selected.get("resolved_atom_ids")))
+    summary_artifacts = as_list(detail.get("summary_artifacts"))
+    semantic_candidates = as_list(detail.get("semantic_candidates"))
+    semantic_blocks = as_list(detail.get("confirmed_semantic_blocks"))
     draft = state.active_draft()
     rejected = as_dict(draft.rejected_action) if draft is not None else {}
     lines = [
@@ -789,6 +802,19 @@ def _block_detail_panel(state: TuiState) -> Panel:
         Text(
             "cost " + " ".join(f"{key}:{tokens(value)}" for key, value in sorted(costs.items())),
             style=THEME.graph_text,
+        ),
+        Text.assemble(
+            _label("feedback"),
+            _value(f"{len(summary_artifacts)} summaries", THEME.graph_text),
+            _muted("  cand "),
+            _value(
+                str(len(semantic_candidates)),
+                THEME.warning_fg if semantic_candidates else THEME.graph_text,
+            ),
+            _muted("  sem "),
+            _value(
+                str(len(semantic_blocks)), THEME.proc_misc if semantic_blocks else THEME.graph_text
+            ),
         ),
     ]
     if summary_error:
@@ -898,10 +924,24 @@ def _overlay(state: TuiState) -> Panel | None:
             Text(
                 "Keys: j/k requests, j/k blocks in HITL, tab screen, w/b/r/a inspector views, "
                 "e expand/collapse, Space/f/s/v/m/t edit depth, o omit, p pin, P preview, Enter release, "
-                "u use-auto, x fallback-transparent, / filter, v view, c config."
+                "E edit summary, C confirm candidate, R reject candidate, W save recipe, S stage, "
+                "A apply staged, D discard staged, u use-auto, x fallback-transparent, / filter."
             ),
             title="help",
             border_style=THEME.title,
+        )
+    if state.overlay == "summary_edit" and state.summary_edit is not None:
+        edit = state.summary_edit
+        return _panel(
+            Text.assemble(
+                "block ",
+                badge(edit.block_id),
+                "\n",
+                clip(edit.text, 180),
+                "\nEnter save  Esc cancel",
+            ),
+            title="edit summary",
+            border_style=THEME.compression_box,
         )
     if state.overlay == "filter":
         return _panel(

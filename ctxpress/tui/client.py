@@ -53,6 +53,24 @@ class TuiClient:
             raise TuiClientError(endpoint, _response_message(response))
         return as_dict(response.json())
 
+    def put_json(self, endpoint: str, body: JsonDict | None = None) -> JsonDict:
+        try:
+            response = self._client.put(endpoint, json=body or {})
+        except httpx.HTTPError as exc:
+            raise TuiClientError(endpoint, str(exc)) from exc
+        if response.status_code >= 400:
+            raise TuiClientError(endpoint, _response_message(response))
+        return as_dict(response.json())
+
+    def delete_json(self, endpoint: str) -> JsonDict:
+        try:
+            response = self._client.delete(endpoint)
+        except httpx.HTTPError as exc:
+            raise TuiClientError(endpoint, str(exc)) from exc
+        if response.status_code >= 400:
+            raise TuiClientError(endpoint, _response_message(response))
+        return as_dict(response.json())
+
     def fetch_snapshot(
         self,
         *,
@@ -121,6 +139,27 @@ class TuiClient:
 
     def cancel(self, request_id: str) -> JsonDict:
         return self.post_json(f"/_api/hitl/{request_id}/cancel", {})
+
+    def edit_summary(self, block_id: str, body: JsonDict) -> JsonDict:
+        return self.put_json(f"/_api/tui/blocks/{block_id}/summary", body)
+
+    def confirm_candidate(self, candidate_id: str, body: JsonDict) -> JsonDict:
+        return self.post_json(f"/_api/tui/semantic-candidates/{candidate_id}/confirm", body)
+
+    def reject_candidate(self, candidate_id: str, body: JsonDict) -> JsonDict:
+        return self.post_json(f"/_api/tui/semantic-candidates/{candidate_id}/reject", body)
+
+    def save_recipe(self, body: JsonDict) -> JsonDict:
+        return self.post_json("/_api/tui/recipes", body)
+
+    def stage_plan(self, request_id: str, body: JsonDict) -> JsonDict:
+        return self.post_json(f"/_api/hitl/{request_id}/stage", body)
+
+    def apply_staged_plan(self, staged_plan_id: str, body: JsonDict | None = None) -> JsonDict:
+        return self.post_json(f"/_api/tui/staged-plans/{staged_plan_id}/apply", body or {})
+
+    def discard_staged_plan(self, staged_plan_id: str) -> JsonDict:
+        return self.delete_json(f"/_api/tui/staged-plans/{staged_plan_id}")
 
     def _maybe_get(self, endpoint: str, *, params: dict[str, Any] | None = None) -> JsonDict:
         try:

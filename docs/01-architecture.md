@@ -239,10 +239,10 @@ TUI 可以先基于 fixture/demo DTO 开发，再接入 live backend。
 TUI 必须显式展示 unavailable/fallback states。
 ```
 
-当前 TUI 已实现监控、Inspector 和 core HITL Assembly Editor：用户可以逐块
-改变 depth、pin/unpin、omit/restore、预览 draft，并 release edited draft plan。
-后续 TUI/架构目标应聚焦 episode-level 编辑、human semantic feedback、
-save/stage recipe 与 cache planner workflow。
+当前 TUI 已实现监控、Inspector、episode-level HITL Assembly Editor，以及 M6
+semantic feedback/staged plan workflow：用户可以逐块或按 episode 改变 depth、
+pin/unpin、omit/restore、预览 draft、编辑 human summary、确认/拒绝 semantic
+candidate、保存 recipe、stage/apply/discard staged plan，并 release edited draft plan。
 
 ### 6.3 Status Line
 

@@ -562,7 +562,7 @@ def _finalize_recipe(outcome, proposed_recipe):
 
 
 def _summary_map_for_atoms(store, atoms, config: Config | None) -> dict:
-    if store is None or config is None or not hasattr(store, "get_summary"):
+    if store is None or config is None:
         return {}
     from ctxpress.blocks.summarizer import summary_model_key
 
@@ -570,6 +570,17 @@ def _summary_map_for_atoms(store, atoms, config: Config | None) -> dict:
     model_key = summary_model_key(cfg.provider, cfg.model)
     summaries = {}
     for atom in atoms:
+        artifact = None
+        feedback = getattr(getattr(config, "blocks", None), "human_feedback", None)
+        if bool(getattr(feedback, "use_human_summaries", True)) and hasattr(
+            store, "get_effective_summary_for_atom"
+        ):
+            artifact = store.get_effective_summary_for_atom(str(atom.atom_id), atom.content_hash)
+        if artifact is not None:
+            summaries[atom.atom_id] = artifact.summary_text
+            continue
+        if not hasattr(store, "get_summary"):
+            continue
         record = store.get_summary(atom.content_hash, model_key)
         if record is not None and record.summary_text:
             summaries[atom.atom_id] = record.summary_text

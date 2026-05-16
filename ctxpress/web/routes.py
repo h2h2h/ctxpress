@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -33,6 +34,9 @@ class _BlockContext:
     atoms: list
     atom: object | None
     atom_ids: tuple = ()
+    request_id: str = ""
+    session_id: str = ""
+    conversation_id: str | None = None
 
 
 def _log_background_segment_result(task: asyncio.Task) -> None:
@@ -288,6 +292,7 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
         used = budget_mod.used_tokens(turn, turn.analysis)
         cw = budget_mod.context_window(turn, cw_cfg)
         cache_read = turn.usage.cache_hit_ratio if turn.usage else 0.0
+        feedback_counts = _feedback_counts(store, request_id=turn.request_id, session_id=session_id)
         return {
             "window": {
                 "used_tokens": used,
@@ -311,7 +316,9 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
             },
             "outside": {
                 "omitted_recoverable_tokens": 0,
-                "staged_plan_count": 0,
+                "staged_plan_count": feedback_counts["staged_plan_count"],
+                "saved_recipe_count": feedback_counts["saved_recipe_count"],
+                "semantic_artifact_count": feedback_counts["semantic_artifact_count"],
             },
             "selected_session_id": session_id,
             "selected_request_id": turn.request_id,
@@ -375,9 +382,368 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
                 "source_refs": list(block.source_refs),
                 "source_ref_details": [ref.as_dict() for ref in source_refs],
                 "raw_state": block.raw_state,
+                "content_hash": block.content_hash,
+                "resolved_atom_ids": [str(atom_id) for atom_id in block.atom_ids],
+                **_feedback_fields_for_block(store, found),
             }
         )
         return data
+
+    @app.put("/_api/tui/blocks/{block_id}/summary")
+    async def tui_edit_summary(block_id: str, body: dict):
+        request_id = str(body.get("request_id") or "")
+        found = _find_block_context(app, store, config, block_id, request_id=request_id or None)
+        if found is None:
+            return JSONResponse({"error": "block not found", "code": "not_found"}, 404)
+        if not _feedback_store_has(store, "write_summary_artifact", "write_feedback_event"):
+            return JSONResponse(
+                {"error": "feedback store unavailable", "code": "feedback_store_unavailable"},
+                503,
+            )
+
+        target_hash = body.get("target_content_hash")
+        if not target_hash:
+            return JSONResponse(
+                {"error": "target_content_hash is required", "code": "missing_freshness_guard"},
+                400,
+            )
+        if str(target_hash) != found.block.content_hash:
+            return JSONResponse(
+                {"error": "target content hash is stale", "code": "stale_target"},
+                409,
+            )
+        summary_text = str(body.get("summary_text") or "").strip()
+        if not summary_text:
+            return JSONResponse(
+                {"error": "summary_text is required", "code": "invalid_summary"}, 400
+            )
+
+        from ctxpress.feedback.model import SummaryArtifact
+
+        now = time.time()
+        prior = None
+        if hasattr(store, "get_effective_summary_artifact"):
+            prior = store.get_effective_summary_artifact(block_id, found.block.content_hash)
+        summary_id = "summary:human:" + _short_hash(block_id, found.block.content_hash)
+        artifact = SummaryArtifact(
+            summary_id=summary_id,
+            target_block_id=block_id,
+            resolved_atom_ids=tuple(str(atom_id) for atom_id in found.atom_ids),
+            content_hash=found.block.content_hash,
+            summary_text=summary_text,
+            source="human",
+            trust_level="human_verified",
+            status="active",
+            freshness="fresh",
+            created_by=str(body.get("created_by") or "local_user"),
+            created_at=getattr(prior, "created_at", now) or now,
+            updated_at=now,
+            source_refs=tuple(found.block.source_refs),
+            request_id=found.request_id or request_id or None,
+            session_id=found.session_id or None,
+            conversation_id=found.conversation_id,
+        )
+        store.write_summary_artifact(artifact)
+        event = _record_feedback_event(
+            store,
+            event_type="edit_summary",
+            request_id=found.request_id or request_id or None,
+            session_id=found.session_id or None,
+            conversation_id=found.conversation_id,
+            target_type="block",
+            target_id=block_id,
+            target_content_hash=found.block.content_hash,
+            payload_before=prior.as_dict() if hasattr(prior, "as_dict") else {},
+            payload_after=artifact.as_dict(),
+            source=str(body.get("source") or "tui"),
+        )
+        return {
+            "status": "ok",
+            "summary_artifact": artifact.as_dict(),
+            "feedback_event_id": event.event_id,
+        }
+
+    @app.post("/_api/tui/semantic-candidates/{candidate_id}/confirm")
+    async def tui_confirm_semantic_candidate(candidate_id: str, body: dict):
+        result = _confirm_semantic_candidate(store, candidate_id, body)
+        if isinstance(result, JSONResponse):
+            return result
+        return result
+
+    @app.post("/_api/tui/semantic-candidates/{candidate_id}/reject")
+    async def tui_reject_semantic_candidate(candidate_id: str, body: dict):
+        result = _reject_semantic_candidate(store, candidate_id, body)
+        if isinstance(result, JSONResponse):
+            return result
+        return result
+
+    @app.get("/_api/tui/recipes")
+    async def tui_saved_recipes(
+        scope: str | None = None,
+        status: str | None = "active",
+        session_id: str | None = None,
+        conversation_id: str | None = None,
+    ) -> dict:
+        if not hasattr(store, "list_saved_recipes"):
+            return {"saved_recipes": [], "total_count": 0}
+        recipes = store.list_saved_recipes(
+            scope=scope,
+            status=status,
+            session_id=session_id,
+            conversation_id=conversation_id,
+        )
+        return {
+            "saved_recipes": [_as_artifact_dict(recipe) for recipe in recipes],
+            "total_count": len(recipes),
+        }
+
+    @app.post("/_api/tui/recipes")
+    async def tui_save_recipe(body: dict):
+        if not _feedback_store_has(store, "write_saved_recipe", "write_feedback_event"):
+            return JSONResponse(
+                {"error": "feedback store unavailable", "code": "feedback_store_unavailable"},
+                503,
+            )
+        from ctxpress.feedback.model import SavedRecipe
+
+        request_id = str(body.get("request_id") or "")
+        review = _pending_review(app, request_id) if request_id else None
+        now = time.time()
+        recipe_compat = _recipe_compat_from_body(body)
+        if _recipe_compat_is_empty(recipe_compat) and review is not None:
+            recipe_compat = _recipe_compat_from_recipe(review.proposed_recipe)
+        if _recipe_compat_is_empty(recipe_compat):
+            return JSONResponse(
+                {"error": "recipe_compat is required", "code": "invalid_recipe"}, 400
+            )
+
+        saved = SavedRecipe(
+            saved_recipe_id="saved:" + uuid.uuid4().hex[:12],
+            name=str(body.get("name") or f"Recipe {time.strftime('%H:%M:%S')}"),
+            scope=str(body.get("scope") or "conversation"),
+            status=str(body.get("status") or "paused"),
+            source_plan_id=body.get("source_plan_id")
+            or body.get("plan_id")
+            or getattr(getattr(review, "proposed_recipe", None), "recipe_id", None),
+            recipe_compat=recipe_compat,
+            selectors=as_dict_or_empty(body.get("selectors")),
+            created_by=str(body.get("created_by") or "local_user"),
+            created_at=now,
+            updated_at=now,
+            request_id=request_id or getattr(review, "request_id", None),
+            session_id=str(body.get("session_id") or getattr(review, "session_id", "") or "")
+            or None,
+            conversation_id=body.get("conversation_id") or getattr(review, "conversation_id", None),
+            auto_apply=bool(body.get("auto_apply", False)),
+        )
+        store.write_saved_recipe(saved)
+        event = _record_feedback_event(
+            store,
+            event_type="save_recipe",
+            request_id=saved.request_id,
+            session_id=saved.session_id,
+            conversation_id=saved.conversation_id,
+            target_type="recipe",
+            target_id=saved.saved_recipe_id,
+            target_content_hash=None,
+            payload_before={},
+            payload_after=saved.as_dict(),
+            source=str(body.get("source") or "tui"),
+        )
+        return {
+            "status": "saved",
+            "saved_recipe": saved.as_dict(),
+            "feedback_event_id": event.event_id,
+        }
+
+    @app.get("/_api/tui/staged-plans")
+    async def tui_staged_plans(
+        request_id: str | None = None,
+        session_id: str | None = None,
+        conversation_id: str | None = None,
+        status: str | None = "staged",
+    ) -> dict:
+        if not hasattr(store, "list_staged_plans"):
+            return {"staged_plans": [], "total_count": 0}
+        plans = store.list_staged_plans(
+            request_id=request_id,
+            session_id=session_id,
+            conversation_id=conversation_id,
+            status=status,
+        )
+        return {
+            "staged_plans": [_as_artifact_dict(plan) for plan in plans],
+            "total_count": len(plans),
+        }
+
+    @app.post("/_api/hitl/{request_id}/stage")
+    async def tui_stage_hitl_plan(request_id: str, body: dict):
+        if not config.hitl.enabled:
+            return JSONResponse(
+                {"error": "HITL is not enabled. Set hitl.enabled=true.", "code": "hitl_disabled"},
+                403,
+            )
+        review = _pending_review(app, request_id)
+        if review is None:
+            return JSONResponse({"error": "request not pending", "code": "not_pending"}, 404)
+        if not _feedback_store_has(store, "write_staged_plan", "write_feedback_event"):
+            return JSONResponse(
+                {"error": "feedback store unavailable", "code": "feedback_store_unavailable"},
+                503,
+            )
+        recipe, error = _build_hitl_recipe_from_body(
+            request_id,
+            body,
+            review,
+            config,
+            app,
+            source="hitl_user",
+            apply_status="not_applied",
+        )
+        if error is not None:
+            return error
+
+        from ctxpress.feedback.model import StagedPlan
+
+        cache_impact = _cache_impact_for_recipe(review, recipe, config, store)
+        compat = _recipe_compat_from_recipe(recipe)
+        staged_plan_id = "stage:" + _short_hash(request_id, json.dumps(compat, sort_keys=True))
+        staged = StagedPlan(
+            staged_plan_id=staged_plan_id,
+            plan_id=str(body.get("plan_id") or recipe.recipe_id),
+            request_id=request_id,
+            base_request_id=review.request_id,
+            session_id=review.session_id,
+            conversation_id=review.conversation_id,
+            status="staged",
+            recipe_compat=compat,
+            cache_impact=cache_impact,
+            created_at=time.time(),
+            expires_at=None,
+        )
+        store.write_staged_plan(staged)
+        event = _record_feedback_event(
+            store,
+            event_type="stage_plan",
+            request_id=request_id,
+            session_id=review.session_id,
+            conversation_id=review.conversation_id,
+            target_type="plan",
+            target_id=staged.staged_plan_id,
+            target_content_hash=None,
+            payload_before={},
+            payload_after=staged.as_dict(),
+            source=str(body.get("source") or "tui"),
+        )
+        return {
+            "status": "staged",
+            "staged_plan": staged.as_dict(),
+            "feedback_event_id": event.event_id,
+        }
+
+    @app.post("/_api/tui/staged-plans/{staged_plan_id}/apply")
+    async def tui_apply_staged_plan(staged_plan_id: str, body: dict):
+        if not _feedback_store_has(store, "get_staged_plan", "set_staged_plan_status"):
+            return JSONResponse(
+                {"error": "feedback store unavailable", "code": "feedback_store_unavailable"},
+                503,
+            )
+        staged = store.get_staged_plan(staged_plan_id)
+        if staged is None:
+            return JSONResponse({"error": "staged plan not found", "code": "not_found"}, 404)
+        if staged.status != "staged":
+            return JSONResponse(
+                {"error": "staged plan is not staged", "code": "invalid_state"}, 409
+            )
+        if staged.cache_impact.requires_confirmation and not bool(body.get("cache_impact_ack")):
+            return JSONResponse(
+                {
+                    "error": "cache impact confirmation is required",
+                    "code": "cache_impact_confirmation_required",
+                },
+                409,
+            )
+        review = _pending_review(app, staged.request_id or staged.base_request_id)
+        if review is None:
+            return JSONResponse({"error": "request not pending", "code": "not_pending"}, 404)
+        if staged.base_request_id != review.request_id:
+            return JSONResponse(
+                {"error": "staged plan target is stale", "code": "stale_target"}, 409
+            )
+        recipe_body = _body_from_recipe_compat(staged.recipe_compat)
+        recipe, error = _build_hitl_recipe_from_body(
+            review.request_id,
+            recipe_body,
+            review,
+            config,
+            app,
+            source="hitl_user",
+            apply_status="not_applied",
+        )
+        if error is not None:
+            return error
+        coordinator = getattr(app.state, "coordinator", None)
+        if coordinator is None or not hasattr(coordinator, "release"):
+            return JSONResponse(
+                {"error": "HITL coordinator unavailable", "code": "hitl_unavailable"}, 503
+            )
+        ok = coordinator.release(review.request_id, recipe)
+        if not ok:
+            return JSONResponse({"error": "request not pending", "code": "not_pending"}, 404)
+        store.set_staged_plan_status(staged_plan_id, "applied")
+        event = _record_feedback_event(
+            store,
+            event_type="apply_staged_plan",
+            request_id=review.request_id,
+            session_id=review.session_id,
+            conversation_id=review.conversation_id,
+            target_type="plan",
+            target_id=staged_plan_id,
+            target_content_hash=None,
+            payload_before=staged.as_dict(),
+            payload_after={**staged.as_dict(), "status": "applied"},
+            source=str(body.get("source") or "tui"),
+        )
+        return {
+            "status": "released",
+            "request_id": review.request_id,
+            "recipe_id": recipe.recipe_id,
+            "staged_plan_id": staged_plan_id,
+            "feedback_event_id": event.event_id,
+        }
+
+    @app.delete("/_api/tui/staged-plans/{staged_plan_id}")
+    async def tui_discard_staged_plan(staged_plan_id: str):
+        if not _feedback_store_has(store, "get_staged_plan", "set_staged_plan_status"):
+            return JSONResponse(
+                {"error": "feedback store unavailable", "code": "feedback_store_unavailable"},
+                503,
+            )
+        staged = store.get_staged_plan(staged_plan_id)
+        if staged is None:
+            return JSONResponse({"error": "staged plan not found", "code": "not_found"}, 404)
+        if staged.status == "applied":
+            return JSONResponse(
+                {"error": "applied staged plan cannot be discarded", "code": "invalid_state"}, 409
+            )
+        store.set_staged_plan_status(staged_plan_id, "discarded")
+        event = _record_feedback_event(
+            store,
+            event_type="discard_staged_plan",
+            request_id=staged.request_id,
+            session_id=staged.session_id,
+            conversation_id=staged.conversation_id,
+            target_type="plan",
+            target_id=staged_plan_id,
+            target_content_hash=None,
+            payload_before=staged.as_dict(),
+            payload_after={**staged.as_dict(), "status": "discarded"},
+        )
+        return {
+            "status": "discarded",
+            "staged_plan_id": staged_plan_id,
+            "feedback_event_id": event.event_id,
+        }
 
     @app.post("/_api/tui/action-preview")
     async def tui_action_preview(body: dict) -> dict:
@@ -2033,6 +2399,393 @@ def _pending_review(app, request_id: str):
     return coordinator.get_review(request_id)
 
 
+def _feedback_store_has(store, *methods: str) -> bool:
+    return store is not None and all(hasattr(store, method) for method in methods)
+
+
+def _as_artifact_dict(value) -> dict:
+    if hasattr(value, "as_dict"):
+        return value.as_dict()
+    return dict(value) if isinstance(value, dict) else {}
+
+
+def as_dict_or_empty(value) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _short_hash(*parts: object) -> str:
+    return hashlib.sha256(
+        json.dumps(parts, ensure_ascii=False, sort_keys=True, default=str).encode()
+    ).hexdigest()[:16]
+
+
+def _record_feedback_event(
+    store,
+    *,
+    event_type: str,
+    request_id: str | None,
+    session_id: str | None,
+    conversation_id: str | None,
+    target_type: str,
+    target_id: str,
+    target_content_hash: str | None,
+    payload_before: dict,
+    payload_after: dict,
+    source: str = "tui",
+):
+    from ctxpress.feedback.model import FeedbackEvent
+
+    event = FeedbackEvent(
+        event_id="fb:" + uuid.uuid4().hex[:12],
+        event_type=event_type,
+        request_id=request_id,
+        session_id=session_id,
+        conversation_id=conversation_id,
+        target_type=target_type,
+        target_id=target_id,
+        target_content_hash=target_content_hash,
+        actor="human",
+        source=source if source in {"tui", "web", "api"} else "tui",
+        payload_before=payload_before,
+        payload_after=payload_after,
+        created_at=time.time(),
+    )
+    store.write_feedback_event(event)
+    return event
+
+
+def _confirm_semantic_candidate(store, candidate_id: str, body: dict):
+    if not _feedback_store_has(
+        store,
+        "get_semantic_candidate",
+        "write_semantic_candidate",
+        "write_semantic_block",
+        "write_feedback_event",
+    ):
+        return JSONResponse(
+            {"error": "feedback store unavailable", "code": "feedback_store_unavailable"},
+            503,
+        )
+    candidate = store.get_semantic_candidate(candidate_id)
+    if candidate is None:
+        return JSONResponse({"error": "semantic candidate not found", "code": "not_found"}, 404)
+    stale = _validate_target_hash(body, getattr(candidate, "content_hash", None))
+    if stale is not None:
+        return stale
+    if candidate.state == "rejected":
+        return JSONResponse({"error": "candidate is rejected", "code": "invalid_state"}, 409)
+    if candidate.state not in {"candidate", "confirmed"}:
+        return JSONResponse({"error": "candidate is not confirmable", "code": "invalid_state"}, 409)
+
+    import dataclasses
+
+    from ctxpress.feedback.model import SemanticBlock
+
+    strength = str(
+        body.get("strength")
+        or ("guideline" if candidate.kind in {"constraint", "decision"} else "note")
+    )
+    if strength not in {"note", "guideline", "requirement"}:
+        return JSONResponse(
+            {"error": "invalid semantic block strength", "code": "invalid_strength"}, 400
+        )
+    if strength == "requirement" and not bool(body.get("confirm_requirement")):
+        return JSONResponse(
+            {
+                "error": "requirement strength needs explicit confirmation",
+                "code": "requirement_confirmation_required",
+            },
+            400,
+        )
+
+    now = time.time()
+    updated = dataclasses.replace(candidate, state="confirmed", updated_at=now)
+    block_type = "recipe" if candidate.kind == "recipe_hint" else candidate.kind
+    semantic = SemanticBlock(
+        block_id="sem:" + candidate.candidate_id,
+        block_type=block_type,
+        semantic_id="semantic:" + candidate.candidate_id,
+        candidate_id=candidate.candidate_id,
+        text=candidate.text,
+        trust_level="human_confirmed",
+        strength=strength,
+        status="active",
+        resolved_atom_ids=tuple(candidate.resolved_atom_ids),
+        content_hash=candidate.content_hash,
+        source_refs=tuple(candidate.source_refs),
+        created_at=now,
+        updated_at=now,
+        request_id=candidate.request_id,
+        session_id=candidate.session_id,
+        conversation_id=candidate.conversation_id,
+    )
+    store.write_semantic_candidate(updated)
+    store.write_semantic_block(semantic)
+    event = _record_feedback_event(
+        store,
+        event_type="confirm_candidate",
+        request_id=candidate.request_id,
+        session_id=candidate.session_id,
+        conversation_id=candidate.conversation_id,
+        target_type="candidate",
+        target_id=candidate.candidate_id,
+        target_content_hash=candidate.content_hash,
+        payload_before=candidate.as_dict(),
+        payload_after={"candidate": updated.as_dict(), "semantic_block": semantic.as_dict()},
+        source=str(body.get("source") or "tui"),
+    )
+    return {
+        "status": "confirmed",
+        "candidate": updated.as_dict(),
+        "semantic_block": semantic.as_dict(),
+        "feedback_event_id": event.event_id,
+    }
+
+
+def _reject_semantic_candidate(store, candidate_id: str, body: dict):
+    if not _feedback_store_has(
+        store, "get_semantic_candidate", "write_semantic_candidate", "write_feedback_event"
+    ):
+        return JSONResponse(
+            {"error": "feedback store unavailable", "code": "feedback_store_unavailable"},
+            503,
+        )
+    candidate = store.get_semantic_candidate(candidate_id)
+    if candidate is None:
+        return JSONResponse({"error": "semantic candidate not found", "code": "not_found"}, 404)
+    stale = _validate_target_hash(body, getattr(candidate, "content_hash", None))
+    if stale is not None:
+        return stale
+    if candidate.state == "confirmed":
+        return JSONResponse(
+            {"error": "confirmed candidate cannot be rejected", "code": "invalid_state"}, 409
+        )
+
+    import dataclasses
+
+    updated = dataclasses.replace(candidate, state="rejected", updated_at=time.time())
+    store.write_semantic_candidate(updated)
+    event = _record_feedback_event(
+        store,
+        event_type="reject_candidate",
+        request_id=candidate.request_id,
+        session_id=candidate.session_id,
+        conversation_id=candidate.conversation_id,
+        target_type="candidate",
+        target_id=candidate.candidate_id,
+        target_content_hash=candidate.content_hash,
+        payload_before=candidate.as_dict(),
+        payload_after=updated.as_dict(),
+        source=str(body.get("source") or "tui"),
+    )
+    return {
+        "status": "rejected",
+        "candidate": updated.as_dict(),
+        "feedback_event_id": event.event_id,
+    }
+
+
+def _validate_target_hash(body: dict, expected_hash: str | None):
+    target_hash = body.get("target_content_hash")
+    if not target_hash:
+        return JSONResponse(
+            {"error": "target_content_hash is required", "code": "missing_freshness_guard"},
+            400,
+        )
+    if expected_hash and str(target_hash) != expected_hash:
+        return JSONResponse({"error": "target content hash is stale", "code": "stale_target"}, 409)
+    return None
+
+
+def _recipe_compat_from_body(body: dict) -> dict:
+    raw_compat = as_dict_or_empty(body.get("recipe_compat"))
+    raw_levels = as_dict_or_empty(raw_compat.get("block_levels") or body.get("block_levels"))
+    pinned = raw_compat.get("pinned_atoms", body.get("pinned_atoms", []))
+    omitted = raw_compat.get(
+        "omitted_atom_ids",
+        raw_compat.get(
+            "omitted_atoms", body.get("omitted_atom_ids", body.get("omitted_atoms", []))
+        ),
+    )
+    operations = raw_compat.get("operations", body.get("operations", []))
+    return {
+        "block_levels": {str(key): str(value) for key, value in raw_levels.items()},
+        "pinned_atoms": [str(item) for item in pinned] if isinstance(pinned, list) else [],
+        "omitted_atom_ids": [str(item) for item in omitted] if isinstance(omitted, list) else [],
+        "operations": operations if isinstance(operations, list) else [],
+    }
+
+
+def _recipe_compat_is_empty(recipe_compat: dict) -> bool:
+    return (
+        not recipe_compat.get("block_levels")
+        and not recipe_compat.get("pinned_atoms")
+        and not recipe_compat.get("omitted_atom_ids")
+    )
+
+
+def _recipe_compat_from_recipe(recipe) -> dict:
+    return {
+        "block_levels": {
+            str(atom_id): getattr(level, "name", str(level))
+            for atom_id, level in recipe.block_levels.items()
+        },
+        "pinned_atoms": [str(atom_id) for atom_id in sorted(recipe.pinned_atoms)],
+        "omitted_atom_ids": [str(atom_id) for atom_id in sorted(recipe.omitted_atoms)],
+        "operations": [],
+    }
+
+
+def _body_from_recipe_compat(recipe_compat: dict) -> dict:
+    return {
+        "block_levels": dict(as_dict_or_empty(recipe_compat.get("block_levels"))),
+        "pinned_atoms": list(recipe_compat.get("pinned_atoms") or []),
+        "omitted_atoms": list(recipe_compat.get("omitted_atom_ids") or []),
+        "omitted_atom_ids": list(recipe_compat.get("omitted_atom_ids") or []),
+        "operations": list(recipe_compat.get("operations") or []),
+    }
+
+
+def _build_hitl_recipe_from_body(
+    request_id: str,
+    body: dict,
+    review,
+    config: Config,
+    app,
+    *,
+    source: str,
+    apply_status: str,
+):
+    from ctxpress.recipe.apply import RecipeApplyError, validate_operations
+    from ctxpress.recipe.model import Level, Recipe, RecipeMetadata
+
+    known_atoms = {a.atom_id for a in review.atoms}
+    proposed_levels, error = _hitl_parse_level_overrides(
+        body, known_atoms, review.proposed_recipe.block_levels
+    )
+    if error is not None:
+        return None, error
+    operations = body.get("operations", [])
+    error = _hitl_unknown_operation_response(operations, known_atoms)
+    if error is not None:
+        return None, error
+    pinned_set, error = _hitl_parse_atom_set(body, ("pinned_atoms",), known_atoms, "pinned")
+    if error is not None:
+        return None, error
+    omitted_set, error = _hitl_parse_atom_set(
+        body, ("omitted_atoms", "omitted_atom_ids"), known_atoms, "omitted"
+    )
+    if error is not None:
+        return None, error
+    error = _hitl_validate_omit(review.raw_body, review.format, review.atoms, omitted_set)
+    if error is not None:
+        return None, error
+    try:
+        effective = validate_operations(operations, proposed_levels)
+    except RecipeApplyError as exc:
+        return None, JSONResponse({"error": exc.message, "code": exc.code}, 400)
+
+    for aid in pinned_set:
+        effective[aid] = Level.L3_FULL
+
+    summaries = _pending_summary_map(app, review, config)
+    for aid, level in effective.items():
+        if level == Level.L2_SUMMARY and aid not in summaries:
+            return None, JSONResponse(
+                {"error": f"L2 summary missing for atom {aid}", "code": "missing_summary"},
+                400,
+            )
+
+    atom_map = {a.atom_id: a for a in review.atoms}
+    for aid, level in effective.items():
+        atom = atom_map.get(aid)
+        if aid in omitted_set:
+            continue
+        if atom and atom.protected and level != Level.L3_FULL:
+            return None, JSONResponse(
+                {
+                    "error": f"atom {aid} ({atom.kind}) is protected and cannot be downgraded",
+                    "code": "protected_atom",
+                },
+                400,
+            )
+
+    preview = review.preview or {}
+    est_in = preview.get("total_original_tokens", sum(a.tokens for a in review.atoms))
+    est_saved = preview.get("estimated_tokens_saved", 0)
+    compat_key = {
+        "levels": {str(aid): level.name for aid, level in effective.items()},
+        "pinned": [str(aid) for aid in sorted(pinned_set)],
+        "omitted": [str(aid) for aid in sorted(omitted_set)],
+    }
+    recipe_id = "recipe:hitl_stage:" + _short_hash(request_id, compat_key)
+    return (
+        Recipe(
+            recipe_id=recipe_id,
+            request_id=request_id,
+            conversation_id=review.conversation_id,
+            session_id=review.session_id,
+            base_request_id=request_id,
+            block_levels=effective,
+            metadata=RecipeMetadata(
+                source=source,
+                proposed_at=review.proposed_recipe.metadata.proposed_at,
+                finalized_at=time.time() if apply_status != "not_applied" else None,
+                estimated_tokens_in=int(est_in or 0),
+                estimated_tokens_saved=int(est_saved or 0),
+                apply_status=apply_status,
+            ),
+            pinned_atoms=pinned_set,
+            omitted_atoms=omitted_set,
+            operations=[],
+        ),
+        None,
+    )
+
+
+def _cache_impact_for_recipe(review, recipe, config: Config, store):
+    from ctxpress.feedback.model import CacheImpact
+    from ctxpress.recipe.cache import analyze_cache_risk
+
+    if review.raw_body is None:
+        return CacheImpact(risk="unknown", confidence="unknown", requires_confirmation=True)
+    report = analyze_cache_risk(
+        review.raw_body,
+        review.format,
+        review.atoms,
+        recipe.block_levels,
+        review.model,
+        _usage_history_for_session(store, review.session_id),
+    )
+    risks = list(getattr(report, "operations", []) or [])
+    risk = "safe"
+    if any(getattr(item, "risk", "") == "breaking" for item in risks):
+        risk = "breaking"
+    elif any(getattr(item, "risk", "") in {"unknown", "cache_risk_unknown"} for item in risks):
+        risk = "unknown"
+    costs = [
+        getattr(item, "estimated_extra_cost_usd", None)
+        for item in risks
+        if getattr(item, "estimated_extra_cost_usd", None) is not None
+    ]
+    return CacheImpact(
+        strategy=str(getattr(recipe, "mode", "") or "balanced"),
+        risk=risk,
+        frontier_position=getattr(getattr(report, "frontier", None), "frontier_position", None),
+        invalidated_cached_tokens=sum(
+            int(getattr(item, "invalidated_cached_tokens", 0) or 0) for item in risks
+        ),
+        estimated_extra_cost_usd=sum(costs) if costs else None,
+        crossing_blocks=tuple(
+            str(getattr(item, "atom_id", ""))
+            for item in risks
+            if getattr(item, "risk", "") == "breaking"
+        ),
+        requires_confirmation=risk == "breaking",
+        confidence=str(getattr(getattr(report, "frontier", None), "confidence", None) or "unknown"),
+    )
+
+
 def _queue_tui_on_demand_summaries_once(app, review) -> None:
     summary_scheduler = getattr(app.state, "summary_scheduler", None)
     if summary_scheduler is None or not hasattr(summary_scheduler, "enqueue_on_demand"):
@@ -2088,13 +2841,22 @@ def _empty_tui_context_cache() -> dict:
             "confidence": "unknown",
         },
         "mix": {"protected": 0, "recent": 0, "active_topic": 0, "memory": 0, "manifest": 0},
-        "outside": {"omitted_recoverable_tokens": 0, "staged_plan_count": 0},
+        "outside": {
+            "omitted_recoverable_tokens": 0,
+            "staged_plan_count": 0,
+            "saved_recipe_count": 0,
+            "semantic_artifact_count": 0,
+        },
         "selected_session_id": None,
         "selected_request_id": None,
     }
 
 
 def _plan_state_for_request(store, request_id: str) -> str:
+    if hasattr(store, "list_staged_plans") and store.list_staged_plans(
+        request_id=request_id, status="staged"
+    ):
+        return "staged"
     recipe = _get_recipe_for_request(store, request_id)
     if recipe is None:
         return "none"
@@ -2103,6 +2865,34 @@ def _plan_state_for_request(store, request_id: str) -> str:
     if recipe.metadata.apply_status == "fallback_transparent":
         return "fallback"
     return "draft"
+
+
+def _feedback_counts(
+    store, *, request_id: str | None = None, session_id: str | None = None
+) -> dict:
+    staged = []
+    saved = []
+    semantic = []
+    summaries = []
+    if hasattr(store, "list_staged_plans"):
+        staged = store.list_staged_plans(
+            request_id=request_id, session_id=session_id, status="staged"
+        )
+    if hasattr(store, "list_saved_recipes"):
+        saved = store.list_saved_recipes(session_id=session_id, status="active")
+    if hasattr(store, "list_semantic_blocks"):
+        semantic = store.list_semantic_blocks(session_id=session_id, status="active")
+    if hasattr(store, "list_summary_artifacts"):
+        summaries = store.list_summary_artifacts(
+            request_id=request_id,
+            session_id=session_id,
+            status="active",
+        )
+    return {
+        "staged_plan_count": len(staged),
+        "saved_recipe_count": len(saved),
+        "semantic_artifact_count": len(semantic) + len(summaries),
+    }
 
 
 def _turn_summary(turn) -> str:
@@ -2153,6 +2943,7 @@ def _tui_hitl_review_dto(review, config: Config, app) -> dict:
                 "depth": descriptor.selected_depth.value,
                 "kind": str(atom.kind),
                 "tokens": atom.tokens,
+                "content_hash": atom.content_hash,
                 "cache_risk": "cache_risk_unknown",
                 "status": summary_status,
                 "summary_error": status_entry.get("error"),
@@ -2212,6 +3003,7 @@ def _tui_hitl_review_dto(review, config: Config, app) -> dict:
                 "kind": "episode",
                 "episode_kind": str(group.kind),
                 "tokens": group.tokens,
+                "content_hash": block.content_hash,
                 "cache_risk": _tui_cache_risk_rollup(
                     [str(child.get("cache_risk") or "cache_risk_unknown") for child in children]
                 ),
@@ -2238,6 +3030,30 @@ def _tui_hitl_review_dto(review, config: Config, app) -> dict:
     preview = review.preview or {}
     original = preview.get("total_original_tokens", sum(a.tokens for a in review.atoms))
     rewritten = preview.get("total_rewritten_tokens", original)
+    store = getattr(app.state, "store", None)
+    staged_plans = []
+    if hasattr(store, "list_staged_plans"):
+        staged_plans = store.list_staged_plans(request_id=review.request_id, status="staged")
+    saved_recipes = []
+    if hasattr(store, "list_saved_recipes"):
+        saved_recipes = store.list_saved_recipes(session_id=review.session_id, status="active")
+    feedback_summary = {
+        "summary_artifacts": 0,
+        "semantic_candidates": 0,
+        "semantic_blocks": 0,
+    }
+    if hasattr(store, "list_summary_artifacts"):
+        feedback_summary["summary_artifacts"] = len(
+            store.list_summary_artifacts(request_id=review.request_id, status="active")
+        )
+    if hasattr(store, "list_semantic_candidates"):
+        feedback_summary["semantic_candidates"] = len(
+            store.list_semantic_candidates(request_id=review.request_id, state="candidate")
+        )
+    if hasattr(store, "list_semantic_blocks"):
+        feedback_summary["semantic_blocks"] = len(
+            store.list_semantic_blocks(session_id=review.session_id, status="active")
+        )
     return {
         "request_id": review.request_id,
         "plan_id": review.proposed_recipe.recipe_id,
@@ -2255,9 +3071,17 @@ def _tui_hitl_review_dto(review, config: Config, app) -> dict:
         "blocks": block_rows,
         "atom_blocks": [atom_rows[atom.atom_id] for atom in review.atoms],
         "view_mode": "episode",
+        "staged_plans": [_as_artifact_dict(plan) for plan in staged_plans],
+        "staged_plan_count": len(staged_plans),
+        "saved_recipe_count": len(saved_recipes),
+        "cache_impact": _cache_impact_for_recipe(
+            review, review.proposed_recipe, config, store
+        ).as_dict(),
+        "feedback_summary": feedback_summary,
         "actions": {
             "can_apply": True,
             "can_stage": True,
+            "can_save_recipe": True,
             "can_fallback_transparent": True,
         },
     }
@@ -2466,10 +3290,12 @@ def _unsafe_omit_action_preview_code(context: _BlockContext) -> str | None:
 
 def _summary_statuses_for_atoms(app, atoms, config: Config) -> dict[str, dict]:
     summary_scheduler = getattr(app.state, "summary_scheduler", None)
-    if summary_scheduler is not None and hasattr(summary_scheduler, "status_for_atoms"):
-        return summary_scheduler.status_for_atoms(atoms)
-
     store = getattr(app.state, "store", None)
+    if summary_scheduler is not None and hasattr(summary_scheduler, "status_for_atoms"):
+        statuses = summary_scheduler.status_for_atoms(atoms)
+        _overlay_human_summary_statuses(statuses, store, atoms, config)
+        return statuses
+
     model_key = _summary_model_key(config)
     statuses: dict[str, dict] = {}
     for atom in atoms:
@@ -2509,7 +3335,32 @@ def _summary_statuses_for_atoms(app, atoms, config: Config) -> dict[str, dict]:
                 "summary_text": None,
                 "error": None,
             }
+    _overlay_human_summary_statuses(statuses, store, atoms, config)
     return statuses
+
+
+def _overlay_human_summary_statuses(
+    statuses: dict[str, dict], store, atoms, config: Config
+) -> None:
+    if not _human_summaries_enabled(config):
+        return
+    if store is None or not hasattr(store, "get_effective_summary_for_atom"):
+        return
+    for atom in atoms:
+        artifact = store.get_effective_summary_for_atom(str(atom.atom_id), atom.content_hash)
+        if artifact is None:
+            continue
+        statuses[str(atom.atom_id)] = {
+            "atom_id": str(atom.atom_id),
+            "content_hash": atom.content_hash,
+            "model_key": "human",
+            "status": "ready",
+            "source": "human",
+            "updated_at": artifact.updated_at,
+            "summary_text": artifact.summary_text,
+            "summary_artifact_id": artifact.summary_id,
+            "error": None,
+        }
 
 
 def _tui_summary_status_and_gist(atom, status_entry: dict) -> tuple[str, str]:
@@ -2543,6 +3394,8 @@ def _find_block_context(app, store, config: Config, block_id: str, *, request_id
         compact_groups = list(getattr(review, "compact_groups", None) or build_compact_view(atoms))
         provider_format = review.format
         turn_id = review.request_id
+        session_id = review.session_id
+        conversation_id = review.conversation_id
         raw = review.raw_body
         summary_statuses = _summary_statuses_for_atoms(app, atoms, config)
         summaries = _summary_map_from_statuses(summary_statuses)
@@ -2562,6 +3415,7 @@ def _find_block_context(app, store, config: Config, block_id: str, *, request_id
         compact_groups = build_compact_view(atoms)
         provider_format = turn.format
         turn_id = turn.request_id
+        conversation_id = None
         summary_statuses = _summary_statuses_for_atoms(app, atoms, config)
         summaries = _summary_map_from_statuses(summary_statuses)
         if not summaries:
@@ -2597,6 +3451,9 @@ def _find_block_context(app, store, config: Config, block_id: str, *, request_id
             atoms=atoms,
             atom=atom,
             atom_ids=(atom.atom_id,),
+            request_id=turn_id,
+            session_id=session_id,
+            conversation_id=conversation_id,
         )
     for group in compact_groups:
         if group.group_id != block_id:
@@ -2628,8 +3485,71 @@ def _find_block_context(app, store, config: Config, block_id: str, *, request_id
             atoms=atoms,
             atom=None,
             atom_ids=tuple(group.atom_ids),
+            request_id=turn_id,
+            session_id=session_id,
+            conversation_id=conversation_id,
         )
     return None
+
+
+def _feedback_fields_for_block(store, context: _BlockContext) -> dict:
+    block_id = context.block.block_id
+    atom_ids = {str(atom_id) for atom_id in context.atom_ids}
+    summaries = []
+    if hasattr(store, "list_summary_artifacts"):
+        by_block = store.list_summary_artifacts(target_block_id=block_id)
+        by_hash = store.list_summary_artifacts(content_hash=context.block.content_hash)
+        summaries = _dedupe_artifacts([*by_block, *by_hash], "summary_id")
+
+    candidates = []
+    if hasattr(store, "list_semantic_candidates"):
+        by_block = store.list_semantic_candidates(target_block_id=block_id)
+        by_request = store.list_semantic_candidates(request_id=context.request_id)
+        candidates = [
+            item
+            for item in _dedupe_artifacts([*by_block, *by_request], "candidate_id")
+            if not atom_ids
+            or atom_ids.intersection(str(atom_id) for atom_id in item.resolved_atom_ids)
+            or item.target_block_id == block_id
+        ]
+
+    semantic_blocks = []
+    if hasattr(store, "list_semantic_blocks"):
+        rows = store.list_semantic_blocks(session_id=context.session_id, status="active")
+        semantic_blocks = [
+            item
+            for item in rows
+            if atom_ids.intersection(str(atom_id) for atom_id in item.resolved_atom_ids)
+        ]
+
+    return {
+        "summary_artifacts": [_as_artifact_dict(item) for item in summaries],
+        "semantic_candidates": [_as_artifact_dict(item) for item in candidates],
+        "confirmed_semantic_blocks": [_as_artifact_dict(item) for item in semantic_blocks],
+        "feedback_actions": {
+            "can_edit_summary": True,
+            "can_confirm_candidate": any(
+                getattr(item, "state", "") == "candidate" for item in candidates
+            ),
+            "can_reject_candidate": any(
+                getattr(item, "state", "") == "candidate" for item in candidates
+            ),
+            "can_save_recipe": True,
+            "can_stage_plan": True,
+        },
+    }
+
+
+def _dedupe_artifacts(items: list, key: str) -> list:
+    seen = set()
+    result = []
+    for item in items:
+        value = getattr(item, key, None)
+        if value in seen:
+            continue
+        seen.add(value)
+        result.append(item)
+    return result
 
 
 def _level_full():
@@ -2696,12 +3616,27 @@ def _auto_allow_l2_summary(config: Config) -> bool:
     )
 
 
+def _human_summaries_enabled(config: Config | None) -> bool:
+    if config is None:
+        return False
+    feedback = getattr(getattr(config, "blocks", None), "human_feedback", None)
+    return bool(getattr(feedback, "use_human_summaries", True))
+
+
 def _summary_map_for_atoms(store, atoms, config: Config) -> dict:
-    if store is None or not hasattr(store, "get_summary"):
+    if store is None:
         return {}
     model_key = _summary_model_key(config)
     summaries = {}
     for atom in atoms:
+        artifact = None
+        if _human_summaries_enabled(config) and hasattr(store, "get_effective_summary_for_atom"):
+            artifact = store.get_effective_summary_for_atom(str(atom.atom_id), atom.content_hash)
+        if artifact is not None:
+            summaries[atom.atom_id] = artifact.summary_text
+            continue
+        if not hasattr(store, "get_summary"):
+            continue
         record = store.get_summary(atom.content_hash, model_key)
         if record is not None and record.summary_text:
             summaries[atom.atom_id] = record.summary_text
@@ -2786,7 +3721,11 @@ def _serialize_atom(a, summaries: dict | None = None, config: Config | None = No
     summaries = summaries or {}
     levels = set(a.available_levels)
     summary_text = summaries.get(a.atom_id)
-    if summary_text and config is not None and config.blocks.summarizer.enabled:
+    if (
+        summary_text
+        and config is not None
+        and (config.blocks.summarizer.enabled or _human_summaries_enabled(config))
+    ):
         levels.add(Level.L2_SUMMARY)
     return {
         "atom_id": a.atom_id,

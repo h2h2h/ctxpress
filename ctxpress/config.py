@@ -123,8 +123,13 @@ class SummaryConfig(BaseModel):
         return v
 
 
+class HumanFeedbackConfig(BaseModel):
+    use_human_summaries: bool = True
+
+
 class BlocksConfig(BaseModel):
     summarizer: SummaryConfig = Field(default_factory=SummaryConfig)
+    human_feedback: HumanFeedbackConfig = Field(default_factory=HumanFeedbackConfig)
 
 
 class ModeConfig(BaseModel):

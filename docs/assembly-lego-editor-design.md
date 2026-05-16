@@ -9,16 +9,17 @@
 > [`rfc/0005-contract-freeze-architecture-tui.md`](rfc/0005-contract-freeze-architecture-tui.md),
 > [`rfc/0006-m6-semantic-feedback-staged-plans.md`](rfc/0006-m6-semantic-feedback-staged-plans.md)
 >
-> Purpose: 记录 HITL Assembly Editor 的设计意图、已落地的 core Lego editing
-> 与 episode-level editing 能力，以及下一阶段 semantic feedback / staged plan
-> 增强。
+> Purpose: 记录 HITL Assembly Editor 的设计意图，以及已落地的 core Lego
+> editing、episode-level editing、semantic feedback 与 staged plan workflow。
 >
 > Implementation note: core block-level Lego editing 已在
 > `ca029da implement hitl assembly lego editor` 中落地：depth、pin/unpin、
 > omit/restore、reset、aggregate preview、edited draft release 均已可用。
-> M5 episode-level editing 已在当前目标中落地：HITL 默认显示 episode/group
-> rows，`e`/arrow 展开 child atoms，episode depth/pin/omit/reset 会展开成
-> atom-keyed draft body。
+> M5 episode-level editing 已落地：HITL 默认显示 episode/group rows，
+> `e`/arrow 展开 child atoms，episode depth/pin/omit/reset 会展开成
+> atom-keyed draft body。M6 semantic feedback 与 staged plan workflow 也已落地：
+> `E/C/R/W/S/A/D` 分别支持 summary edit、candidate confirm/reject、save recipe、
+> stage/apply/discard staged plan。
 
 ---
 
@@ -48,7 +49,7 @@ release 用户编辑后的 draft plan
 HITL Assembly Editor (core block-level editing)
 ```
 
-剩余目标能力应该被命名为：
+新增高阶能力应该被命名为：
 
 ```text
 Higher-level Assembly Workflow
@@ -156,8 +157,8 @@ ctxpress 应该给用户足够自由，但自由必须落在安全边界内：
 | 整体 draft preview | 已实现 | token/cache/materialization preview |
 | release edited plan | 已实现 | release body 带 draft `block_levels/pinned_atoms/operations` |
 | episode bulk edit | 已实现 | episode 操作展开到 child atoms，展开后仍可编辑 atom |
-| summary/semantic feedback | 未实现 | edit summary、confirm/reject candidate |
-| save/stage workflow | 未实现 | save recipe、stage/apply cache planner decision |
+| summary/semantic feedback | 已实现 | edit summary、confirm/reject candidate |
+| save/stage workflow | 已实现 | save recipe、stage/apply/discard cache planner decision |
 
 ### 3.2 API 差距
 
@@ -171,6 +172,13 @@ POST /_api/hitl/{request_id}/preview
 POST /_api/hitl/{request_id}/release
 POST /_api/hitl/{request_id}/use-auto
 POST /_api/hitl/{request_id}/cancel
+PUT  /_api/tui/blocks/{block_id}/summary
+POST /_api/tui/semantic-candidates/{candidate_id}/confirm
+POST /_api/tui/semantic-candidates/{candidate_id}/reject
+POST /_api/tui/recipes
+POST /_api/hitl/{request_id}/stage
+POST /_api/tui/staged-plans/{staged_plan_id}/apply
+DEL  /_api/tui/staged-plans/{staged_plan_id}
 ```
 
 TUI 现在已经把这些能力组合成 editor：
@@ -243,7 +251,8 @@ resolved_atom_ids: ["atom:...", "atom:..."]
 │ rationale: relevant to current architecture follow-up; summary is ready.     │
 ╰─────────────────────────────────────────────────────────────────────────────╯
  ↑↓ select  Space cycle  f full  s summary  v preview  m metadata  t stub
- o omit/restore  p pin  r reset  P preview plan  Enter release  x original
+o omit/restore  p pin  r reset  P preview plan  Enter release  x original
+E summary  C confirm  R reject  W save recipe  S stage  A apply  D discard
 ```
 
 ### 4.2 基本操作
@@ -261,6 +270,13 @@ resolved_atom_ids: ["atom:...", "atom:..."]
 | `p` | pin/unpin | pin 后强制 full 或至少不低于当前 depth |
 | `r` | reset block | 还原该 block 到 backend proposed depth |
 | `P` | preview plan | 刷新整份 draft preview |
+| `E` | edit summary | 保存 human summary，必须带 content hash freshness guard |
+| `C` | confirm candidate | candidate -> human_confirmed semantic block |
+| `R` | reject candidate | candidate -> rejected |
+| `W` | save recipe | 保存 inactive recipe，默认 conversation scope |
+| `S` | stage plan | 保存 staged plan，不释放 pending request |
+| `A` | apply staged | 重新校验 staged plan 后 release |
+| `D` | discard staged | 丢弃 staged plan，不改变 held request |
 | `Enter` | release draft | 提交当前 draft plan，需要确认 |
 | `u` | use auto | 丢弃本地 draft，使用 auto/proposed plan |
 | `x` | original | cancel HITL，透明转发 original |
@@ -554,7 +570,7 @@ preview/release body 保持 atom-keyed；TUI 不从私有 episode state material
 
 ### M6: Human Semantic Feedback
 
-目标：用户操作反哺压缩层，并让 plan 可以被 stage/save。当前尚未实现；
+目标：用户操作反哺压缩层，并让 plan 可以被 stage/save。当前已实现；
 contract 见
 [`rfc/0006-m6-semantic-feedback-staged-plans.md`](rfc/0006-m6-semantic-feedback-staged-plans.md)。
 
@@ -564,6 +580,17 @@ confirm decision/constraint
 reject candidate
 save recipe
 stage plan
+apply/discard staged plan
+```
+
+关键约束：
+
+```text
+summary/candidate writes require target_content_hash freshness guards
+human summaries are effective only when content_hash matches and config allows
+confirmed constraints default to guideline; requirement needs explicit confirmation
+saved recipes are inactive by default and do not auto-apply
+staged plan apply revalidates protected blocks, missing summaries, omit safety, and cache impact
 ```
 
 ---

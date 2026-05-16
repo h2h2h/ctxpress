@@ -5,10 +5,9 @@ section of the terminal UI.
 
 > Current status: the TUI includes the HITL Assembly Lego Editor. It lets you
 > inspect episode blocks, expand into child atom rows, edit a local draft by
-> depth/pin/omit/reset, preview the draft, and release the edited draft body.
-> Remaining work is human semantic feedback and staged/cache planner workflows
-> described in
-> [`assembly-lego-editor-design.md`](assembly-lego-editor-design.md) and
+> depth/pin/omit/reset, preview the draft, edit human summaries, confirm or
+> reject semantic candidates, save recipes, stage plans, and apply or discard
+> staged plans. The M6 contract is described in
 > [`rfc/0006-m6-semantic-feedback-staged-plans.md`](rfc/0006-m6-semantic-feedback-staged-plans.md).
 
 ## Quick Start With OpenCode
@@ -189,6 +188,13 @@ ctxpress demo mode=desktop screen=overview proxy=running
 | `p` | Pin or unpin the selected HITL block. |
 | `r` | Reset the selected HITL block to the proposed backend depth/state. |
 | `P` | Preview the whole edited draft plan. |
+| `E` | Edit the selected block summary; Enter saves with a content-hash freshness guard. |
+| `C` | Confirm the selected semantic candidate as a human-confirmed semantic block. |
+| `R` | Reject the selected semantic candidate. |
+| `W` | Save the current draft as an inactive reusable recipe. |
+| `S` | Stage the current draft plan without releasing the held request. |
+| `A` | Apply the selected staged plan after confirmation. |
+| `D` | Discard the selected staged plan. |
 | `Enter` | Release held request after confirmation; sends the edited draft body when dirty. |
 | `u` | Use auto recipe after confirmation. |
 | `x` | Fallback transparent after confirmation. |
@@ -215,6 +221,8 @@ context is being carried, what is compression doing, and what request is selecte
 | `Man` | Manifest or structural metadata tokens. |
 | `outside omitted` | Recoverable tokens currently outside the assembled payload. |
 | `staged` | Number of staged plans or pending assembly decisions. |
+| `saved` | Number of inactive saved recipes in scope. |
+| `sem` | Number of semantic feedback artifacts in scope. |
 
 ### traffic
 
@@ -373,6 +381,10 @@ You can pin/unpin protected context choices in that draft.
 You can omit/restore a block when deterministic materializer validation says it is safe.
 You can reset a block back to the backend proposal.
 You can preview the whole edited draft plan.
+You can edit a block summary with stale-content protection.
+You can confirm or reject semantic candidates.
+You can save an inactive reusable recipe.
+You can stage a plan, then apply or discard it.
 You can release the edited draft body.
 You can use auto.
 You can cancel HITL and forward the original payload transparently.
@@ -384,8 +396,10 @@ Current scope:
 The editor defaults to human-readable episode/group rows.
 Episode-level edits are translated into deterministic atom-keyed draft bodies.
 Expanded child atom rows remain directly editable.
-The TUI does not yet edit summaries, confirm semantic candidates, save recipes,
-or stage/apply cache planner decisions.
+Summary edits and candidate decisions are persisted as feedback artifacts.
+Saved recipes default to conversation scope and do not auto-apply.
+Staged plans remain inactive until explicit apply, and discard leaves the held
+request unchanged.
 Protected or provider-unsafe edits are rejected explicitly instead of being
 silently materialized.
 ```
@@ -401,6 +415,8 @@ The broader editor roadmap is tracked in
 | `payload/context_window` | Current payload tokens against model context window. |
 | `saved` | Estimated tokens saved by the proposed plan. |
 | `cache` | Cache safety/risk for the plan. |
+| `staged` | Number of staged plans for this held request. |
+| `saved` | Number of active saved recipes in the current session/conversation scope. |
 
 ### block list
 
@@ -425,6 +441,7 @@ The broader editor roadmap is tracked in
 | `protected` | Whether this block is protected from reduction. |
 | `costs` | Token estimates for each available depth. |
 | `refs` | Source refs used to build the block. |
+| `feedback` | Counts for human summaries, semantic candidates, and confirmed semantic blocks. |
 | final line | Rationale or explanation for this block/action. |
 
 ### omit preview
@@ -451,22 +468,23 @@ The broader editor roadmap is tracked in
 | `p` | Pin or unpin selected block. |
 | `r` | Reset selected block to the backend proposal. |
 | `P` | Preview the whole edited draft plan. |
+| `E` | Edit and save a human summary for the selected block. |
+| `C` | Confirm the selected semantic candidate. |
+| `R` | Reject the selected semantic candidate. |
+| `W` | Save the current draft as an inactive recipe. |
+| `S` | Stage the current draft plan. |
+| `A` | Apply the selected staged plan. |
+| `D` | Discard the selected staged plan. |
 | `Enter` | Release the held request with the edited draft body after confirmation. |
 | `u` | Use the auto plan. |
 | `x` | Cancel HITL and forward the original payload transparently. |
 | `y` | Confirm the selected dangerous action. |
 | `Esc` or `n` | Cancel confirmation. |
 
-Not yet in the current TUI:
-
-| Area | Meaning |
-|---|---|
-| Summary editing | Human-edit or approve a block summary from the TUI. |
-| Semantic feedback | Confirm/reject decision, constraint, or issue candidates. |
-| Stage/apply plan | Save a reusable recipe or staged cache planner decision. |
-
-The M6 contract for those future actions lives in
-[`rfc/0006-m6-semantic-feedback-staged-plans.md`](rfc/0006-m6-semantic-feedback-staged-plans.md).
+M6 write actions use freshness guards. A summary edit or semantic candidate
+decision is rejected as `stale_target` if the content hash no longer matches.
+Confirmed constraints default to `guideline`; `requirement` strength needs an
+explicit confirmation path.
 
 ## Overlays
 

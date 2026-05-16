@@ -44,6 +44,16 @@ baseline commit `f8eaf24`.
 | M5-6 | Partially unsafe, protected, or unavailable episode edits are explicitly rejected or degraded without polluting the draft. | M5 goal; assembly lego depth rules | `ctxpress/tui/state.py`; `ctxpress/web/routes.py`; `ctxpress/recipe/materializer.py` | `test_hitl_episode_rejects_unsafe_child_omit_without_polluting_draft`; existing protected/unavailable tests; focused/full pytest | complete |
 | M5-7 | Existing block-level editor behavior from commit `ca029da` is preserved. | M5 goal | `ctxpress/tui/state.py`; `ctxpress/web/routes.py`; existing tests | `tests/test_tui.py tests/test_web_routes.py` focused suite and full pytest pass | complete |
 | M5-8 | Docs and goal ledger reflect episode-level behavior and all requirements are verified. | M5 goal; AGENTS ledger rules | `docs/tui-user-guide.md`; `docs/assembly-lego-editor-design.md`; `.codex-goal/*` | docs updated; checklist audited; evidence recorded | complete |
+| M6-1 | FeedbackEvent persistence exists for M6 writes and privacy-safe session deletion removes scoped feedback events/artifacts. | RFC0006 §§5, 11, 13 | `ctxpress/feedback/model.py`; `ctxpress/store/sqlite.py`; `ctxpress/store/memory.py` | `test_m6_feedback_artifacts_round_trip`; `test_delete_sessions_cleans_architecture_derived_artifacts` | complete |
+| M6-2 | Human SummaryArtifact write/read/effective-summary selection exists; human summaries win only with matching content hash, fresh active status, human verification, and config allowance. | RFC0006 §6; objective defaults | `ctxpress/store/sqlite.py`; `ctxpress/web/routes.py`; `ctxpress/proxy/server.py`; `ctxpress/config.py` | `test_m6_edit_summary_requires_fresh_hash_and_becomes_effective`; storage round-trip | complete |
+| M6-3 | Stale summary targets are rejected with `stale_target`, and protected block summaries do not make protected blocks reducible. | RFC0006 §§4, 6, 13 | `ctxpress/web/routes.py`; summary effective-selection helpers | stale-target route test; protected depth/omit regression tests | complete |
+| M6-4 | SemanticCandidate confirm/reject exists; confirmed candidates create semantic blocks/events, rejected candidates are suppressed with events, and requirement constraints require explicit confirmation. | RFC0006 §7; objective defaults | `ctxpress/feedback/model.py`; `ctxpress/store/sqlite.py`; `ctxpress/web/routes.py` | `test_m6_candidate_confirm_reject_and_requirement_guard` | complete |
+| M6-5 | SavedRecipe persistence, DTOs, default conversation scope, and inactive-by-default/no-auto-apply behavior exist. | RFC0006 §8; objective defaults | `ctxpress/feedback/model.py`; `ctxpress/store/sqlite.py`; `ctxpress/web/routes.py`; `ctxpress/tui/state.py` | `test_m6_save_stage_discard_and_apply_staged_plan`; storage round-trip | complete |
+| M6-6 | StagedPlan persistence, cache impact DTOs, stage/apply/discard endpoints, and apply revalidation of protected/omit/summary/raw/cache safety exist. | RFC0006 §9 | `ctxpress/feedback/model.py`; `ctxpress/store/sqlite.py`; `ctxpress/web/routes.py` | `test_m6_save_stage_discard_and_apply_staged_plan`; live ASGI M6 smoke | complete |
+| M6-7 | Additive TUI DTO fields/endpoints expose summary artifacts, semantic candidates, feedback actions, feedback summary, staged plan count, saved recipe count, and semantic artifact count. | RFC0006 §10 | `ctxpress/web/routes.py`; `ctxpress/tui/fixtures.py`; `ctxpress/tui/render.py` | web route DTO tests; demo smoke; TUI render/client tests | complete |
+| M6-8 | Live TUI supports summary edit, candidate confirm/reject, save recipe, stage plan, apply/discard staged plan, and cache-breaking confirmations without render-time I/O. | RFC0006 §12; TUI agent | `ctxpress/tui/client.py`; `ctxpress/tui/state.py`; `ctxpress/tui/render.py` | `test_client_fetches_live_snapshot_and_actions`; `test_m6_hitl_keys_edit_summary_candidates_and_staged_plans`; AST/static render test | complete |
+| M6-9 | Existing atom-level and episode-level HITL editing, deterministic materializer behavior, and proxy hot-path constraints remain intact. | RFC0006 §13; AGENTS invariants | existing modules plus M6 changes | M6 compatibility suite; full pytest; code inspection | complete |
+| M6-10 | Docs and goal ledger are current for M6 and every RFC0006 acceptance item is verified. | RFC0006 §13; AGENTS ledger rules | `docs/tui-user-guide.md`; `docs/assembly-lego-editor-design.md`; `docs/01-architecture.md`; `.codex-goal/*` | completion audit and recorded validation evidence | complete |
 
 ## Constraints
 
@@ -63,6 +73,10 @@ baseline commit `f8eaf24`.
 | C12 | HITL Lego backend changes are additive and do not require client SDK/plugin changes. | AGENTS.md; assembly lego design | Git diff inspection; full regression suite | complete |
 | C13 | M5 episode UI state remains a DTO/view layer; materializer stays deterministic and provider-schema safe. | M5 goal; AGENTS.md | No render backend imports; preview/release use existing deterministic backend endpoints; full pytest | complete |
 | C14 | M5 does not remove atom-level support or break existing Web UI/public API compatibility. | M5 goal | `atom_blocks` additive field, expanded child rows, existing tests, full pytest | complete |
+| C15 | M6 must not add LLM calls to the proxy request hot path. | RFC0006 hard constraints; AGENTS.md | M6 changes are TUI/API/store plus summary lookup only; full proxy tests pass | complete |
+| C16 | M6 TUI render/draw code remains pure and consumes DTOs only. | RFC0006 hard constraints; TUI agent | existing AST/static render test and TUI tests pass; render imports inspected | complete |
+| C17 | M6 materialization remains deterministic and provider-schema safe. | RFC0006 hard constraints; AGENTS.md | staged/apply uses existing HITL validation/materializer paths; compatibility tests pass | complete |
+| C18 | M6 preserves Recipe atom-key compatibility and does not require client SDK/plugin changes. | AGENTS.md; RFC0006 | staged/save compat uses atom-keyed `block_levels`; full pytest and diff inspection | complete |
 
 ## Tests
 
@@ -95,6 +109,16 @@ baseline commit `f8eaf24`.
 | `.venv/bin/python -m ctxpress.cli tui --demo --once --size 120x32` | M5 demo overview smoke | passed, rendered stable demo overview with episode fixture loaded | `.codex-goal/evidence.md` |
 | `.venv/bin/python -c '...'` | M5 demo HITL expand smoke and live ASGI episode release smoke | `demo-hitl ok rows=4 ...`; `live-episode-smoke ok episode=cg:episode ...` | `.codex-goal/evidence.md` |
 | `git diff --check` | M5 whitespace/diff sanity | passed with no output | `.codex-goal/evidence.md` |
+| `.venv/bin/pytest -q tests/test_sqlite_store.py tests/test_tui.py tests/test_web_routes.py` | M6 focused storage/TUI/backend validation | `186 passed in 18.89s` | `.codex-goal/evidence.md` |
+| `.venv/bin/pytest -q tests/test_architecture_contracts.py tests/test_sqlite_store.py tests/test_recipe_model.py tests/test_hold.py` | M6 recipe/materializer/store compatibility | `87 passed in 1.14s` | `.codex-goal/evidence.md` |
+| `.venv/bin/ruff check ctxpress/ tests/` | M6 Python lint baseline | `All checks passed!` | `.codex-goal/evidence.md` |
+| `.venv/bin/ruff format --check ctxpress/ tests/` | M6 Python format baseline | `89 files already formatted` | `.codex-goal/evidence.md` |
+| `.venv/bin/pytest -q` | M6 full Python regression suite | `579 passed, 2 warnings in 53.34s` | `.codex-goal/evidence.md` |
+| `npm run typecheck` | M6 frontend typecheck baseline | `tsc --noEmit` passed | `.codex-goal/evidence.md` |
+| `npm run build` | M6 frontend build baseline | `vite build` passed | `.codex-goal/evidence.md` |
+| `.venv/bin/python -m ctxpress.cli tui --demo --once --size 120x32` | M6 demo smoke | passed, rendered M6 action hints | `.codex-goal/evidence.md` |
+| `.venv/bin/python -c '...'` | M6 live ASGI/TUI workflow smoke | `m6-live-smoke ok summary=ok candidate=confirmed saved=saved staged=stage:6a2e049dbfc1ee88 applied=released` | `.codex-goal/evidence.md` |
+| `git diff --check` | M6 whitespace/diff sanity | passed with no output | `.codex-goal/evidence.md` |
 
 ## Completion Audit
 

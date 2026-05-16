@@ -91,3 +91,29 @@ Record design/product/implementation decisions that future turns must preserve.
   `resolved_atom_ids`, and additive `atom_blocks`; TUI expand/collapse and
   reducer state are DTO/view behavior only. Backend preview/release remains the
   authority for provider-safe materialization and omit validation.
+
+## 2026-05-16 - M6 Feedback Artifacts Are Additive And Guarded
+
+- Decision: Add a separate RFC0006 feedback artifact family
+  (`FeedbackEvent`, `SummaryArtifact`, `SemanticCandidate`, `SemanticBlock`,
+  `SavedRecipe`, `StagedPlan`) instead of overloading summary cache or legacy
+  recipes.
+- Source: RFC0006 §§5-11 and AGENTS.md raw Layer 0/Recipe compatibility
+  invariants.
+- Reason: Human edits and staged plans must be observable, reversible, and
+  delete-scoped without overwriting raw requests, generated summaries, or the
+  atom-keyed Recipe compatibility layer.
+- Impact: Summary/candidate writes require `target_content_hash` freshness
+  guards; human summaries become effective only when fresh, active, verified,
+  and config-enabled; saved recipes default inactive; staged plan apply
+  revalidates through existing deterministic HITL validation paths.
+
+## 2026-05-16 - TUI M6 Actions Stay In State/Client, Not Render
+
+- Decision: Wire M6 actions through `TuiState`, `LiveDataSource`, and
+  `TuiClient`, while render code only displays DTO fields and overlays.
+- Source: TUI agent render-purity rule and RFC0006 TUI requirements.
+- Reason: Summary editing, candidate decisions, save/stage/apply/discard all
+  perform HTTP writes and must stay outside Rich render functions.
+- Impact: Keys `E/C/R/W/S/A/D` dispatch to state/client actions; render shows
+  feedback counts and the edit overlay but performs no I/O.

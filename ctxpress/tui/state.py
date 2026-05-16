@@ -61,7 +61,7 @@ class DemoDataSource:
             "status": "demo",
             "action": action,
             "request_id": state.selected_request_id(),
-            "body": state.draft_body() if action == "release" else {},
+            "body": _action_body_for_state(action, state),
         }
 
     def preview_block_depth(
@@ -136,6 +136,45 @@ class LiveDataSource:
             return self.client.use_auto(request_id)
         if action in {"fallback_transparent", "cancel"}:
             return self.client.cancel(request_id)
+        if action == "edit_summary":
+            edit = state.summary_edit
+            if edit is None:
+                return {"status": "ignored", "code": "no_summary_edit"}
+            return self.client.edit_summary(edit.block_id, edit.body())
+        if action == "confirm_candidate":
+            candidate = state.selected_candidate()
+            candidate_id = str(candidate.get("candidate_id") or "")
+            if not candidate_id:
+                return {"status": "ignored", "code": "no_candidate"}
+            return self.client.confirm_candidate(
+                candidate_id,
+                {"target_content_hash": candidate.get("content_hash"), "strength": "guideline"},
+            )
+        if action == "reject_candidate":
+            candidate = state.selected_candidate()
+            candidate_id = str(candidate.get("candidate_id") or "")
+            if not candidate_id:
+                return {"status": "ignored", "code": "no_candidate"}
+            return self.client.reject_candidate(
+                candidate_id,
+                {"target_content_hash": candidate.get("content_hash")},
+            )
+        if action == "save_recipe":
+            return self.client.save_recipe(_action_body_for_state(action, state))
+        if action == "stage_plan":
+            return self.client.stage_plan(request_id, _action_body_for_state(action, state))
+        if action == "apply_staged_plan":
+            staged = state.selected_staged_plan()
+            staged_plan_id = str(staged.get("staged_plan_id") or "")
+            if not staged_plan_id:
+                return {"status": "ignored", "code": "no_staged_plan"}
+            return self.client.apply_staged_plan(staged_plan_id, {"cache_impact_ack": True})
+        if action == "discard_staged_plan":
+            staged = state.selected_staged_plan()
+            staged_plan_id = str(staged.get("staged_plan_id") or "")
+            if not staged_plan_id:
+                return {"status": "ignored", "code": "no_staged_plan"}
+            return self.client.discard_staged_plan(staged_plan_id)
         return {"status": "ignored", "code": "unknown_action", "action": action}
 
     def preview_block_depth(
@@ -165,6 +204,23 @@ class ConfirmOverlay:
 
 
 @dataclass
+class SummaryEditState:
+    request_id: str
+    block_id: str
+    target_content_hash: str
+    resolved_atom_ids: list[str]
+    text: str = ""
+
+    def body(self) -> JsonDict:
+        return {
+            "request_id": self.request_id,
+            "target_content_hash": self.target_content_hash,
+            "target_resolved_atom_ids": list(self.resolved_atom_ids),
+            "summary_text": self.text,
+        }
+
+
+@dataclass
 class HitlDraftState:
     request_id: str
     base_plan_id: str
@@ -188,6 +244,7 @@ class TuiState:
     filter_active: bool = False
     overlay: str | None = None
     confirm: ConfirmOverlay | None = None
+    summary_edit: SummaryEditState | None = None
     selected_request_index: int = 0
     selected_block_index: int = 0
     snapshot_data: Snapshot = field(default_factory=dict)
@@ -426,6 +483,9 @@ class TuiState:
         }
 
     def dispatch_key(self, key: str, source: TuiDataSource | None = None) -> None:
+        if self.summary_edit is not None:
+            self._dispatch_summary_edit_key(key, source)
+            return
         if self.confirm is not None:
             self._dispatch_confirmation(key, source)
             return
@@ -454,6 +514,20 @@ class TuiState:
             self.reset_selected_block()
         elif self.screen == "hitl" and key == "P":
             self.preview_draft(source)
+        elif self.screen == "hitl" and key == "E":
+            self.start_summary_edit()
+        elif self.screen == "hitl" and key == "C":
+            self.request_action("confirm_candidate")
+        elif self.screen == "hitl" and key == "R":
+            self.request_action("reject_candidate")
+        elif self.screen == "hitl" and key == "S":
+            self.request_action("stage_plan")
+        elif self.screen == "hitl" and key == "W":
+            self.request_action("save_recipe")
+        elif self.screen == "hitl" and key == "A":
+            self.request_action("apply_staged_plan")
+        elif self.screen == "hitl" and key == "D":
+            self.request_action("discard_staged_plan")
         elif self.screen == "hitl" and key in {"e", "right", "left"}:
             self.toggle_selected_expansion(force=(key == "right"), collapse=(key == "left"))
         elif key == "v":
@@ -673,6 +747,12 @@ class TuiState:
             "release": "Release held request",
             "use_auto": "Use auto recipe",
             "fallback_transparent": "Fallback transparent",
+            "confirm_candidate": "Confirm semantic candidate",
+            "reject_candidate": "Reject semantic candidate",
+            "save_recipe": "Save recipe",
+            "stage_plan": "Stage plan",
+            "apply_staged_plan": "Apply staged plan",
+            "discard_staged_plan": "Discard staged plan",
         }
         self.confirm = ConfirmOverlay(
             action=action,
@@ -705,7 +785,87 @@ class TuiState:
             request_id = self.selected_request_id()
             if request_id:
                 self.hitl_drafts.pop(request_id, None)
+        if action == "apply_staged_plan" and result.get("status") == "released":
+            request_id = self.selected_request_id()
+            if request_id:
+                self.hitl_drafts.pop(request_id, None)
         self.status = f"{action}: {result.get('status', 'ok')}"
+
+    def start_summary_edit(self) -> bool:
+        request_id = self.selected_request_id()
+        detail = as_dict(self.snapshot_data.get("block_detail"))
+        selected = self.selected_hitl_block()
+        block_id = str(detail.get("block_id") or _block_id(selected))
+        content_hash = str(detail.get("content_hash") or selected.get("content_hash") or "")
+        atom_ids = [
+            str(atom_id)
+            for atom_id in (
+                as_list(detail.get("resolved_atom_ids"))
+                or as_list(selected.get("resolved_atom_ids"))
+            )
+            if str(atom_id)
+        ]
+        if not request_id or not block_id or not content_hash:
+            self.status = "summary edit unavailable"
+            return False
+        artifacts = [as_dict(item) for item in as_list(detail.get("summary_artifacts"))]
+        active = next((item for item in artifacts if item.get("status") == "active"), {})
+        text = str(active.get("summary_text") or selected.get("gist") or detail.get("gist") or "")
+        self.summary_edit = SummaryEditState(
+            request_id=request_id,
+            block_id=block_id,
+            target_content_hash=content_hash,
+            resolved_atom_ids=atom_ids,
+            text=text,
+        )
+        self.overlay = "summary_edit"
+        self.status = f"editing summary {block_id}"
+        return True
+
+    def selected_candidate(self) -> JsonDict:
+        detail = as_dict(self.snapshot_data.get("block_detail"))
+        for candidate in as_list(detail.get("semantic_candidates")):
+            row = as_dict(candidate)
+            if row.get("state") == "candidate":
+                return row
+        return {}
+
+    def selected_staged_plan(self) -> JsonDict:
+        review = as_dict(self.snapshot_data.get("hitl_review"))
+        for plan in as_list(review.get("staged_plans")):
+            row = as_dict(plan)
+            if row.get("status") == "staged":
+                return row
+        return {}
+
+    def _dispatch_summary_edit_key(self, key: str, source: TuiDataSource | None) -> None:
+        edit = self.summary_edit
+        if edit is None:
+            return
+        if key == "esc":
+            self.summary_edit = None
+            self.overlay = None
+            self.status = "summary edit cancelled"
+            return
+        if key == "backspace":
+            edit.text = edit.text[:-1]
+            return
+        if key == "enter":
+            if source is None:
+                self.status = "summary edit saved"
+            else:
+                try:
+                    result = source.perform_action("edit_summary", self)
+                    self.status = f"edit_summary: {result.get('status', 'ok')}"
+                except Exception as exc:
+                    self.status = f"edit_summary failed: {exc}"
+                    self.last_error = str(exc)
+                    return
+            self.summary_edit = None
+            self.overlay = None
+            return
+        if len(key) == 1 and key.isprintable():
+            edit.text += key
 
     def _dispatch_filter_key(self, key: str) -> None:
         if key in {"enter", "esc"}:
@@ -862,3 +1022,22 @@ def _depth_cost(costs: JsonDict, depth: str, fallback: object) -> int:
         return int(value)
     except (TypeError, ValueError):
         return 0
+
+
+def _action_body_for_state(action: str, state: TuiState) -> JsonDict:
+    if action == "edit_summary":
+        return state.summary_edit.body() if state.summary_edit is not None else {}
+    request_id = state.selected_request_id()
+    review = as_dict(state.snapshot_data.get("hitl_review"))
+    draft = state.draft_body()
+    if action == "save_recipe":
+        return {
+            **draft,
+            "request_id": request_id,
+            "name": f"TUI draft {request_id or ''}".strip(),
+            "scope": "conversation",
+            "source_plan_id": review.get("plan_id"),
+        }
+    if action == "stage_plan":
+        return {**draft, "plan_id": review.get("plan_id")}
+    return draft if action == "release" else {}
