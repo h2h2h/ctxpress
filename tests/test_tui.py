@@ -727,9 +727,49 @@ def test_long_hitl_block_list_keeps_selected_block_visible() -> None:
     rendered = _render_text(state, 160, 40)
 
     assert "Block 14" in rendered
-    assert "11-18/20" in rendered
+    assert "page 3/4" in rendered
+    assert "11-15/20" in rendered
     assert "Block 00" not in rendered
     assert re.search(r">\s+Block 14", rendered)
+
+
+def test_long_hitl_block_page_keeps_detail_panels_visible() -> None:
+    state = TuiState(screen="hitl")
+    state.selected_block_index = 18
+    state.snapshot_data = {
+        "overview": {"proxy": {"status": "running"}, "counters": {}, "summary_workers": {}},
+        "context_cache": {"window": {}, "cache": {}, "mix": {}, "outside": {}},
+        "health": {"status": "ok"},
+        "requests": {"requests": [{"request_id": "req", "summary": "selected"}]},
+        "hitl_review": {
+            "request_id": "req",
+            "plan_id": "plan",
+            "budget": {"payload_tokens": 1000, "context_window": 2000, "saved_tokens": 10},
+            "cache": {"risk": "cache_risk_unknown"},
+            "blocks": [
+                {
+                    "block_id": f"block-{i:02d}",
+                    "title": f"Block {i:02d}",
+                    "depth": "full",
+                    "selected_depth": "full",
+                    "tokens": i,
+                    "status": "summary_missing",
+                    "cache_risk": "safe",
+                    "gist": "long context item that should stay on one rendered row",
+                }
+                for i in range(24)
+            ],
+        },
+        "block_detail": {"block_id": "block-18", "summary_status": "summary_missing"},
+        "action_preview": {"preview": {"status": "ok", "estimated_tokens_saved": 0}},
+    }
+
+    rendered = _render_text(state, 140, 30)
+
+    assert "page 4/5" in rendered
+    assert "Block 18" in rendered
+    assert "selected block" in rendered
+    assert "omit preview" in rendered
 
 
 def test_hitl_screen_uses_plain_navigation_for_blocks() -> None:
@@ -762,6 +802,16 @@ def test_hitl_screen_uses_plain_navigation_for_blocks() -> None:
     assert state.selected_block_index == 1
     state.dispatch_key("up")
     assert state.selected_block_index == 0
+
+    for idx in range(3, 12):
+        state.snapshot_data["hitl_review"]["blocks"].append({"block_id": f"block-{idx}"})
+
+    state.dispatch_key("pagedown")
+    assert state.selected_block_index == 5
+    state.dispatch_key("pagedown")
+    assert state.selected_block_index == 10
+    state.dispatch_key("pageup")
+    assert state.selected_block_index == 5
 
 
 def test_hitl_review_renders_decision_and_readable_block_gists() -> None:

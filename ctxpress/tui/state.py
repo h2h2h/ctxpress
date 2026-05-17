@@ -18,6 +18,7 @@ DEPTH_TO_LEVEL = {
 }
 DEPTH_CYCLE = ("full", "summary", "preview", "metadata", "stub")
 EDITABLE_DEPTHS = (*DEPTH_CYCLE, "omit")
+HITL_BLOCK_PAGE_SIZE = 5
 
 
 class TuiDataSource(Protocol):
@@ -671,6 +672,10 @@ class TuiState:
             self._move_block(1)
         elif key in {"k", "up"} and self.screen == "hitl":
             self._move_block(-1)
+        elif key in {"pagedown", "ctrl-f"} and self.screen == "hitl":
+            self._move_block(HITL_BLOCK_PAGE_SIZE)
+        elif key in {"pageup", "ctrl-b"} and self.screen == "hitl":
+            self._move_block(-HITL_BLOCK_PAGE_SIZE)
         elif (
             key in {"j", "down"} and self.screen == "inspector" and self.inspector_view == "blocks"
         ):

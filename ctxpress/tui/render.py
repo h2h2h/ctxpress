@@ -15,7 +15,7 @@ from rich.text import Text
 
 from ctxpress.tui.dto import as_dict, as_list, collect_state_codes, integer, number, text
 from ctxpress.tui.layout import LayoutMode, layout_mode
-from ctxpress.tui.state import TuiState
+from ctxpress.tui.state import HITL_BLOCK_PAGE_SIZE, TuiState
 from ctxpress.tui.theme import APP_STYLE, THEME
 from ctxpress.tui.widgets import badge, clip, meter, pct, tokens
 
@@ -1080,7 +1080,7 @@ def _hitl_panel(state: TuiState) -> Panel:
             _action_preview_panel(state),
             Text(
                 "j/k block  d full diff  e expand  Space cycle  f/s/v/m/t depth  o omit  p pin  r reset  "
-                "P preview  E summary  C/R candidate  W save  S stage  A apply  D discard",
+                "PgUp/PgDn page  P preview  E summary  C/R candidate  W save  S stage  A apply  D discard",
                 style=THEME.graph_text,
             ),
         ]
@@ -1127,9 +1127,11 @@ def _hitl_blocks_table(state: TuiState) -> Table:
     table.add_column("tokens", width=7, justify="right", no_wrap=True)
     table.add_column("summary", width=16, overflow="ellipsis", no_wrap=True)
     table.add_column("risk", width=12, overflow="ellipsis", no_wrap=True)
-    table.add_column("gist", ratio=3, overflow="ellipsis")
+    table.add_column("gist", ratio=3, overflow="ellipsis", no_wrap=True)
     blocks = state.hitl_blocks()
-    start, end, selected = _window_for_selection(len(blocks), state.selected_block_index, 8)
+    start, end, selected = _page_for_selection(
+        len(blocks), state.selected_block_index, HITL_BLOCK_PAGE_SIZE
+    )
     for idx, row in enumerate(blocks[start:end], start=start):
         effective = state.effective_block_depth(row)
         style = f"bold {THEME.selected_fg} on {THEME.selected_bg}" if idx == selected else ""
@@ -1146,7 +1148,7 @@ def _hitl_blocks_table(state: TuiState) -> Table:
         )
     if not blocks:
         table.add_row("", "no pending blocks", "", "", "", "", "", "")
-    table.caption = _position_hint(start, end, len(blocks))
+    table.caption = _page_position_hint(start, end, len(blocks), HITL_BLOCK_PAGE_SIZE)
     return table
 
 
@@ -1464,8 +1466,9 @@ def _overlay(state: TuiState) -> Panel | None:
             Text(
                 "Keys: j/k conversations or inspector blocks, ,/. turns, j/k blocks in HITL, tab screen, "
                 "w/b/r/a inspector views, e expand/collapse, Space/f/s/v/m/t edit depth, "
-                "d full diff, g full gist, m full messages, t full tree, f full raw, o omit, p pin, P preview, Enter release or "
-                "expand block, E edit summary, C confirm candidate, R reject candidate, "
+                "PgUp/PgDn page HITL blocks, d full diff, g full gist, m full messages, t full tree, "
+                "f full raw, o omit, p pin, P preview, Enter release or expand block, "
+                "E edit summary, C confirm candidate, R reject candidate, "
                 "W save recipe, S stage, A apply staged, D discard staged, h toggle hold-next, u use-auto, "
                 "x fallback-transparent, / filter."
             ),
@@ -1967,6 +1970,16 @@ def _window_for_selection(count: int, selected_index: int, limit: int) -> tuple[
     return start, end, selected
 
 
+def _page_for_selection(count: int, selected_index: int, page_size: int) -> tuple[int, int, int]:
+    if count <= 0 or page_size <= 0:
+        return 0, 0, -1
+    selected = max(0, min(selected_index, count - 1))
+    visible_count = min(page_size, count)
+    start = (selected // visible_count) * visible_count
+    end = min(count, start + visible_count)
+    return start, end, selected
+
+
 def _position_hint(start: int, end: int, count: int) -> str:
     if count <= 0:
         return "0/0"
@@ -1977,3 +1990,11 @@ def _position_hint(start: int, end: int, count: int) -> str:
         arrows += "v"
     suffix = f" {arrows}" if arrows else ""
     return f"{start + 1}-{end}/{count}{suffix}"
+
+
+def _page_position_hint(start: int, end: int, count: int, page_size: int) -> str:
+    if count <= 0 or page_size <= 0:
+        return "page 0/0  0/0"
+    page_count = max(1, (count + page_size - 1) // page_size)
+    page = min(page_count, start // page_size + 1)
+    return f"page {page}/{page_count}  {_position_hint(start, end, count)}  PgUp/PgDn page"
