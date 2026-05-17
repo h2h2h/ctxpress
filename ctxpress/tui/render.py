@@ -19,7 +19,7 @@ from ctxpress.tui.state import TuiState
 from ctxpress.tui.theme import APP_STYLE, THEME
 from ctxpress.tui.widgets import badge, clip, meter, pct, tokens
 
-_BLOCK_MAP_WIDTH = 44
+_BLOCK_MAP_WIDTH = 28
 _BLOCK_MAP_ROWS = 6
 _BLOCK_MAP_LEGEND_ITEMS = 3
 
@@ -830,22 +830,16 @@ def _block_map_grid(
         row = Text()
         start = row_index * _BLOCK_MAP_WIDTH
         row_cells = flat[start : start + _BLOCK_MAP_WIDTH]
-        cursor = 0
-        while cursor < len(row_cells):
-            block_index = row_cells[cursor]
-            end = cursor + 1
-            while end < len(row_cells) and row_cells[end] == block_index:
-                end += 1
-            width = end - cursor
+        for cursor, block_index in enumerate(row_cells):
             if block_index < 0:
-                row.append("░" * width, style=THEME.meter_bg)
+                row.append("□", style=THEME.meter_bg)
             else:
-                char = "▓" if block_index == selected else "█"
                 row.append(
-                    char * width,
+                    "■",
                     style=_block_map_style(blocks[block_index], block_index == selected),
                 )
-            cursor = end
+            if cursor != len(row_cells) - 1:
+                row.append(" ", style=THEME.main_bg)
         lines.append(row)
     return lines
 
@@ -870,8 +864,13 @@ def _block_map_legend(blocks: list[dict[str, Any]], selected: int, total: int) -
 
 
 def _block_map_style(row: dict[str, Any], selected: bool = False) -> str:
+    color = _block_map_color(row)
     if selected:
-        return f"bold {THEME.warning_fg}"
+        return f"bold {color} on #3a3320"
+    return color
+
+
+def _block_map_color(row: dict[str, Any]) -> str:
     kind = " ".join(
         str(value or "").lower()
         for value in (
@@ -883,18 +882,18 @@ def _block_map_style(row: dict[str, Any], selected: bool = False) -> str:
         )
     )
     if "tool" in kind and "result" not in kind:
-        return "#b47cff"
+        return "#c084fc"
     if "system" in kind:
-        return "#70a8ff"
+        return "#60a5fa"
     if "result" in kind or "output" in kind:
-        return THEME.warning_fg
+        return "#f59e0b"
     if "file" in kind or "code" in kind:
-        return "#2fc7d3"
+        return "#22d3ee"
     if "assistant" in kind:
-        return "#7fd7ff"
+        return "#38bdf8"
     if "user" in kind or "message" in kind or "history" in kind or "current" in kind:
-        return THEME.proc_misc
-    return THEME.main_fg
+        return "#34d399"
+    return "#a3a3a3"
 
 
 def _block_map_label(row: dict[str, Any], width: int) -> str:

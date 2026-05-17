@@ -210,6 +210,7 @@ def test_inspector_views_render_wire_blocks_rewrite_and_raw() -> None:
     blocks = _render_text(state, 120, 32)
     assert "block map" in blocks
     assert "20,998t" in blocks
+    assert "■ ■ ■" in blocks
     assert "tokens" in blocks
     assert "2.4k" in blocks
     assert "8.9k" in blocks
