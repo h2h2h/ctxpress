@@ -107,7 +107,8 @@ hitl:
 ctxpress -c ctxpress.yaml
 ```
 
-3. 打开 `http://127.0.0.1:5757/_ui/`，点击 **hold next**。
+3. 打开 TUI 后按 `h` arm 下一条请求，或打开
+   `http://127.0.0.1:5757/_ui/` 点击 **hold next**。
 
 4. 另开终端，让客户端走代理：
 

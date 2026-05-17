@@ -93,8 +93,12 @@ def _footer(state: TuiState) -> Text:
     if state.last_error:
         text_line.append(state.last_error, style=THEME.warning_fg)
         text_line.append("  ")
+    hold_status = str(as_dict(state.snapshot_data.get("hold_next")).get("status") or "")
+    if hold_status:
+        style = THEME.warning_fg if hold_status == "armed" else THEME.graph_text
+        text_line.append(f"h hold:{hold_status}  ", style=style)
     text_line.append(
-        "1 overview  2 inspector  3 hitl  / filter  E summary  S stage  A apply  ? help  q quit",
+        "1 overview  2 inspector  3 hitl  / filter  h hold  E summary  S stage  A apply  ? help  q quit",
         style=THEME.graph_text,
     )
     return text_line
@@ -1285,7 +1289,7 @@ def _overlay(state: TuiState) -> Panel | None:
                 "w/b/r/a inspector views, e expand/collapse, Space/f/s/v/m/t edit depth, "
                 "g full gist, m full messages, t full tree, f full raw, o omit, p pin, P preview, Enter release or "
                 "expand block, E edit summary, C confirm candidate, R reject candidate, "
-                "W save recipe, S stage, A apply staged, D discard staged, u use-auto, "
+                "W save recipe, S stage, A apply staged, D discard staged, h toggle hold-next, u use-auto, "
                 "x fallback-transparent, / filter."
             ),
             title="help",

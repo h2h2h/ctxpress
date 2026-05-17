@@ -366,12 +366,22 @@ def test_hundled_overlays_and_dangerous_action_confirmation() -> None:
 def test_client_fetches_live_snapshot_and_actions() -> None:
     calls: list[tuple[str, str]] = []
     posted: dict[str, dict] = {}
+    hold = {"status": "disarmed"}
 
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append((request.method, request.url.path))
         path = request.url.path
         if path == "/_api/health":
             return _json({"status": "ok", "version": "test"})
+        if path == "/_api/hitl/hold-next":
+            if request.method == "GET":
+                return _json({"status": hold["status"], "scope": "global"})
+            if request.method == "POST":
+                hold["status"] = "armed"
+                return _json({"status": "armed", "scope": "global"})
+            if request.method == "DELETE":
+                hold["status"] = "disarmed"
+                return _json({"status": "disarmed", "scope": "global"})
         if path == "/_api/tui/overview":
             return _json({"proxy": {"status": "running"}, "counters": {}, "summary_workers": {}})
         if path == "/_api/tui/context-cache":
@@ -431,10 +441,13 @@ def test_client_fetches_live_snapshot_and_actions() -> None:
     try:
         snapshot = client.fetch_snapshot(selected_request_id="req1")
         assert snapshot["health"]["status"] == "ok"
+        assert snapshot["hold_next"]["status"] == "disarmed"
         assert snapshot["hitl_review"]["blocks"][0]["block_id"] == "block1"
         assert snapshot["block_detail"]["summary_status"] == "summary_missing"
         assert snapshot["action_preview"]["preview"]["code"] == "protected_atom"
 
+        assert client.toggle_hold_next()["status"] == "armed"
+        assert client.toggle_hold_next()["status"] == "disarmed"
         assert client.preview_hitl("req1", {"block_levels": {"a1": "L1_PREVIEW"}})["status"] == "ok"
         assert client.release("req1", {"pinned_atoms": ["a1"]})["status"] == "released"
         assert client.use_auto("req1")["action"] == "use_auto"
@@ -456,6 +469,9 @@ def test_client_fetches_live_snapshot_and_actions() -> None:
         client.close()
 
     assert ("GET", "/_api/tui/overview") in calls
+    assert ("GET", "/_api/hitl/hold-next") in calls
+    assert ("POST", "/_api/hitl/hold-next") in calls
+    assert ("DELETE", "/_api/hitl/hold-next") in calls
     assert ("POST", "/_api/hitl/req1/cancel") in calls
     assert posted["action_preview"]["to_depth"] == "omit"
     assert posted["hitl_preview"]["block_levels"]["a1"] == "L1_PREVIEW"
@@ -464,6 +480,24 @@ def test_client_fetches_live_snapshot_and_actions() -> None:
     assert posted["confirm_candidate"]["target_content_hash"] == "h"
     assert posted["save_recipe"]["name"] == "saved"
     assert posted["apply_staged_plan"]["cache_impact_ack"] is True
+
+
+def test_tui_hold_next_shortcut_toggles_latch_status() -> None:
+    source = DemoDataSource()
+    state = TuiState(demo=True)
+    state.refresh(source)
+
+    state.dispatch_key("h", source)
+
+    assert state.snapshot_data["hold_next"]["status"] == "armed"
+    assert state.status == "HITL hold-next armed"
+    assert state.screen == "overview"
+    assert "h hold:armed" in _render_text(state, 140, 40)
+
+    state.dispatch_key("H", source)
+
+    assert state.snapshot_data["hold_next"]["status"] == "disarmed"
+    assert state.status == "HITL hold-next disarmed"
 
 
 def test_client_prefers_backend_selected_pending_request() -> None:

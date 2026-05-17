@@ -82,6 +82,7 @@ class TuiClient:
             "health": self.get_json("/_api/health"),
             "overview": self.get_json("/_api/tui/overview"),
             "context_cache": self.get_json("/_api/tui/context-cache"),
+            "hold_next": self._maybe_get("/_api/hitl/hold-next"),
         }
         req_params = {}
         if selected_request_id:
@@ -149,6 +150,12 @@ class TuiClient:
 
     def cancel(self, request_id: str) -> JsonDict:
         return self.post_json(f"/_api/hitl/{request_id}/cancel", {})
+
+    def toggle_hold_next(self) -> JsonDict:
+        status = self.get_json("/_api/hitl/hold-next")
+        if status.get("status") == "armed":
+            return self.delete_json("/_api/hitl/hold-next")
+        return self.post_json("/_api/hitl/hold-next", {})
 
     def edit_summary(self, block_id: str, body: JsonDict) -> JsonDict:
         return self.put_json(f"/_api/tui/blocks/{block_id}/summary", body)

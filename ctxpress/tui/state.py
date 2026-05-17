@@ -66,6 +66,13 @@ class DemoDataSource:
         return data
 
     def perform_action(self, action: str, state: TuiState) -> JsonDict:
+        if action == "toggle_hold_next":
+            current = str(as_dict(state.snapshot_data.get("hold_next")).get("status") or "")
+            return {
+                "status": "disarmed" if current == "armed" else "armed",
+                "scope": "global",
+                "action": action,
+            }
         return {
             "status": "demo",
             "action": action,
@@ -138,6 +145,8 @@ class LiveDataSource:
         )
 
     def perform_action(self, action: str, state: TuiState) -> JsonDict:
+        if action == "toggle_hold_next":
+            return self.client.toggle_hold_next()
         request_id = state.selected_request_id()
         if not request_id:
             return {"status": "ignored", "code": "no_request"}
@@ -636,11 +645,13 @@ class TuiState:
             self.overlay = None if self.overlay == "view" else "view"
         elif key == "c":
             self.overlay = None if self.overlay == "config" else "config"
+        elif key in {"h", "H"}:
+            self.toggle_hold_next(source)
         elif key in {"1", "o"}:
             self.screen = "overview"
         elif key in {"2", "i"}:
             self.screen = "inspector"
-        elif key in {"3", "h"}:
+        elif key == "3":
             self.screen = "hitl"
         elif key == "tab":
             self._next_screen()
@@ -686,6 +697,28 @@ class TuiState:
             self.request_action("fallback_transparent")
         elif key == "esc":
             self.overlay = None
+
+    def toggle_hold_next(self, source: TuiDataSource | None = None) -> bool:
+        if source is None:
+            current = str(as_dict(self.snapshot_data.get("hold_next")).get("status") or "")
+            status = "disarmed" if current == "armed" else "armed"
+            self.snapshot_data["hold_next"] = {"status": status, "scope": "global"}
+            self.status = f"HITL hold-next {status}"
+            return True
+        try:
+            result = source.perform_action("toggle_hold_next", self)
+        except Exception as exc:
+            self.status = f"hold-next failed: {exc}"
+            self.last_error = str(exc)
+            return False
+        status = str(result.get("status") or "unknown")
+        self.snapshot_data["hold_next"] = {
+            "status": status,
+            "scope": result.get("scope") or "global",
+        }
+        self.status = f"HITL hold-next {status}"
+        self.last_error = ""
+        return status in {"armed", "disarmed"}
 
     def cycle_selected_depth(self, source: TuiDataSource | None = None) -> None:
         block = self.selected_hitl_block()

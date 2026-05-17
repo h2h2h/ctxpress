@@ -91,6 +91,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Polling interval in seconds for live mode.",
     )
     tui_p.add_argument(
+        "--fps",
+        type=float,
+        default=8.0,
+        help="Target TUI redraw FPS. Lower values reduce CPU and terminal churn.",
+    )
+    tui_p.add_argument(
         "--once",
         action="store_true",
         help="Render one frame and exit. Intended for smoke tests.",
@@ -250,6 +256,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             demo=args.demo,
             base_url=base_url,
             interval_s=args.interval,
+            ui_fps=args.fps,
             once=args.once,
             size=size,
         )

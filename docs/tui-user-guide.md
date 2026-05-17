@@ -126,7 +126,8 @@ Start proxy and TUI with the config:
 .venv/bin/ctxpress tui -c ctxpress.yaml
 ```
 
-Arm the next request:
+Arm the next request from the TUI with `h`. Press `h` again before the request
+arrives to disarm it. The API form is still available:
 
 ```bash
 curl -X POST http://127.0.0.1:5757/_api/hitl/hold-next
@@ -170,7 +171,8 @@ ctxpress demo mode=desktop screen=overview proxy=running
 |---|---|
 | `1` or `o` | Overview screen. |
 | `2` or `i` | Turn Inspector screen. |
-| `3` or `h` | HITL review screen. |
+| `3` | HITL review screen. |
+| `h` or `H` | Toggle manual hold-next for the next eligible LLM request. |
 | `j` / `k` | Move selected request down/up. On the HITL screen, move selected block. |
 | `J` / `K` | Move selected HITL block down/up from any screen. |
 | `w` | Inspector wire view. |

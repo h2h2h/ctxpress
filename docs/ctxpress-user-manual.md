@@ -323,7 +323,8 @@ Footer 显示当前 screen 最重要的快捷键和状态。它不是完整 help
 |---|---|
 | `1` 或 `o` | 进入 Overview。 |
 | `2` 或 `i` | 进入 Turn Inspector。 |
-| `3` 或 `h` | 进入 HITL Review。 |
+| `3` | 进入 HITL Review。 |
+| `h` 或 `H` | 手动 arm/disarm hold-next，用来拦截下一条可识别 LLM 请求。 |
 | `j/k` | 当前列表向下/向上移动；在 Inspector blocks view 中移动 block selection。 |
 | `J/K` | 从任意 screen 移动 HITL block selection。 |
 | `/` | 打开 request filter。 |
@@ -544,11 +545,11 @@ HITL screen 是 ctxpress 当前最重要的产品界面。它用于在请求发�
 进入方式：
 
 ```text
-按 3 或 h
+按 3
 ```
 
-如果当前没有 pending request，TUI 会显示无 pending 或相关状态。你可以用 API
-arm 下一条请求：
+如果当前没有 pending request，TUI 会显示无 pending 或相关状态。按 `h` 可以
+arm 下一条请求；再次按 `h` 会 disarm。也可以继续用 API：
 
 ```bash
 curl -X POST http://127.0.0.1:5757/_api/hitl/hold-next
@@ -634,6 +635,7 @@ Dirty 表示本地 draft 和后端 proposed plan 不同。Release 时会发送 d
 | `p` | pin 或 unpin。 |
 | `r` | reset 当前 block。 |
 | `P` | preview 整个 draft。 |
+| `h` 或 `H` | arm/disarm hold-next。 |
 | `Enter` | 确认后 release edited draft。 |
 | `u` | 确认后 use auto。 |
 | `x` | 确认后 fallback transparent。 |

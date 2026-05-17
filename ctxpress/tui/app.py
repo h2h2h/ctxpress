@@ -20,6 +20,9 @@ from ctxpress.tui.theme import APP_STYLE
 _ESCAPE_SEQUENCE_TIMEOUT_S = 0.05
 _ESCAPE_SEQUENCE_MAX_CHARS = 16
 _ESCAPE_KEY_BY_FINAL = {"A": "up", "B": "down", "C": "right", "D": "left"}
+_KEY_POLL_TIMEOUT_S = 0.05
+_MIN_UI_FPS = 1.0
+_MAX_UI_FPS = 30.0
 
 
 def run_tui(
@@ -27,6 +30,7 @@ def run_tui(
     demo: bool = False,
     base_url: str = "http://127.0.0.1:5757",
     interval_s: float = 1.0,
+    ui_fps: float = 8.0,
     once: bool = False,
     size: tuple[int, int] | None = None,
 ) -> int:
@@ -42,6 +46,8 @@ def run_tui(
     try:
         state.refresh(source)
         width, height = size or (console.size.width, console.size.height)
+        ui_fps = _bounded_ui_fps(ui_fps)
+        frame_interval_s = 1.0 / ui_fps
         if once:
             if size is not None:
                 console = Console(width=width, height=height, style=APP_STYLE)
@@ -53,24 +59,54 @@ def run_tui(
             Live(
                 render_app(state, width=console.size.width, height=console.size.height),
                 console=console,
-                refresh_per_second=4,
+                auto_refresh=False,
+                refresh_per_second=ui_fps,
                 screen=True,
             ) as live,
         ):
             next_refresh = 0.0
+            next_frame = 0.0
+            render_pending = True
+            last_size = console.size
             while not state.should_quit:
                 now = time.monotonic()
                 if now >= next_refresh:
                     state.refresh(source)
                     next_refresh = now + max(interval_s, 0.1)
-                key = _read_key(timeout_s=0.05)
+                    render_pending = True
+
+                current_size = console.size
+                if current_size != last_size:
+                    last_size = current_size
+                    render_pending = True
+
+                key = _read_key(timeout_s=_KEY_POLL_TIMEOUT_S)
                 if key:
                     state.dispatch_key(key, source)
-                live.update(render_app(state, width=console.size.width, height=console.size.height))
+                    render_pending = True
+
+                now = time.monotonic()
+                if render_pending and now >= next_frame:
+                    live.update(
+                        render_app(state, width=console.size.width, height=console.size.height),
+                        refresh=True,
+                    )
+                    render_pending = False
+                    next_frame = now + frame_interval_s
         return 0
     finally:
         if client is not None:
             client.close()
+
+
+def _bounded_ui_fps(value: float) -> float:
+    try:
+        fps = float(value)
+    except (TypeError, ValueError):
+        fps = 8.0
+    if fps <= 0:
+        return 8.0
+    return min(max(fps, _MIN_UI_FPS), _MAX_UI_FPS)
 
 
 def parse_size(value: str | None) -> tuple[int, int] | None:
