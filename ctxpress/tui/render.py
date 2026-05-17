@@ -19,9 +19,19 @@ from ctxpress.tui.state import TuiState
 from ctxpress.tui.theme import APP_STYLE, THEME
 from ctxpress.tui.widgets import badge, clip, meter, pct, tokens
 
-_BLOCK_MAP_WIDTH = 28
+_BLOCK_MAP_WIDTH = 22
 _BLOCK_MAP_ROWS = 6
-_BLOCK_MAP_LEGEND_ITEMS = 3
+_BLOCK_MAP_COLOR_DEFS = (
+    ("system", "system", "#60a5fa"),
+    ("tools", "tools", "#c084fc"),
+    ("user", "user/msg", "#34d399"),
+    ("assistant", "assistant", "#38bdf8"),
+    ("result", "result", "#f59e0b"),
+    ("file", "file/code", "#22d3ee"),
+    ("other", "other", "#a3a3a3"),
+    ("selected", "selected", "#ffffff"),
+)
+_BLOCK_MAP_GUTTER = "      "
 
 
 def render_app(state: TuiState, *, width: int, height: int) -> RenderableType:
@@ -766,9 +776,12 @@ def _inspector_block_map(
         map_text.append_text(line)
         if index != len(grid) - 1:
             map_text.append("\n")
-    if compact:
-        return Group(header, map_text)
-    return Group(header, map_text, _block_map_legend(blocks, selected, total))
+    map_layout = Table.grid(expand=False)
+    map_layout.add_column(no_wrap=True)
+    map_layout.add_column(no_wrap=True)
+    map_layout.add_column(no_wrap=True)
+    map_layout.add_row(map_text, Text(_BLOCK_MAP_GUTTER), _block_map_color_legend())
+    return Group(header, map_layout)
 
 
 def _block_map_cells(values: list[int], selected: int, total_cells: int) -> list[int]:
@@ -844,33 +857,46 @@ def _block_map_grid(
     return lines
 
 
-def _block_map_legend(blocks: list[dict[str, Any]], selected: int, total: int) -> Text:
-    count = len(blocks)
-    start, end, _ = _window_for_selection(count, selected, _BLOCK_MAP_LEGEND_ITEMS)
-    legend = Text("legend ", style=THEME.graph_text)
-    for idx in range(start, end):
-        if idx > start:
-            legend.append("  ", style=THEME.graph_text)
-        row = blocks[idx]
-        style = _block_map_style(row, idx == selected)
-        legend.append("■ ", style=style)
-        label = _block_map_label(row, 14 if count > _BLOCK_MAP_LEGEND_ITEMS else 18)
-        legend.append(f"{idx + 1}:{label} {_block_token_label(_block_tokens(row))}", style=style)
-    if end < count:
-        legend.append(f"  +{count - end} after", style=THEME.graph_text)
-    if start > 0:
-        legend.append(f"  {start} before", style=THEME.graph_text)
+def _block_map_color_legend() -> Text:
+    legend = Text()
+    pairs = [
+        (_BLOCK_MAP_COLOR_DEFS[0], _BLOCK_MAP_COLOR_DEFS[1]),
+        (_BLOCK_MAP_COLOR_DEFS[2], _BLOCK_MAP_COLOR_DEFS[3]),
+        (_BLOCK_MAP_COLOR_DEFS[4], _BLOCK_MAP_COLOR_DEFS[5]),
+        (_BLOCK_MAP_COLOR_DEFS[6], _BLOCK_MAP_COLOR_DEFS[7]),
+    ]
+    for index, (left, right) in enumerate(pairs):
+        _append_block_map_legend_item(legend, left)
+        legend.append("  ", style=THEME.graph_text)
+        _append_block_map_legend_item(legend, right)
+        if index != len(pairs) - 1:
+            legend.append("\n")
     return legend
+
+
+def _append_block_map_legend_item(legend: Text, item: tuple[str, str, str]) -> None:
+    key, label, color = item
+    style = f"underline {THEME.title}" if key == "selected" else color
+    legend.append("■ ", style=style)
+    legend.append(label, style=style)
 
 
 def _block_map_style(row: dict[str, Any], selected: bool = False) -> str:
     color = _block_map_color(row)
     if selected:
-        return f"bold {color} on #3a3320"
+        return f"underline {color}"
     return color
 
 
 def _block_map_color(row: dict[str, Any]) -> str:
+    key = _block_map_color_key(row)
+    for color_key, _, color in _BLOCK_MAP_COLOR_DEFS:
+        if color_key == key:
+            return color
+    return "#a3a3a3"
+
+
+def _block_map_color_key(row: dict[str, Any]) -> str:
     kind = " ".join(
         str(value or "").lower()
         for value in (
@@ -882,22 +908,18 @@ def _block_map_color(row: dict[str, Any]) -> str:
         )
     )
     if "tool" in kind and "result" not in kind:
-        return "#c084fc"
+        return "tools"
     if "system" in kind:
-        return "#60a5fa"
+        return "system"
     if "result" in kind or "output" in kind:
-        return "#f59e0b"
+        return "result"
     if "file" in kind or "code" in kind:
-        return "#22d3ee"
+        return "file"
     if "assistant" in kind:
-        return "#38bdf8"
+        return "assistant"
     if "user" in kind or "message" in kind or "history" in kind or "current" in kind:
-        return "#34d399"
-    return "#a3a3a3"
-
-
-def _block_map_label(row: dict[str, Any], width: int) -> str:
-    return clip(row.get("title") or row.get("kind") or row.get("block_id") or "block", width)
+        return "user"
+    return "other"
 
 
 def _block_tokens(row: dict[str, Any]) -> int:
@@ -1570,7 +1592,7 @@ def _detail_preview_text(value: str) -> str:
     return value if len(value) <= 260 else clip(value, 260)
 
 
-def _inline_tree_lines(lines: list[str], limit: int = 6) -> list[str]:
+def _inline_tree_lines(lines: list[str], limit: int = 4) -> list[str]:
     if len(lines) <= limit:
         return lines
     return [*lines[:limit], f"... +{len(lines) - limit} more"]

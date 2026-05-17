@@ -211,6 +211,14 @@ def test_inspector_views_render_wire_blocks_rewrite_and_raw() -> None:
     assert "block map" in blocks
     assert "20,998t" in blocks
     assert "■ ■ ■" in blocks
+    assert "system" in blocks
+    assert "tools" in blocks
+    assert "user/msg" in blocks
+    assert "assistant" in blocks
+    assert "result" in blocks
+    assert "file/code" in blocks
+    assert "other" in blocks
+    assert "selected" in blocks
     assert "tokens" in blocks
     assert "2.4k" in blocks
     assert "8.9k" in blocks
