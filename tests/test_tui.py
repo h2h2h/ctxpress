@@ -323,6 +323,52 @@ def test_inspector_views_render_wire_blocks_rewrite_and_raw() -> None:
     assert "raw_request_unavailable" in raw
 
 
+def test_inspector_full_messages_labels_rewritten_source() -> None:
+    state = TuiState(screen="inspector", inspector_view="blocks")
+    state.snapshot_data = {
+        "overview": {"proxy": {"status": "running"}, "counters": {}, "summary_workers": {}},
+        "context_cache": {"window": {}, "cache": {}, "mix": {}, "outside": {}},
+        "health": {"status": "ok"},
+        "requests": {"requests": [{"request_id": "req"}]},
+        "inspector": {
+            "request_id": "req",
+            "raw_state": "available",
+            "provider_format": "anthropic",
+            "wire_view": {},
+            "rewrite_view": {"rewrite_state": "rewritten"},
+            "block_overlay": {
+                "blocks": [
+                    {
+                        "block_id": "atom1",
+                        "title": "History",
+                        "selected_depth": "metadata",
+                        "tokens": 12,
+                        "summary_status": "ready",
+                        "cache_risk": "safe",
+                        "gist": "metadata replacement",
+                        "source_span_details": [
+                            {
+                                "json_path": "/messages/1",
+                                "token_estimate": 12,
+                                "source_text_origin": "rewritten",
+                                "source_text": "[ctxpress metadata: atom=atom1]",
+                                "source_text_available": True,
+                            }
+                        ],
+                    }
+                ]
+            },
+        },
+    }
+
+    state.dispatch_key("m")
+    rendered = _render_text(state, 120, 28)
+
+    assert "full messages" in rendered
+    assert "/messages/1  12  rewritten" in rendered
+    assert "[ctxpress metadata: atom=atom1]" in rendered
+
+
 def test_inspector_block_map_handles_many_blocks() -> None:
     state = TuiState(demo=True, screen="inspector", inspector_view="blocks")
     snapshot = demo_snapshot()

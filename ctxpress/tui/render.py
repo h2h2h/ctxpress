@@ -1750,7 +1750,9 @@ def _inspector_full_messages_lines(row: dict[str, Any]) -> list[tuple[str, str]]
             lines.append(("────────────────────────────────────────", THEME.div_line))
         path = str(span.get("json_path") or "unknown")
         estimate = tokens(span.get("token_estimate"))
-        lines.append((f"· {path}  {estimate}", f"bold {THEME.proc_misc}"))
+        origin = str(span.get("source_text_origin") or "raw")
+        origin_hint = f"  {origin}" if origin != "raw" else ""
+        lines.append((f"· {path}  {estimate}{origin_hint}", f"bold {THEME.proc_misc}"))
         lines.extend((line, THEME.main_fg) for line in _span_source_text(span).splitlines())
     return lines
 

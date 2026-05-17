@@ -1309,6 +1309,10 @@ def _block_overlay_for_turn(
     recipe = _get_recipe_for_request(store, turn.request_id)
     selected = dict(recipe.block_levels) if recipe is not None else {}
     summaries = _summary_map_for_atoms(store, atoms, config)
+    visibility = _build_rewrite_visibility(turn, raw, store, config, session_id)
+    rewritten_payload = visibility.get("rewritten_request")
+    if not isinstance(rewritten_payload, dict):
+        rewritten_payload = None
     blocks, descriptors, refs, spans = contract_blocks_from_atoms(
         atoms,
         provider_format=turn.format,
@@ -1327,9 +1331,20 @@ def _block_overlay_for_turn(
             return None
         detail = span.as_dict()
         raw_value = _resolve_json_path(raw, span.json_path)
-        detail["source_text"] = _inspector_source_text_for_json_value(raw_value)
-        detail["source_text_available"] = raw_value is not None
-        detail["source_tree"] = _inspector_source_tree_for_json_value(raw_value)
+        detail["original_source_text"] = _inspector_source_text_for_json_value(raw_value)
+        detail["original_source_text_available"] = raw_value is not None
+        detail["source_text_origin"] = "raw"
+        display_value = raw_value
+        if rewritten_payload is not None:
+            display_value = _resolve_json_path(rewritten_payload, span.json_path)
+            detail["source_text_origin"] = "rewritten"
+        if rewritten_payload is not None and display_value is None:
+            detail["source_text"] = "[ctxpress omitted from rewritten payload]"
+            detail["source_text_available"] = False
+        else:
+            detail["source_text"] = _inspector_source_text_for_json_value(display_value)
+            detail["source_text_available"] = display_value is not None
+        detail["source_tree"] = _inspector_source_tree_for_json_value(display_value)
         return detail
 
     return {

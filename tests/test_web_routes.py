@@ -533,6 +533,21 @@ def test_turn_context_inspector_rewrite_and_block_overlay():
     assert span["preview"]
     assert span["source_text"]
     assert span["source_text_available"] is True
+    changed_atom_ids = {str(atom_id) for atom_id in recipe.block_levels}
+    changed_block = next(
+        item
+        for item in data["block_overlay"]["blocks"]
+        if changed_atom_ids.intersection(item["resolved_atom_ids"])
+    )
+    changed_span = changed_block["source_span_details"][0]
+    assert "[ctxpress metadata:" in changed_span["source_text"]
+    assert "A" * 1200 not in changed_span["source_text"]
+    assert "B" * 1200 not in changed_span["source_text"]
+    assert changed_span["source_text_origin"] == "rewritten"
+    assert ("A" * 1200 in changed_span["original_source_text"]) or (
+        "B" * 1200 in changed_span["original_source_text"]
+    )
+    assert changed_span["original_source_text_available"] is True
     assert data["rewrite_view"]["rewrite_state"] == "rewritten"
     assert data["rewrite_view"]["changed_blocks"]
 
