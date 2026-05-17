@@ -874,6 +874,14 @@ def test_tui_hitl_review_dto_from_pending_review():
     assert ready_child["parent_block_id"] == ready_episode["block_id"]
     assert ready_child["resolved_atom_ids"] == [ready_atom_id]
 
+    ready_detail = c.get(f"/_api/tui/blocks/{ready_atom_id}?request_id=req_pending")
+    assert ready_detail.status_code == 200
+    ready_detail_data = ready_detail.json()
+    assert ready_detail_data["source_text_available"] is True
+    assert ready_detail_data["depth_texts"]["full"]
+    assert "Runtime ready HITL summary." in ready_detail_data["depth_texts"]["summary"]
+    assert "[ctxpress summary:" in ready_detail_data["depth_texts"]["summary"]
+
     detail = c.get(f"/_api/tui/blocks/{unavailable_atom_id}?request_id=req_pending")
     assert detail.status_code == 200
     assert detail.json()["summary_status"] == "summary_error"

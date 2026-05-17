@@ -928,6 +928,65 @@ def test_hitl_render_shows_dirty_count_and_preview_status() -> None:
     assert "* " in rendered or "*-" in rendered
 
 
+def test_hitl_diff_panel_shows_selected_block_before_and_after_text() -> None:
+    state = _lego_state()
+    state.selected_block_index = 1
+    state.snapshot_data["block_detail"]["depth_texts"] = {
+        "full": "Full raw history with implementation details and noisy logs.",
+        "summary": "[ctxpress summary]\nCompact migration summary.",
+    }
+
+    state.dispatch_key("s")
+    rendered = _render_text(state, 160, 44)
+
+    assert "block diff" in rendered
+    assert "full -> summary" in rendered
+    assert "- Full raw history with implementation details" in rendered
+    assert "+ [ctxpress summary]" in rendered
+    assert "+ Compact migration summary." in rendered
+
+
+def test_hitl_diff_panel_is_visible_in_short_terminals() -> None:
+    state = _lego_state()
+    state.selected_block_index = 1
+    state.snapshot_data["block_detail"]["depth_texts"] = {
+        "full": "Full raw history with implementation details.",
+        "summary": "[ctxpress summary]\nCompact migration summary.",
+    }
+
+    state.dispatch_key("s")
+    rendered = _render_text(state, 140, 24)
+
+    assert "block diff" in rendered
+    assert "full -> summary" in rendered
+
+
+def test_hitl_full_diff_overlay_expands_and_scrolls() -> None:
+    state = _lego_state()
+    state.selected_block_index = 1
+    state.snapshot_data["block_detail"]["depth_texts"] = {
+        "full": "\n".join(f"raw line {idx:02d}" for idx in range(20)),
+        "summary": "\n".join(["[ctxpress summary]", "compact line 01", "compact line 02"]),
+    }
+
+    state.dispatch_key("s")
+    state.dispatch_key("d")
+    rendered = _render_text(state, 150, 44)
+
+    assert "full block diff" in rendered
+    assert "original:full" in rendered
+    assert "modified:summary" in rendered
+    assert "1 - raw line 00" in rendered
+    assert "1 + [ctxpress summary]" in rendered
+    assert "j/k scroll" in rendered
+
+    state.dispatch_key("pagedown")
+    scrolled = _render_text(state, 150, 44)
+
+    assert "^ more above" in scrolled
+    assert "raw line 10" in scrolled
+
+
 def test_live_source_release_uses_edited_draft_body() -> None:
     captured: dict[str, dict] = {}
 

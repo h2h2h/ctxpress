@@ -37,6 +37,7 @@ class _BlockContext:
     request_id: str = ""
     session_id: str = ""
     conversation_id: str | None = None
+    summaries: dict | None = None
 
 
 def _log_background_segment_result(task: asyncio.Task) -> None:
@@ -417,6 +418,7 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
         descriptor = found.descriptor
         block = found.block
         source_refs = found.source_refs
+        depth_texts = _depth_texts_for_block_context(found)
         data = descriptor.as_dict()
         data.update(
             {
@@ -425,6 +427,9 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
                 "raw_state": block.raw_state,
                 "content_hash": block.content_hash,
                 "resolved_atom_ids": [str(atom_id) for atom_id in block.atom_ids],
+                "depth_texts": depth_texts,
+                "source_text": depth_texts.get("full", ""),
+                "source_text_available": bool(depth_texts.get("full")),
                 **_feedback_fields_for_block(store, found),
             }
         )
@@ -3974,6 +3979,7 @@ def _find_block_context(app, store, config: Config, block_id: str, *, request_id
             request_id=turn_id,
             session_id=session_id,
             conversation_id=conversation_id,
+            summaries=summaries,
         )
     for group in compact_groups:
         if group.group_id != block_id:
@@ -4008,6 +4014,7 @@ def _find_block_context(app, store, config: Config, block_id: str, *, request_id
             request_id=turn_id,
             session_id=session_id,
             conversation_id=conversation_id,
+            summaries=summaries,
         )
     return None
 
@@ -4058,6 +4065,69 @@ def _feedback_fields_for_block(store, context: _BlockContext) -> dict:
             "can_stage_plan": True,
         },
     }
+
+
+def _depth_texts_for_block_context(context: _BlockContext) -> dict[str, str]:
+    atoms_by_id = {atom.atom_id: atom for atom in context.atoms}
+    selected_atoms = [
+        atoms_by_id[atom_id] for atom_id in context.atom_ids if atom_id in atoms_by_id
+    ]
+    depths = ("full", "summary", "preview", "metadata", "stub", "omit")
+    return {
+        depth: _join_depth_text(
+            _depth_text_for_atom(context, atom, depth) for atom in selected_atoms
+        )
+        for depth in depths
+    }
+
+
+def _join_depth_text(parts) -> str:
+    clean = [str(part).strip() for part in parts if str(part or "").strip()]
+    return "\n\n---\n\n".join(clean)
+
+
+def _depth_text_for_atom(context: _BlockContext, atom, depth: str) -> str:
+    if depth == "full":
+        return _atom_full_text(context.raw_payload, atom)
+    if depth == "omit":
+        return ""
+    level = _depth_to_level(depth)
+    if level is None:
+        return ""
+    from ctxpress.recipe.apply import RecipeApplyError, replacement_text_for_level
+
+    summary_text = _summary_text_for_atom(context.summaries or {}, atom)
+    try:
+        return replacement_text_for_level(atom, level, summary_text)
+    except RecipeApplyError as exc:
+        return f"[ctxpress {depth} unavailable: {exc.code}]"
+
+
+def _atom_full_text(raw_payload: dict | None, atom) -> str:
+    if raw_payload is None:
+        return getattr(atom, "summary_l1", "")
+    parts = []
+    for path in getattr(atom, "json_paths", ()) or ():
+        raw_value = _resolve_json_path(raw_payload, path)
+        text_value = _display_text_for_json_value(raw_value)
+        if text_value:
+            parts.append(text_value)
+    return "\n\n".join(parts) or getattr(atom, "summary_l1", "")
+
+
+def _summary_text_for_atom(summaries: dict, atom) -> str | None:
+    return summaries.get(atom.atom_id) or summaries.get(str(atom.atom_id))
+
+
+def _depth_to_level(depth: str):
+    from ctxpress.recipe.model import Level
+
+    return {
+        "metadata": Level.L0_METADATA,
+        "preview": Level.L1_PREVIEW,
+        "summary": Level.L2_SUMMARY,
+        "stub": Level.L4_STUB,
+    }.get(depth)
 
 
 def _dedupe_artifacts(items: list, key: str) -> list:

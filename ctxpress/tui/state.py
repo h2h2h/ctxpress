@@ -248,6 +248,12 @@ class InspectorDetailOverlay:
 
 
 @dataclass
+class HitlDiffOverlay:
+    block_id: str
+    scroll: int = 0
+
+
+@dataclass
 class HitlDraftState:
     request_id: str
     base_plan_id: str
@@ -273,6 +279,7 @@ class TuiState:
     confirm: ConfirmOverlay | None = None
     summary_edit: SummaryEditState | None = None
     inspector_detail_overlay: InspectorDetailOverlay | None = None
+    hitl_diff_overlay: HitlDiffOverlay | None = None
     selected_request_index: int = 0
     selected_turn_index: int = 0
     selected_block_index: int = 0
@@ -589,6 +596,9 @@ class TuiState:
         if self.overlay == "inspector_detail":
             self._dispatch_inspector_detail_key(key)
             return
+        if self.overlay == "hitl_diff":
+            self._dispatch_hitl_diff_key(key)
+            return
         if key in {"q", "ctrl-c"}:
             self.should_quit = True
         elif key == "?":
@@ -627,6 +637,8 @@ class TuiState:
             self.request_action("discard_staged_plan")
         elif self.screen == "hitl" and key == "e":
             self.toggle_selected_expansion()
+        elif self.screen == "hitl" and key == "d":
+            self.open_hitl_diff_overlay()
         elif (
             self.screen == "inspector" and self.inspector_view == "blocks" and key in {"e", "enter"}
         ):
@@ -933,6 +945,55 @@ class TuiState:
             detail.scroll = 0
         elif key == "end":
             detail.scroll = 10_000
+
+    def _dispatch_hitl_diff_key(self, key: str) -> None:
+        detail = self.hitl_diff_overlay
+        if detail is None:
+            self.overlay = None
+            return
+        if key == "esc":
+            self.hitl_diff_overlay = None
+            self.overlay = None
+        elif key in {"j", "down"}:
+            detail.scroll += 1
+        elif key in {"k", "up"}:
+            detail.scroll = max(0, detail.scroll - 1)
+        elif key in {"pagedown", "ctrl-f"}:
+            detail.scroll += 8
+        elif key in {"pageup", "ctrl-b"}:
+            detail.scroll = max(0, detail.scroll - 8)
+        elif key == "home":
+            detail.scroll = 0
+        elif key == "end":
+            detail.scroll = 10_000
+
+    def open_hitl_diff_overlay(self) -> bool:
+        block = self.selected_hitl_block()
+        block_id = _block_id(block)
+        if not block_id:
+            self.status = "no block selected"
+            return False
+        before_depth = self.base_block_depth(block)
+        after_depth = self.effective_block_depth(block)
+        if before_depth == after_depth:
+            self.status = f"{block_id} unchanged"
+            return False
+        self.hitl_diff_overlay = HitlDiffOverlay(block_id=block_id)
+        self.overlay = "hitl_diff"
+        self.status = f"{block_id} full diff"
+        return True
+
+    def base_block_depth(self, block: JsonDict) -> str:
+        draft = self.active_draft()
+        atom_ids = _resolved_atom_ids(block)
+        if draft is not None and atom_ids:
+            depths = {
+                draft.base_depth_by_block.get(atom_id, _base_depth(block)) for atom_id in atom_ids
+            }
+            if len(depths) == 1:
+                return next(iter(depths))
+            return "mixed"
+        return _base_depth(block)
 
     def hitl_block_flags(self, block: JsonDict) -> str:
         draft = self.active_draft()

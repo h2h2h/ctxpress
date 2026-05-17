@@ -73,6 +73,13 @@ def _replacement_text(atom: Atom, level: Level, summary_text: str | None = None)
     return _metadata_text(atom)
 
 
+def replacement_text_for_level(
+    atom: Atom, level: Level, summary_text: str | None = None
+) -> str:
+    """Return the exact textual replacement used when applying a non-full level."""
+    return _replacement_text(atom, level, summary_text)
+
+
 def _tool_metadata_dict(atom: Atom, level: Level, summary_text: str | None = None) -> dict:
     base: dict = {
         "_ctxpress": True,

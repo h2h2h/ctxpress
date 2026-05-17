@@ -98,7 +98,7 @@ def _footer(state: TuiState) -> Text:
         style = THEME.warning_fg if hold_status == "armed" else THEME.graph_text
         text_line.append(f"h hold:{hold_status}  ", style=style)
     text_line.append(
-        "1 overview  2 inspector  3 hitl  / filter  h hold  E summary  S stage  A apply  ? help  q quit",
+        "1 overview  2 inspector  3 hitl  / filter  h hold  d diff  E summary  S stage  A apply  ? help  q quit",
         style=THEME.graph_text,
     )
     return text_line
@@ -175,6 +175,8 @@ def _overlay_size(state: TuiState) -> int:
         if detail is not None and detail.kind == "raw":
             return 18
         return 14
+    if state.overlay == "hitl_diff":
+        return 18
     return 5
 
 
@@ -1065,19 +1067,26 @@ def _hitl_panel(state: TuiState) -> Panel:
             _value(str(integer(review.get("saved_recipe_count"))), THEME.graph_text),
         ),
     )
-    return _panel(
-        Group(
-            header,
-            _hitl_decision_panel(review),
-            _hitl_blocks_table(state),
-            _block_detail_panel(state),
+    sections: list[RenderableType] = [
+        header,
+        _hitl_decision_panel(review),
+        _hitl_blocks_table(state),
+    ]
+    if _block_diff_visible(state):
+        sections.append(_block_diff_panel(state))
+    sections.append(_block_detail_panel(state))
+    sections.extend(
+        [
             _action_preview_panel(state),
             Text(
-                "j/k block  e expand  Space cycle  f/s/v/m/t depth  o omit  p pin  r reset  "
+                "j/k block  d full diff  e expand  Space cycle  f/s/v/m/t depth  o omit  p pin  r reset  "
                 "P preview  E summary  C/R candidate  W save  S stage  A apply  D discard",
                 style=THEME.graph_text,
             ),
-        ),
+        ]
+    )
+    return _panel(
+        Group(*sections),
         title="hitl assembly editor",
         border_style=THEME.traffic_box,
     )
@@ -1247,6 +1256,137 @@ def _block_detail_panel(state: TuiState) -> Panel:
     return _panel(Group(*lines), title="selected block", border_style=THEME.context_box)
 
 
+def _block_diff_panel(state: TuiState) -> Panel:
+    selected = _selected_hitl_block_row(state)
+    detail = as_dict(state.snapshot_data.get("block_detail"))
+    before_depth = _base_depth_for_diff(state, selected)
+    after_depth = state.effective_block_depth(selected)
+    costs = as_dict(selected.get("token_cost_by_depth")) or as_dict(
+        detail.get("token_cost_by_depth")
+    )
+    before_tokens = _diff_depth_tokens(costs, before_depth, selected.get("tokens"))
+    after_tokens = _diff_depth_tokens(costs, after_depth, selected.get("tokens"))
+    before_text = _text_for_depth(selected, detail, before_depth)
+    after_text = _text_for_depth(selected, detail, after_depth)
+    delta = after_tokens - before_tokens
+    delta_style = THEME.proc_misc if delta <= 0 else THEME.warning_fg
+    lines = [
+        Text.assemble(
+            _label("change"),
+            _value(f"{before_depth} -> {after_depth}", THEME.assembly_box),
+            _muted("  tokens "),
+            tokens(before_tokens),
+            _muted(" -> "),
+            tokens(after_tokens),
+            _muted("  delta "),
+            _value(f"{delta:+d}", delta_style),
+        ),
+        _diff_text(before_text, after_text),
+    ]
+    return _panel(Group(*lines), title="block diff", border_style=THEME.compression_box)
+
+
+def _block_diff_visible(state: TuiState) -> bool:
+    selected = _selected_hitl_block_row(state)
+    if not selected:
+        return False
+    before_depth = _base_depth_for_diff(state, selected)
+    after_depth = state.effective_block_depth(selected)
+    return before_depth != after_depth
+
+
+def _base_depth_for_diff(state: TuiState, block: dict[str, Any]) -> str:
+    draft = state.active_draft()
+    atom_ids = _resolved_atom_ids(block)
+    if draft is not None and atom_ids:
+        depths = {
+            draft.base_depth_by_block.get(atom_id, _base_depth(block)) for atom_id in atom_ids
+        }
+        if len(depths) == 1:
+            return next(iter(depths))
+        return "mixed"
+    return _base_depth(block)
+
+
+def _diff_depth_tokens(costs: dict[str, Any], depth: str, fallback: object) -> int:
+    if depth == "mixed":
+        return integer(fallback)
+    value = costs.get(depth)
+    if value is None and depth == "omit":
+        return 0
+    if value is None:
+        value = costs.get("full", fallback)
+    return integer(value)
+
+
+def _text_for_depth(block: dict[str, Any], detail: dict[str, Any], depth: str) -> str:
+    if depth == "mixed":
+        return "Mixed depth selection. Expand the episode to inspect per-atom changes."
+    depth_texts = as_dict(detail.get("depth_texts"))
+    raw = depth_texts.get(depth)
+    if isinstance(raw, str) and raw.strip():
+        return raw
+    if depth == "full":
+        return str(
+            detail.get("source_text")
+            or block.get("source_text")
+            or block.get("gist")
+            or detail.get("gist")
+            or ""
+        )
+    if depth == "summary":
+        summary = _summary_text_for_display(detail)
+        return f"[ctxpress summary]\n{summary}" if summary else "[summary unavailable]"
+    if depth == "preview":
+        return str(block.get("gist") or detail.get("gist") or "[preview unavailable]")
+    if depth == "metadata":
+        return (
+            f"[ctxpress metadata: block={_block_id(block) or detail.get('block_id')}, "
+            f"kind={block.get('kind') or detail.get('kind')}, tokens={block.get('tokens') or 0}]"
+        )
+    if depth == "stub":
+        return f"[ctxpress stub: block={_block_id(block) or detail.get('block_id')}]"
+    if depth == "omit":
+        return "[omitted from provider payload]"
+    return ""
+
+
+def _summary_text_for_display(detail: dict[str, Any]) -> str:
+    artifacts = as_list(detail.get("summary_artifacts"))
+    for artifact in artifacts:
+        row = as_dict(artifact)
+        text_value = str(row.get("summary_text") or "").strip()
+        if text_value:
+            return text_value
+    return str(detail.get("summary_text") or "").strip()
+
+
+def _diff_text(before: str, after: str) -> Text:
+    before = before.strip()
+    after = after.strip()
+    if before == after:
+        return Text("unchanged", style=THEME.graph_text)
+    output = Text()
+    for line in _snippet_lines(before, 4):
+        output.append("- ", style=THEME.hi_fg)
+        output.append(clip(line, 112), style=THEME.hi_fg)
+        output.append("\n")
+    for line in _snippet_lines(after, 4):
+        output.append("+ ", style=THEME.proc_misc)
+        output.append(clip(line, 112), style=THEME.proc_misc)
+        output.append("\n")
+    return output
+
+
+def _snippet_lines(value: str, limit: int) -> list[str]:
+    lines = [line.strip() for line in value.splitlines() if line.strip()]
+    if not lines:
+        return ["[empty]"]
+    if len(lines) <= limit:
+        return lines
+    return [*lines[: limit - 1], f"... {len(lines) - limit + 1} more lines"]
+
+
 def _action_preview_panel(state: TuiState) -> Panel:
     draft = state.active_draft()
     if draft is not None and draft.last_preview is not None:
@@ -1324,7 +1464,7 @@ def _overlay(state: TuiState) -> Panel | None:
             Text(
                 "Keys: j/k conversations or inspector blocks, ,/. turns, j/k blocks in HITL, tab screen, "
                 "w/b/r/a inspector views, e expand/collapse, Space/f/s/v/m/t edit depth, "
-                "g full gist, m full messages, t full tree, f full raw, o omit, p pin, P preview, Enter release or "
+                "d full diff, g full gist, m full messages, t full tree, f full raw, o omit, p pin, P preview, Enter release or "
                 "expand block, E edit summary, C confirm candidate, R reject candidate, "
                 "W save recipe, S stage, A apply staged, D discard staged, h toggle hold-next, u use-auto, "
                 "x fallback-transparent, / filter."
@@ -1347,6 +1487,8 @@ def _overlay(state: TuiState) -> Panel | None:
         )
     if state.overlay == "inspector_detail" and state.inspector_detail_overlay is not None:
         return _inspector_detail_overlay(state)
+    if state.overlay == "hitl_diff" and state.hitl_diff_overlay is not None:
+        return _hitl_diff_overlay(state)
     if state.overlay == "filter":
         return _panel(
             Text(f"filter: {state.filter_text}"),
@@ -1446,6 +1588,114 @@ def _inspector_detail_overlay(state: TuiState) -> Panel:
         title=f"full {kind} {clip(block_id, 32)} {start + 1}-{end}/{max(1, len(lines))}",
         border_style=THEME.assembly_box,
     )
+
+
+def _hitl_diff_overlay(state: TuiState) -> Panel:
+    overlay = state.hitl_diff_overlay
+    block = _hitl_block_for_overlay(state, overlay.block_id if overlay is not None else "")
+    detail = as_dict(state.snapshot_data.get("block_detail"))
+    before_depth = _base_depth_for_diff(state, block)
+    after_depth = state.effective_block_depth(block)
+    costs = as_dict(block.get("token_cost_by_depth")) or as_dict(detail.get("token_cost_by_depth"))
+    before_tokens = _diff_depth_tokens(costs, before_depth, block.get("tokens"))
+    after_tokens = _diff_depth_tokens(costs, after_depth, block.get("tokens"))
+    before_text = _text_for_depth(block, detail, before_depth)
+    after_text = _text_for_depth(block, detail, after_depth)
+    before_lines = before_text.splitlines() or [""]
+    after_lines = after_text.splitlines() or [""]
+    total_lines = max(len(before_lines), len(after_lines), 1)
+    visible_lines = 10
+    scroll = overlay.scroll if overlay is not None else 0
+    start = 0 if total_lines <= visible_lines else max(0, min(scroll, total_lines - visible_lines))
+    end = min(total_lines, start + visible_lines)
+    if overlay is not None:
+        overlay.scroll = start
+    header = Text.assemble(
+        _label("change"),
+        _value(f"{before_depth} -> {after_depth}", THEME.assembly_box),
+        _muted("  tokens "),
+        tokens(before_tokens),
+        _muted(" -> "),
+        tokens(after_tokens),
+        _muted("  delta "),
+        _value(
+            f"{after_tokens - before_tokens:+d}",
+            THEME.proc_misc if after_tokens <= before_tokens else THEME.warning_fg,
+        ),
+    )
+    hints = Text()
+    if total_lines > visible_lines:
+        if start > 0:
+            hints.append("^ more above  ", style=THEME.warning_fg)
+        if end < total_lines:
+            hints.append("v more below  ", style=THEME.warning_fg)
+    hints.append("j/k scroll  PgUp/PgDn page  Esc close", style=THEME.graph_text)
+    body = Group(
+        header,
+        _side_by_side_diff_table(
+            before_depth,
+            after_depth,
+            before_lines,
+            after_lines,
+            start=start,
+            end=end,
+        ),
+        hints,
+    )
+    return _panel(
+        body,
+        title=f"full block diff {clip(_block_id(block), 32)} {start + 1}-{end}/{total_lines}",
+        border_style=THEME.compression_box,
+    )
+
+
+def _hitl_block_for_overlay(state: TuiState, block_id: str) -> dict[str, Any]:
+    for block in [*state.hitl_blocks(), *state.all_hitl_blocks()]:
+        row = as_dict(block)
+        if _block_id(row) == block_id:
+            return row
+    return _selected_hitl_block_row(state)
+
+
+def _side_by_side_diff_table(
+    before_depth: str,
+    after_depth: str,
+    before_lines: list[str],
+    after_lines: list[str],
+    *,
+    start: int,
+    end: int,
+) -> Table:
+    table = Table(box=box.SIMPLE, expand=True, show_lines=False)
+    table.add_column(
+        f"original:{before_depth}",
+        ratio=1,
+        min_width=20,
+        overflow="ellipsis",
+        no_wrap=True,
+    )
+    table.add_column(
+        f"modified:{after_depth}",
+        ratio=1,
+        min_width=20,
+        overflow="ellipsis",
+        no_wrap=True,
+    )
+    for index in range(start, end):
+        table.add_row(
+            _diff_cell(index, before_lines, "-", THEME.hi_fg),
+            _diff_cell(index, after_lines, "+", THEME.proc_misc),
+        )
+    return table
+
+
+def _diff_cell(index: int, lines: list[str], marker: str, style: str) -> Text:
+    if index >= len(lines):
+        return Text("")
+    output = Text()
+    output.append(f"{index + 1:>4} {marker} ", style=THEME.graph_text)
+    output.append(lines[index] or " ", style=style)
+    return output
 
 
 def _scrollable_overlay_text(
@@ -1675,6 +1925,18 @@ def _hitl_block_label(state: TuiState, row: dict[str, Any]) -> str:
 
 def _block_id(row: dict[str, Any]) -> str:
     return str(row.get("block_id") or "")
+
+
+def _base_depth(row: dict[str, Any]) -> str:
+    return str(row.get("selected_depth") or row.get("depth") or "full")
+
+
+def _resolved_atom_ids(row: dict[str, Any]) -> list[str]:
+    atoms = as_list(row.get("resolved_atom_ids")) or as_list(row.get("atom_ids"))
+    if atoms:
+        return [str(atom_id) for atom_id in atoms]
+    block_id = _block_id(row)
+    return [block_id] if block_id else []
 
 
 def _ratio(numerator: object, denominator: object) -> float:
