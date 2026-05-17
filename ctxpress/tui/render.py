@@ -565,6 +565,11 @@ def _turns_table(state: TuiState, *, limit: int = 4, compact: bool = False) -> T
 
 
 def _turn_kind_label(row: dict[str, Any]) -> str:
+    node_type = str(row.get("turn_node_type") or "")
+    if node_type == "user_turn":
+        return "sub" if row.get("lineage_role") == "child" else "user"
+    if node_type == "model_call":
+        return "call"
     if row.get("lineage_role") == "child":
         return "sub"
     if row.get("has_child_turns"):
@@ -579,12 +584,18 @@ def _turn_kind_label(row: dict[str, Any]) -> str:
 
 def _turn_tree_label(state: TuiState, row: dict[str, Any]) -> str:
     summary = str(row.get("summary") or row.get("request_id") or "")
+    node_type = str(row.get("turn_node_type") or "")
+    if node_type == "user_turn" and int(row.get("model_call_count") or 0) > 1:
+        summary = f"{summary} ({int(row.get('model_call_count') or 0)} calls)"
+    elif node_type == "model_call" and row.get("model_call_index"):
+        summary = f"call {int(row.get('model_call_index') or 0)}: {summary}"
     depth = int(row.get("tree_depth") or 0)
     has_tree_marker = bool(row.get("has_child_turns") or depth or row.get("lineage_role"))
     if not has_tree_marker:
         return clip(summary, 42)
     if row.get("has_child_turns"):
-        marker = "▸" if str(row.get("request_id") or "") in state.collapsed_turn_nodes else "▾"
+        node_id = str(row.get("node_id") or row.get("request_id") or row.get("turn_id") or "")
+        marker = "▸" if node_id in state.collapsed_turn_nodes else "▾"
     elif depth:
         marker = "└"
     else:

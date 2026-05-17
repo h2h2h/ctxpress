@@ -1499,6 +1499,90 @@ def test_conversations_task_lineage_merges_child():
     assert parent["children"][0]["lineage_role"] == "child"
 
 
+def test_tui_turn_tree_groups_model_calls_by_current_user_message():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    question = "该项目有哪些地方引入了额外的 LLM 调用"
+    tool_def = [{"type": "function", "function": {"name": "grep", "parameters": {}}}]
+    raw_1 = {
+        "model": "deepseek-chat",
+        "tools": tool_def,
+        "messages": [{"role": "user", "content": question}],
+    }
+    raw_2 = {
+        "model": "deepseek-chat",
+        "tools": tool_def,
+        "messages": [
+            {"role": "user", "content": question},
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {"type": "function", "function": {"name": "grep", "arguments": "{}"}}
+                ],
+            },
+            {"role": "tool", "tool_call_id": "grep_1", "content": "Found 34 matches"},
+        ],
+    }
+    raw_3 = {
+        "model": "deepseek-chat",
+        "tools": tool_def,
+        "messages": [
+            {"role": "user", "content": question},
+            {"role": "assistant", "tool_calls": []},
+            {"role": "tool", "tool_call_id": "grep_1", "content": "Found 34 matches"},
+            {"role": "assistant", "tool_calls": []},
+            {"role": "tool", "tool_call_id": "grep_2", "content": "Found 10 matches"},
+        ],
+    }
+    raw_4 = {
+        "model": "deepseek-chat",
+        "tools": tool_def,
+        "messages": [
+            {"role": "user", "content": question},
+            {"role": "assistant", "tool_calls": []},
+            {"role": "tool", "tool_call_id": "grep_1", "content": "Found 34 matches"},
+            {"role": "assistant", "tool_calls": []},
+            {"role": "tool", "tool_call_id": "grep_2", "content": "Found 10 matches"},
+            {"role": "assistant", "tool_calls": []},
+            {"role": "tool", "tool_call_id": "read_1", "content": "chat_provider.py"},
+        ],
+    }
+
+    for request_id, raw in [
+        ("call_1", raw_1),
+        ("call_2", raw_2),
+        ("call_3", raw_3),
+        ("call_4", raw_4),
+    ]:
+        _emit_turn_with_raw(store, request_id, "sess_main", raw)
+        time.sleep(0.001)
+
+    conv = c.get("/_api/conversations").json()["conversations"][0]
+    tui = c.get(f"/_api/tui/requests?selected_conversation_id={conv['conversation_id']}").json()
+    turn_tree = tui["conversations"][0]["turn_tree"]
+
+    assert len(turn_tree) == 1
+    group = turn_tree[0]
+    assert group["turn_node_type"] == "user_turn"
+    assert group["summary"] == question
+    assert group["model_call_count"] == 4
+    assert group["request_id"] == "call_4"
+    assert [child["request_id"] for child in group["children"]] == [
+        "call_1",
+        "call_2",
+        "call_3",
+        "call_4",
+    ]
+    assert [child["model_call_index"] for child in group["children"]] == [1, 2, 3, 4]
+
+
 def test_conversations_task_lineage_uses_previous_turn_as_parent():
     bus = EventBus()
     store = MemoryStore()
@@ -1556,7 +1640,8 @@ def test_conversations_task_lineage_uses_previous_turn_as_parent():
 
     tui = c.get(f"/_api/tui/requests?selected_conversation_id={conv['conversation_id']}").json()
     turn_tree = tui["conversations"][0]["turn_tree"]
-    parent = next(turn for turn in turn_tree if turn["request_id"] == "parent_r1")
+    group = next(turn for turn in turn_tree if turn.get("turn_node_type") == "user_turn")
+    parent = next(child for child in group["children"] if child["request_id"] == "parent_r1")
     assert parent["children"][0]["request_id"] == "child_r1"
     assert all(child["lineage_parent_request_id"] == "parent_r1" for child in parent["children"])
 

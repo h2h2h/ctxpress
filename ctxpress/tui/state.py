@@ -1205,7 +1205,7 @@ def _block_id(block: JsonDict | None) -> str:
 def _turn_node_id(turn: JsonDict | None) -> str:
     if not turn:
         return ""
-    return str(turn.get("request_id") or turn.get("turn_id") or "")
+    return str(turn.get("node_id") or turn.get("request_id") or turn.get("turn_id") or "")
 
 
 def _flatten_turn_tree(

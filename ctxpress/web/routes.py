@@ -2564,14 +2564,33 @@ def _tui_turn_rows_for_sessions(store, sessions: list[dict]) -> list[dict]:
         sess = store.get_session(session_id)
         if sess is None:
             continue
+        user_turn_ordinal = 0
+        previous_user_turn_key = ""
         for idx, turn in enumerate(sess.turns):
-            rows.append(_tui_turn_row(sess, turn, idx, kind_by_session.get(session_id, "unknown")))
+            raw = _get_raw_request(store, turn.request_id)
+            row = _tui_turn_row(
+                sess,
+                turn,
+                idx,
+                kind_by_session.get(session_id, "unknown"),
+                raw,
+            )
+            user_turn_key = str(row.get("user_turn_key") or "")
+            if user_turn_key:
+                if user_turn_key != previous_user_turn_key:
+                    user_turn_ordinal += 1
+                    previous_user_turn_key = user_turn_key
+                row["user_turn_ordinal"] = user_turn_ordinal
+                row["user_turn_group_id"] = f"{session_id}:{user_turn_ordinal}:{user_turn_key}"
+            else:
+                previous_user_turn_key = ""
+            rows.append(row)
     rows.sort(key=lambda r: float(r.get("timestamp") or 0), reverse=True)
     return rows
 
 
-def _tui_turn_row(sess, turn, turn_index: int, request_kind: str) -> dict:
-    return {
+def _tui_turn_row(sess, turn, turn_index: int, request_kind: str, raw: dict | None) -> dict:
+    row = {
         "turn_id": turn.request_id,
         "turn_index": turn_index,
         "request_id": turn.request_id,
@@ -2589,9 +2608,59 @@ def _tui_turn_row(sess, turn, turn_index: int, request_kind: str) -> dict:
         "started_at": turn.timestamp,
         "selected": False,
     }
+    row.update(_tui_user_turn_meta(sess.format, raw))
+    return row
+
+
+def _tui_user_turn_meta(fmt_name: str, raw: dict | None) -> dict:
+    if not isinstance(raw, dict):
+        return {}
+    from ctxpress.observe.tokens import message_to_text
+    from ctxpress.proxy.formats.detector import get_format
+
+    fmt = get_format(fmt_name)
+    raw_msgs = fmt.extract_messages(raw) if fmt else raw.get("messages", [])
+    if not isinstance(raw_msgs, list):
+        return {}
+    sys_role = fmt.system_message_role() if fmt else None
+    current: tuple[int, str] | None = None
+    for raw_index, msg in enumerate(raw_msgs):
+        if not isinstance(msg, dict):
+            continue
+        role = str(msg.get("role") or "")
+        if sys_role and role == sys_role:
+            continue
+        if role != "user" or _is_tool_result_only_user_message(msg):
+            continue
+        text, _kinds = message_to_text(msg)
+        text = text.strip()
+        if not text or text.startswith("<system-reminder>"):
+            continue
+        current = (raw_index, text)
+    if current is None:
+        return {}
+    raw_index, text = current
+    digest = hashlib.sha256(text.encode("utf-8", "ignore")).hexdigest()[:16]
+    return {
+        "user_turn_key": f"{raw_index}:{digest}",
+        "user_turn_index": raw_index,
+        "user_turn_summary": text,
+    }
+
+
+def _is_tool_result_only_user_message(msg: dict) -> bool:
+    content = msg.get("content")
+    if not isinstance(content, list) or not content:
+        return False
+    return all(isinstance(block, dict) and block.get("type") == "tool_result" for block in content)
 
 
 def _tui_turn_tree(turns: list[dict], lineage_edges: list[dict]) -> list[dict]:
+    tree = _tui_lineage_turn_tree(turns, lineage_edges)
+    return _tui_group_model_calls_by_user_turn(tree)
+
+
+def _tui_lineage_turn_tree(turns: list[dict], lineage_edges: list[dict]) -> list[dict]:
     if not lineage_edges:
         return [dict(turn) for turn in turns]
     rows_by_id = {str(turn.get("request_id")): dict(turn) for turn in turns}
@@ -2634,6 +2703,89 @@ def _tui_turn_tree(turns: list[dict], lineage_edges: list[dict]) -> list[dict]:
             continue
         tree.append(rows_by_id.get(request_id, dict(turn)))
     return tree
+
+
+def _tui_group_model_calls_by_user_turn(nodes: list[dict]) -> list[dict]:
+    prepared = []
+    for node in nodes:
+        row = dict(node)
+        children = [dict(child) for child in list(row.get("children") or [])]
+        if children:
+            row["children"] = _tui_group_model_calls_by_user_turn(children)
+        prepared.append(row)
+
+    group_counts: dict[str, int] = {}
+    group_rows: dict[str, list[dict]] = {}
+    for row in prepared:
+        key = _tui_user_turn_group_key(row)
+        if not key:
+            continue
+        group_counts[key] = group_counts.get(key, 0) + 1
+        group_rows.setdefault(key, []).append(row)
+
+    result: list[dict] = []
+    emitted: set[str] = set()
+    for row in prepared:
+        key = _tui_user_turn_group_key(row)
+        if not key or group_counts.get(key, 0) <= 1:
+            result.append(row)
+            continue
+        if key in emitted:
+            continue
+        result.append(_tui_user_turn_group_node(key, group_rows[key]))
+        emitted.add(key)
+    return result
+
+
+def _tui_user_turn_group_key(row: dict) -> str:
+    if row.get("turn_node_type") == "user_turn":
+        return ""
+    return str(row.get("user_turn_group_id") or "")
+
+
+def _tui_user_turn_group_node(group_key: str, rows: list[dict]) -> dict:
+    chronological = sorted(
+        (dict(row) for row in rows),
+        key=lambda row: (float(row.get("timestamp") or 0), int(row.get("turn_index") or 0)),
+    )
+    latest = max(
+        chronological,
+        key=lambda row: (float(row.get("timestamp") or 0), int(row.get("turn_index") or 0)),
+    )
+    first = chronological[0]
+    node_id = f"user_turn:{group_key}"
+    children = []
+    for index, row in enumerate(chronological, start=1):
+        child = dict(row)
+        child["turn_node_type"] = "model_call"
+        child["model_call_index"] = index
+        child["model_call_count"] = len(chronological)
+        child["parent_user_turn_node_id"] = node_id
+        children.append(child)
+
+    node = dict(latest)
+    node.update(
+        {
+            "node_id": node_id,
+            "turn_id": node_id,
+            "turn_node_type": "user_turn",
+            "summary": str(first.get("user_turn_summary") or latest.get("summary") or ""),
+            "tokens": sum(int(row.get("tokens") or 0) for row in chronological),
+            "cache_read_ratio": _average_cache_ratio(chronological),
+            "started_at": min(
+                float(row.get("started_at") or row.get("timestamp") or 0) for row in chronological
+            ),
+            "timestamp": max(float(row.get("timestamp") or 0) for row in chronological),
+            "model_call_count": len(chronological),
+            "children": children,
+        }
+    )
+    if all(row.get("lineage_role") == "child" for row in chronological):
+        node["lineage_role"] = "child"
+        for field in ("lineage_parent_request_id", "lineage_label", "lineage_prompt_preview"):
+            if first.get(field):
+                node[field] = first.get(field)
+    return node
 
 
 def _default_turn_id_for_conversation(conv: dict, turns: list[dict]) -> str | None:
