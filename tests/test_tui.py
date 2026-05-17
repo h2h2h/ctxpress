@@ -208,8 +208,11 @@ def test_inspector_views_render_wire_blocks_rewrite_and_raw() -> None:
 
     state.dispatch_key("b")
     blocks = _render_text(state, 120, 32)
-    assert "summary_missing" in blocks
-    assert "summary_stale" in blocks
+    assert "block map" in blocks
+    assert "20,998t" in blocks
+    assert "tokens" in blocks
+    assert "2.4k" in blocks
+    assert "8.9k" in blocks
     assert "j/k block" in blocks
 
     state.dispatch_key("j")
@@ -272,6 +275,42 @@ def test_inspector_views_render_wire_blocks_rewrite_and_raw() -> None:
     state.dispatch_key("a")
     raw = _render_text(state, 120, 32)
     assert "raw_request_unavailable" in raw
+
+
+def test_inspector_block_map_handles_many_blocks() -> None:
+    state = TuiState(demo=True, screen="inspector", inspector_view="blocks")
+    snapshot = demo_snapshot()
+    template = dict(snapshot["inspector"]["block_overlay"]["blocks"][0])
+    blocks = []
+    for idx in range(80):
+        row = dict(template)
+        row["block_id"] = f"atom:many:{idx:03d}"
+        row["title"] = f"Block {idx:03d}"
+        row["kind"] = ("tools_def", "system", "current_user", "tool_result")[idx % 4]
+        row["tokens"] = (idx + 1) * 137
+        row["selected_depth"] = "full"
+        row["summary_status"] = "ready"
+        row["cache_risk"] = "safe"
+        row["source_span_details"] = [
+            {
+                "json_path": f"/messages/{idx}",
+                "token_estimate": row["tokens"],
+                "preview": f"block {idx}",
+                "source_text": f"block {idx}",
+            }
+        ]
+        blocks.append(row)
+    snapshot["inspector"]["block_overlay"]["blocks"] = blocks
+    state.snapshot_data = snapshot
+    state.selected_inspector_block_index = 40
+
+    rendered = _render_text(state, 100, 30)
+
+    assert "block map" in rendered
+    assert "80 blocks" in rendered
+    assert "selected 41/80" in rendered
+    assert "5,617t" in rendered
+    assert "/80" in rendered
 
 
 def test_hundled_overlays_and_dangerous_action_confirmation() -> None:

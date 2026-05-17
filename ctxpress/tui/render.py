@@ -19,6 +19,10 @@ from ctxpress.tui.state import TuiState
 from ctxpress.tui.theme import APP_STYLE, THEME
 from ctxpress.tui.widgets import badge, clip, meter, pct, tokens
 
+_BLOCK_MAP_WIDTH = 44
+_BLOCK_MAP_ROWS = 6
+_BLOCK_MAP_LEGEND_ITEMS = 3
+
 
 def render_app(state: TuiState, *, width: int, height: int) -> RenderableType:
     mode = layout_mode(width, height)
@@ -691,11 +695,12 @@ def _inspector_blocks(state: TuiState, inspector: dict[str, Any]) -> RenderableT
     overlay = as_dict(inspector.get("block_overlay"))
     table = Table(box=box.SIMPLE, expand=True)
     table.add_column("", width=1)
-    table.add_column("block", ratio=2, min_width=14, overflow="ellipsis", no_wrap=True)
+    table.add_column("block", ratio=2, min_width=10, overflow="ellipsis", no_wrap=True)
     table.add_column("depth", width=7, no_wrap=True)
-    table.add_column("summary", width=15, overflow="ellipsis", no_wrap=True)
-    table.add_column("cache", width=8, overflow="ellipsis", no_wrap=True)
-    table.add_column("source", ratio=3, min_width=15, overflow="ellipsis")
+    table.add_column("tokens", width=7, justify="right", no_wrap=True)
+    table.add_column("summary", width=10, overflow="ellipsis", no_wrap=True)
+    table.add_column("cache", width=6, overflow="ellipsis", no_wrap=True)
+    table.add_column("source", ratio=3, min_width=8, overflow="ellipsis")
     blocks = state.inspector_blocks()
     start, end, selected = _window_for_selection(
         len(blocks), state.selected_inspector_block_index, 8
@@ -708,26 +713,200 @@ def _inspector_blocks(state: TuiState, inspector: dict[str, Any]) -> RenderableT
             ">" if idx == selected else " ",
             _inspector_block_label(row, expanded),
             str(row.get("selected_depth", "")),
+            tokens(row.get("tokens")),
             str(row.get("summary_status", "")),
             str(row.get("cache_risk", "")),
             _inspector_source_summary(row),
             style=style,
         )
     if not blocks:
-        table.add_row("", str(overlay.get("state", "unavailable")), "", "", "", "")
+        table.add_row("", str(overlay.get("state", "unavailable")), "", "", "", "", "")
     table.caption = "j/k block  e or Enter expand  g gist  m messages  t tree  " + _position_hint(
         start, end, len(blocks)
     )
-    if selected >= 0 and blocks:
-        selected_block = blocks[selected]
-        block_id = _block_id(selected_block)
-        if block_id in state.expanded_inspector_blocks:
-            return Group(
-                table,
-                Text(f"expanded {block_id}", style=THEME.proc_misc),
-                _inspector_block_detail(selected_block),
-            )
-    return table
+    selected_block = blocks[selected] if selected >= 0 and blocks else {}
+    selected_block_id = _block_id(selected_block)
+    selected_expanded = bool(selected_block_id in state.expanded_inspector_blocks)
+    block_map = _inspector_block_map(blocks, selected, compact=selected_expanded)
+    if selected >= 0 and blocks and selected_expanded:
+        return Group(
+            block_map,
+            table,
+            Text(f"expanded {selected_block_id}", style=THEME.proc_misc),
+            _inspector_block_detail(selected_block),
+        )
+    return Group(block_map, table)
+
+
+def _inspector_block_map(
+    blocks: list[dict[str, Any]], selected: int, *, compact: bool = False
+) -> RenderableType:
+    if not blocks:
+        return Text("block map unavailable", style=THEME.graph_text)
+    selected = max(0, min(selected, len(blocks) - 1))
+    rows = 2 if compact else _BLOCK_MAP_ROWS
+    values = [_block_tokens(row) for row in blocks]
+    total = sum(values)
+    cells = _block_map_cells(values, selected, _BLOCK_MAP_WIDTH * rows)
+    grid = _block_map_grid(cells, blocks, selected, rows=rows)
+    selected_block = blocks[selected]
+    selected_tokens = _block_tokens(selected_block)
+    header = Text.assemble(
+        _label("block map"),
+        _value(f"{len(blocks)} blocks", THEME.main_fg),
+        _muted("  total "),
+        _value(_block_token_label(total), THEME.proc_misc),
+        _muted("  selected "),
+        _value(f"{selected + 1}/{len(blocks)}", THEME.warning_fg),
+        _muted(" "),
+        _value(_block_token_label(selected_tokens), THEME.warning_fg),
+    )
+    map_text = Text()
+    for index, line in enumerate(grid):
+        map_text.append_text(line)
+        if index != len(grid) - 1:
+            map_text.append("\n")
+    if compact:
+        return Group(header, map_text)
+    return Group(header, map_text, _block_map_legend(blocks, selected, total))
+
+
+def _block_map_cells(values: list[int], selected: int, total_cells: int) -> list[int]:
+    if not values or total_cells <= 0:
+        return []
+    weights = values if sum(values) > 0 else [1 for _ in values]
+    weight_total = sum(weights)
+    exact = [(value / weight_total) * total_cells for value in weights]
+    counts = [int(value) for value in exact]
+    remaining = total_cells - sum(counts)
+    order = sorted(range(len(values)), key=lambda idx: exact[idx] - counts[idx], reverse=True)
+    for idx in order[:remaining]:
+        counts[idx] += 1
+    if len(values) <= total_cells:
+        for idx, value in enumerate(weights):
+            if value > 0 and counts[idx] == 0:
+                donor = _largest_donor(counts, protected={idx, selected})
+                if donor is None:
+                    break
+                counts[donor] -= 1
+                counts[idx] = 1
+    if 0 <= selected < len(counts) and counts[selected] == 0:
+        donor = _largest_donor(counts, protected={selected}, min_count=1)
+        if donor is not None:
+            counts[donor] -= 1
+            counts[selected] = 1
+    diff = total_cells - sum(counts)
+    if diff > 0:
+        counts[selected if 0 <= selected < len(counts) else 0] += diff
+    elif diff < 0:
+        for _ in range(abs(diff)):
+            donor = _largest_donor(counts, protected={selected})
+            if donor is None:
+                break
+            counts[donor] -= 1
+    return counts
+
+
+def _largest_donor(counts: list[int], *, protected: set[int], min_count: int = 2) -> int | None:
+    candidates = [
+        idx for idx, count in enumerate(counts) if idx not in protected and count >= min_count
+    ]
+    if not candidates:
+        return None
+    return max(candidates, key=lambda idx: counts[idx])
+
+
+def _block_map_grid(
+    cells: list[int], blocks: list[dict[str, Any]], selected: int, *, rows: int
+) -> list[Text]:
+    flat: list[int] = []
+    for idx, count in enumerate(cells):
+        flat.extend([idx] * max(0, count))
+    target = _BLOCK_MAP_WIDTH * rows
+    if len(flat) < target:
+        flat.extend([-1] * (target - len(flat)))
+    lines: list[Text] = []
+    for row_index in range(rows):
+        row = Text()
+        start = row_index * _BLOCK_MAP_WIDTH
+        row_cells = flat[start : start + _BLOCK_MAP_WIDTH]
+        cursor = 0
+        while cursor < len(row_cells):
+            block_index = row_cells[cursor]
+            end = cursor + 1
+            while end < len(row_cells) and row_cells[end] == block_index:
+                end += 1
+            width = end - cursor
+            if block_index < 0:
+                row.append("░" * width, style=THEME.meter_bg)
+            else:
+                char = "▓" if block_index == selected else "█"
+                row.append(
+                    char * width,
+                    style=_block_map_style(blocks[block_index], block_index == selected),
+                )
+            cursor = end
+        lines.append(row)
+    return lines
+
+
+def _block_map_legend(blocks: list[dict[str, Any]], selected: int, total: int) -> Text:
+    count = len(blocks)
+    start, end, _ = _window_for_selection(count, selected, _BLOCK_MAP_LEGEND_ITEMS)
+    legend = Text("legend ", style=THEME.graph_text)
+    for idx in range(start, end):
+        if idx > start:
+            legend.append("  ", style=THEME.graph_text)
+        row = blocks[idx]
+        style = _block_map_style(row, idx == selected)
+        legend.append("■ ", style=style)
+        label = _block_map_label(row, 14 if count > _BLOCK_MAP_LEGEND_ITEMS else 18)
+        legend.append(f"{idx + 1}:{label} {_block_token_label(_block_tokens(row))}", style=style)
+    if end < count:
+        legend.append(f"  +{count - end} after", style=THEME.graph_text)
+    if start > 0:
+        legend.append(f"  {start} before", style=THEME.graph_text)
+    return legend
+
+
+def _block_map_style(row: dict[str, Any], selected: bool = False) -> str:
+    if selected:
+        return f"bold {THEME.warning_fg}"
+    kind = " ".join(
+        str(value or "").lower()
+        for value in (
+            row.get("kind"),
+            row.get("episode_kind"),
+            row.get("block_type"),
+            row.get("title"),
+            row.get("block_id"),
+        )
+    )
+    if "tool" in kind and "result" not in kind:
+        return "#b47cff"
+    if "system" in kind:
+        return "#70a8ff"
+    if "result" in kind or "output" in kind:
+        return THEME.warning_fg
+    if "file" in kind or "code" in kind:
+        return "#2fc7d3"
+    if "assistant" in kind:
+        return "#7fd7ff"
+    if "user" in kind or "message" in kind or "history" in kind or "current" in kind:
+        return THEME.proc_misc
+    return THEME.main_fg
+
+
+def _block_map_label(row: dict[str, Any], width: int) -> str:
+    return clip(row.get("title") or row.get("kind") or row.get("block_id") or "block", width)
+
+
+def _block_tokens(row: dict[str, Any]) -> int:
+    return max(0, integer(row.get("tokens")))
+
+
+def _block_token_label(value: int) -> str:
+    return f"{value:,}t"
 
 
 def _inspector_rewrite(inspector: dict[str, Any]) -> RenderableType:
@@ -1392,7 +1571,7 @@ def _detail_preview_text(value: str) -> str:
     return value if len(value) <= 260 else clip(value, 260)
 
 
-def _inline_tree_lines(lines: list[str], limit: int = 8) -> list[str]:
+def _inline_tree_lines(lines: list[str], limit: int = 6) -> list[str]:
     if len(lines) <= limit:
         return lines
     return [*lines[:limit], f"... +{len(lines) - limit} more"]
