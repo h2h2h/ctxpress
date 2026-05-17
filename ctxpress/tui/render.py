@@ -509,7 +509,7 @@ def _requests_panel(state: TuiState, *, limit: int, compact: bool = False) -> Pa
             clip(row.get("summary") or row.get("conversation_id") or row.get("request_id"), 42),
         ]
         if not compact:
-            cells.append(_start_date(row))
+            cells.append(_activity_date(row) if has_conversations else _start_date(row))
         cells.append(str(row.get("state", "")))
         if not compact:
             cells.extend(
@@ -615,6 +615,43 @@ def _start_date(row: dict[str, Any]) -> str:
     if timestamp <= 0:
         return "-"
     return datetime.fromtimestamp(timestamp).strftime("%m-%d %H:%M")
+
+
+def _activity_date(row: dict[str, Any]) -> str:
+    timestamp = _activity_timestamp(row)
+    if timestamp <= 0:
+        return "-"
+    return datetime.fromtimestamp(timestamp).strftime("%m-%d %H:%M")
+
+
+def _activity_timestamp(row: dict[str, Any]) -> float:
+    for key in ("last_seen", "timestamp"):
+        try:
+            value = float(row.get(key) or 0.0)
+        except (TypeError, ValueError):
+            value = 0.0
+        if value > 0:
+            return value
+    turns = as_list(row.get("turns"))
+    values = []
+    for turn in turns:
+        turn_row = as_dict(turn)
+        try:
+            value = float(turn_row.get("timestamp") or turn_row.get("started_at") or 0.0)
+        except (TypeError, ValueError):
+            value = 0.0
+        if value > 0:
+            values.append(value)
+    if values:
+        return max(values)
+    for key in ("started_at", "first_seen"):
+        try:
+            value = float(row.get(key) or 0.0)
+        except (TypeError, ValueError):
+            value = 0.0
+        if value > 0:
+            return value
+    return 0.0
 
 
 def _start_timestamp(row: dict[str, Any]) -> float:

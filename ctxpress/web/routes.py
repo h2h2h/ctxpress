@@ -2508,6 +2508,7 @@ def _tui_conversations(store, flat_rows: list[dict]) -> list[dict]:
                 "selected_turn_id": selected_turn_id,
                 "summary": _conversation_summary(conv, turns),
                 "started_at": conv.get("first_seen") or _conversation_started_at(turns),
+                "last_seen": conv.get("last_seen") or _conversation_sort_value({"turns": turns}),
                 "selected": False,
             }
         )
@@ -2537,6 +2538,7 @@ def _tui_conversations(store, flat_rows: list[dict]) -> list[dict]:
                 "selected_turn_id": row.get("request_id"),
                 "summary": row.get("summary") or row.get("request_id") or "",
                 "started_at": turn_row.get("started_at") or turn_row.get("timestamp") or 0,
+                "last_seen": turn_row.get("timestamp") or turn_row.get("started_at") or 0,
                 "selected": False,
             }
             conversations.insert(0, conv)
@@ -2549,6 +2551,10 @@ def _tui_conversations(store, flat_rows: list[dict]) -> list[dict]:
             conv["tokens"] += int(row.get("tokens") or 0)
         conv["state"] = "hitl_pending"
         conv["selected_turn_id"] = row.get("request_id")
+        conv["last_seen"] = max(
+            float(conv.get("last_seen") or 0),
+            float(row.get("timestamp") or row.get("started_at") or 0),
+        )
     conversations.sort(
         key=lambda c: (c.get("state") == "hitl_pending", _conversation_sort_value(c)),
         reverse=True,
@@ -2566,6 +2572,7 @@ def _tui_turn_rows_for_sessions(store, sessions: list[dict]) -> list[dict]:
             continue
         user_turn_ordinal = 0
         previous_user_turn_key = ""
+        previous_user_turn_message_count = 0
         for idx, turn in enumerate(sess.turns):
             raw = _get_raw_request(store, turn.request_id)
             row = _tui_turn_row(
@@ -2577,13 +2584,20 @@ def _tui_turn_rows_for_sessions(store, sessions: list[dict]) -> list[dict]:
             )
             user_turn_key = str(row.get("user_turn_key") or "")
             if user_turn_key:
-                if user_turn_key != previous_user_turn_key:
+                message_count = int(row.get("user_turn_message_count") or 0)
+                if user_turn_key != previous_user_turn_key or (
+                    message_count > 0
+                    and previous_user_turn_message_count > 0
+                    and message_count <= previous_user_turn_message_count
+                ):
                     user_turn_ordinal += 1
-                    previous_user_turn_key = user_turn_key
+                previous_user_turn_key = user_turn_key
+                previous_user_turn_message_count = message_count
                 row["user_turn_ordinal"] = user_turn_ordinal
                 row["user_turn_group_id"] = f"{session_id}:{user_turn_ordinal}:{user_turn_key}"
             else:
                 previous_user_turn_key = ""
+                previous_user_turn_message_count = 0
             rows.append(row)
     rows.sort(key=lambda r: float(r.get("timestamp") or 0), reverse=True)
     return rows
@@ -2644,6 +2658,7 @@ def _tui_user_turn_meta(fmt_name: str, raw: dict | None) -> dict:
     return {
         "user_turn_key": f"{raw_index}:{digest}",
         "user_turn_index": raw_index,
+        "user_turn_message_count": len(raw_msgs),
         "user_turn_summary": text,
     }
 

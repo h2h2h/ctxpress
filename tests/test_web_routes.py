@@ -1583,6 +1583,33 @@ def test_tui_turn_tree_groups_model_calls_by_current_user_message():
     assert [child["model_call_index"] for child in group["children"]] == [1, 2, 3, 4]
 
 
+def test_tui_turn_tree_does_not_group_repeated_independent_prompts():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    raw = {
+        "model": "deepseek-chat",
+        "messages": [{"role": "user", "content": "hello"}],
+    }
+
+    for request_id in ("hello_1", "hello_2", "hello_3"):
+        _emit_turn_with_raw(store, request_id, "sess_main", raw)
+        time.sleep(0.001)
+
+    conv = c.get("/_api/conversations").json()["conversations"][0]
+    tui = c.get(f"/_api/tui/requests?selected_conversation_id={conv['conversation_id']}").json()
+    turn_tree = tui["conversations"][0]["turn_tree"]
+
+    assert [turn["request_id"] for turn in turn_tree] == ["hello_3", "hello_2", "hello_1"]
+    assert all(turn.get("turn_node_type") != "user_turn" for turn in turn_tree)
+
+
 def test_conversations_task_lineage_uses_previous_turn_as_parent():
     bus = EventBus()
     store = MemoryStore()
@@ -3339,6 +3366,7 @@ async def test_tui_requests_prioritize_active_pending_review(hitl_client):
             assert data["requests"][1]["request_id"] == "done1"
             assert data["requests"][1]["started_at"] > 0
             assert data["conversations"][0]["started_at"] > 0
+            assert data["conversations"][0]["last_seen"] > 0
             assert data["conversations"][0]["turns"][0]["started_at"] > 0
 
             review_response = await ac.get("/_api/tui/hitl-review/pending_tui")

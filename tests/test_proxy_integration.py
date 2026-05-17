@@ -798,6 +798,66 @@ def test_parse_failure_latch_not_consumed(hitl_proxy):
     assert r2.json()["status"] == "armed"
 
 
+def test_hold_next_skips_auxiliary_title_request(hitl_proxy):
+    ctx = hitl_proxy
+    proxy_url = ctx["proxy_url"]
+    _arm_latch(proxy_url)
+
+    aux_body = json.dumps(
+        {
+            "model": "mimo-v2.5-pro",
+            "messages": [
+                {"role": "system", "content": "You are a title generator."},
+                {"role": "user", "content": "Generate a title for this conversation:"},
+                {"role": "user", "content": "你是谁"},
+            ],
+            "max_tokens": 16,
+        }
+    ).encode("utf-8")
+
+    r = httpx.post(
+        proxy_url + "/v1/chat/completions",
+        content=aux_body,
+        headers={"content-type": "application/json"},
+        timeout=10.0,
+    )
+    assert r.status_code == 200
+    assert ctx["rec"].bodies[-1] == aux_body
+    assert httpx.get(proxy_url + "/_api/hitl/pending", timeout=5.0).json()["pending"] == []
+    assert httpx.get(proxy_url + "/_api/hitl/hold-next", timeout=5.0).json()["status"] == "armed"
+
+    main_body = json.dumps(
+        {
+            "model": "mimo-v2.5-pro",
+            "messages": [{"role": "user", "content": "你是谁"}],
+            "max_tokens": 16,
+        }
+    ).encode("utf-8")
+    t_done = threading.Event()
+    result = [None]
+
+    def _send_main():
+        result[0] = httpx.post(
+            proxy_url + "/v1/chat/completions",
+            content=main_body,
+            headers={"content-type": "application/json"},
+            timeout=10.0,
+        )
+        t_done.set()
+
+    threading.Thread(target=_send_main, daemon=True).start()
+    rid = _get_pending_request_id(proxy_url)
+    assert rid is not None, "manual hold should apply to the next non-auxiliary request"
+    assert httpx.get(proxy_url + "/_api/hitl/hold-next", timeout=5.0).json()["status"] == "disarmed"
+
+    release_r = httpx.post(proxy_url + f"/_api/hitl/{rid}/use-auto", timeout=5.0)
+    assert release_r.status_code == 200
+    t_done.wait(timeout=5.0)
+    assert result[0] is not None
+    assert result[0].status_code == 200
+    assert json.loads(ctx["rec"].bodies[-1]) == json.loads(main_body)
+
+
 def test_openai_synthetic_hold_release(hitl_proxy):
     ctx = hitl_proxy
     _arm_latch(ctx["proxy_url"])

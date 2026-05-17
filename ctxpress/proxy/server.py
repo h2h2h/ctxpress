@@ -33,7 +33,7 @@ from ctxpress.observe.tokens import build_counter
 from ctxpress.proxy.formats import detect_format
 from ctxpress.proxy.formats.base import PayloadFormat
 from ctxpress.proxy.keepalive import build_keepalive_frame
-from ctxpress.proxy.session import identify_session
+from ctxpress.proxy.session import classify_request, identify_session
 from ctxpress.proxy.sse import SSEParser, UsageAccumulator
 from ctxpress.proxy.upstream import (
     UPSTREAM_OVERRIDE_HEADER,
@@ -266,7 +266,11 @@ async def _dispatch(
         from ctxpress.budget import context_window_for_model
 
         context_window = context_window_for_model(model, config.context_window)
-        manual_hold = latch is not None and latch.consume() is not None
+        manual_hold = (
+            latch is not None
+            and _manual_hold_eligible(parsed, fmt)
+            and latch.consume() is not None
+        )
         threshold_hold = False
         if context_window > 0:
             usage_ratio = analysis.total_tokens / context_window
@@ -1267,6 +1271,16 @@ def _empty_analysis() -> PayloadAnalysis:
         cache_hint=CacheHint(),
         tool_count=0,
     )
+
+
+def _manual_hold_eligible(parsed: dict, fmt: PayloadFormat) -> bool:
+    """Return whether a request should consume the manual hold-next latch."""
+    try:
+        request_kind, _ = classify_request(parsed, fmt)
+    except Exception:
+        _log.exception("request classification failed during manual HITL check")
+        return True
+    return request_kind != "auxiliary"
 
 
 def _looks_like_json(body: bytes) -> bool:

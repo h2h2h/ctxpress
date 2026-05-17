@@ -121,6 +121,43 @@ def test_conversation_panel_separates_turn_selection() -> None:
     assert state.selected_request_id() == "req_demo_fallback"
 
 
+def test_conversation_date_uses_recent_activity_not_original_start() -> None:
+    state = TuiState(demo=True)
+    state.snapshot_data = {
+        "overview": {"proxy": {"status": "running"}, "counters": {}, "summary_workers": {}},
+        "context_cache": {"window": {}, "cache": {}, "mix": {}, "outside": {}},
+        "health": {"status": "ok"},
+        "requests": {
+            "selected_conversation_id": "conv_long",
+            "conversations": [
+                {
+                    "conversation_id": "conv_long",
+                    "summary": "Long running client session",
+                    "state": "completed",
+                    "started_at": 1778120488.467872,
+                    "total_turns": 24,
+                    "turns": [
+                        {
+                            "request_id": "turn_latest",
+                            "summary": "recent",
+                            "timestamp": 1778990579.9589472,
+                            "started_at": 1778990579.9589472,
+                        }
+                    ],
+                    "model": "mimo-v2.5-pro",
+                    "tokens": 510,
+                    "cache_read_ratio": 0.0,
+                }
+            ],
+        },
+    }
+
+    rendered = _render_text(state, 140, 40)
+
+    assert "05-17 12:02" in rendered
+    assert "05-07 10:21" not in rendered
+
+
 def test_compact_request_panel_uses_extra_height_for_turns() -> None:
     state = TuiState(demo=True, screen="inspector")
     snapshot = demo_snapshot()
