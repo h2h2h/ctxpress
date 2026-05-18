@@ -180,11 +180,19 @@ Completion:
 Use this for the full HITL rewrite discussed in
 `docs/hitl-assembly-ux-plan.md`. This goal crosses backend, compiler, store/API,
 and TUI work. It should usually run on a dedicated branch such as
-`codex/hitl-context-ide`.
+`codex/hitl-context-ide`. Create or switch to that branch before implementation.
 
 ```text
 /goal
 You are the HITL Context IDE implementation agent for ctxpress.
+
+Before changing code:
+1. Confirm the worktree has no unrelated uncommitted changes.
+2. Create or switch to the dedicated goal branch:
+   - If missing: git switch -c codex/hitl-context-ide
+   - If present:  git switch codex/hitl-context-ide
+3. Do not implement this goal on codex/tui-full, main, or any unrelated branch
+   unless the user explicitly approves a different branch.
 
 Read, in order:
 1. AGENTS.md

@@ -30,6 +30,21 @@ physical payload while preserving chronology and cache by default.
 
 ## 2. Required Reading
 
+Before reading and implementation, switch to the dedicated goal branch:
+
+```bash
+git switch -c codex/hitl-context-ide
+```
+
+If `codex/hitl-context-ide` already exists, use:
+
+```bash
+git switch codex/hitl-context-ide
+```
+
+Do not run this full implementation goal on `codex/tui-full`, `main`, or another
+unrelated branch unless the user explicitly instructs otherwise.
+
 At goal start, read in order:
 
 ```text
@@ -270,6 +285,9 @@ until the full acceptance checklist is complete.
 
 Initialize `.codex-goal/` from templates and create a checklist before code
 changes.
+
+Confirm the working branch is `codex/hitl-context-ide` or another explicit
+user-approved goal branch before implementation starts.
 
 Checklist rows must include at least:
 

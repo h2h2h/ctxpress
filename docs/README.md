@@ -91,15 +91,16 @@ For the HITL Context IDE rewrite:
 
 1. `../AGENTS.md`
 2. `../AGENTS.override.md` when present
-3. `agents/architecture-agent.md`
-4. `agents/tui-agent.md`
-5. `hitl-assembly-ux-plan.md`
-6. `hitl-context-ide-implementation-guide.md`
-7. `context-observation-compression-assembly-design.md`
-8. `assembly-lego-editor-design.md`
-9. `rfc/0005-contract-freeze-architecture-tui.md`
-10. `rfc/0006-m6-semantic-feedback-staged-plans.md`
-11. Current backend HITL routes, compiler/materializer, store, and TUI code
+3. Create or switch to `codex/hitl-context-ide`
+4. `agents/architecture-agent.md`
+5. `agents/tui-agent.md`
+6. `hitl-assembly-ux-plan.md`
+7. `hitl-context-ide-implementation-guide.md`
+8. `context-observation-compression-assembly-design.md`
+9. `assembly-lego-editor-design.md`
+10. `rfc/0005-contract-freeze-architecture-tui.md`
+11. `rfc/0006-m6-semantic-feedback-staged-plans.md`
+12. Current backend HITL routes, compiler/materializer, store, and TUI code
 
 For legacy HITL Assembly Editor / "Lego" work:
 

@@ -27,6 +27,22 @@ payload using cache_safe mode by default.
 This is an end-to-end goal. Do not stop after only backend models, only a read
 API, only a TUI mockup, or only manifest insertion.
 
+## Branch Requirement
+
+Before implementation, work on a dedicated branch:
+
+```text
+codex/hitl-context-ide
+```
+
+If the branch does not exist, create it from the current integration baseline
+before code changes. If it already exists, switch to it. Do not run the full
+HITL Context IDE `/goal` directly on `codex/tui-full`, `main`, or another
+unrelated branch unless the user explicitly says to.
+
+Record the branch switch in `.codex-goal/progress.md` and keep the branch name
+visible in status updates.
+
 ## Required Reading
 
 At goal start, read in order:
