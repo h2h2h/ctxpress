@@ -8,6 +8,10 @@ goal prompt to define role-specific scope, ownership, and acceptance criteria.
 Recommended profiles:
 
 ```text
+AGENTS.override.md
+  Temporary repo-root goal overlay for the HITL Context IDE rewrite. Load it
+  after AGENTS.md when present and when the user starts the HITL rewrite goal.
+
 contract-first.md
   Use before broad architecture/TUI work. Owns schema, API, terminology, and
   compatibility boundaries.
@@ -35,10 +39,14 @@ into separate goals and coordinating through the contract docs/API schema.
 Recommended implementation order:
 
 ```text
-1. Architecture Full Goal
+1. HITL Context IDE Goal when the user explicitly starts the HITL rewrite.
+   Use AGENTS.override.md plus architecture-agent.md and tui-agent.md. Follow
+   docs/hitl-context-ide-implementation-guide.md.
+
+2. Architecture Full Goal
    Use architecture-agent.md and finish the full RFC0005 backend/DTO contract.
 
-2. TUI Full Goal
+3. TUI Full Goal
    Use tui-agent.md after architecture contracts are available and finish the
    complete Python + Rich terminal UI.
 ```

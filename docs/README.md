@@ -14,6 +14,7 @@ architecture work plus an abtop-inspired TUI.
 | [`context-observation-compression-assembly-design.md`](context-observation-compression-assembly-design.md) | Observation, Compression, and Assembly architecture design. |
 | [`assembly-lego-editor-design.md`](assembly-lego-editor-design.md) | Design for the HITL Assembly Editor and remaining semantic/staged workflow. |
 | [`hitl-assembly-ux-plan.md`](hitl-assembly-ux-plan.md) | UX plan for HITL as a context IDE with logical drafts and realtime context compilation. |
+| [`hitl-context-ide-implementation-guide.md`](hitl-context-ide-implementation-guide.md) | Execution guide for the HITL Context IDE `/goal` implementation. |
 | [`abtop-tui-style-guide.md`](abtop-tui-style-guide.md) | TUI visual language, layout, and interaction guide. |
 | [`tui-user-guide.md`](tui-user-guide.md) | How to run the TUI with OpenCode and read every UI pane. |
 | [`01-architecture.md`](01-architecture.md) | Current architecture overview; should be updated as RFC0005 lands. |
@@ -86,7 +87,21 @@ For architecture work:
 4. `context-observation-compression-assembly-design.md`
 5. Relevant code and tests for the slice being changed
 
-For the HITL Assembly Editor / "Lego" work:
+For the HITL Context IDE rewrite:
+
+1. `../AGENTS.md`
+2. `../AGENTS.override.md` when present
+3. `agents/architecture-agent.md`
+4. `agents/tui-agent.md`
+5. `hitl-assembly-ux-plan.md`
+6. `hitl-context-ide-implementation-guide.md`
+7. `context-observation-compression-assembly-design.md`
+8. `assembly-lego-editor-design.md`
+9. `rfc/0005-contract-freeze-architecture-tui.md`
+10. `rfc/0006-m6-semantic-feedback-staged-plans.md`
+11. Current backend HITL routes, compiler/materializer, store, and TUI code
+
+For legacy HITL Assembly Editor / "Lego" work:
 
 1. `../AGENTS.md`
 2. `agents/tui-agent.md`

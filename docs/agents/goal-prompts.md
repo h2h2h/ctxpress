@@ -175,6 +175,86 @@ Completion:
   complete or explicitly accepted as deferred by the user.
 ```
 
+## HITL Context IDE Goal
+
+Use this for the full HITL rewrite discussed in
+`docs/hitl-assembly-ux-plan.md`. This goal crosses backend, compiler, store/API,
+and TUI work. It should usually run on a dedicated branch such as
+`codex/hitl-context-ide`.
+
+```text
+/goal
+You are the HITL Context IDE implementation agent for ctxpress.
+
+Read, in order:
+1. AGENTS.md
+2. AGENTS.override.md
+3. docs/agents/architecture-agent.md
+4. docs/agents/tui-agent.md
+5. docs/agents/contract-first.md
+6. docs/00-vision.md
+7. docs/01-architecture.md
+8. docs/hitl-assembly-ux-plan.md
+9. docs/hitl-context-ide-implementation-guide.md
+10. docs/context-observation-compression-assembly-design.md
+11. docs/assembly-lego-editor-design.md
+12. docs/rfc/0005-contract-freeze-architecture-tui.md
+13. docs/rfc/0006-m6-semantic-feedback-staged-plans.md
+14. docs/research/virtual-context-comparison.md
+
+Objective:
+Fully implement HITL as a Context IDE. Users should operate on Fact items,
+Semantic Segment items, Tool Cluster items, and Source Span items, edit a
+LogicalContextDraft, see realtime cache_safe compile/budget feedback, and
+release a provider-valid compiled payload.
+
+Required implementation scope:
+- Context card collections and concrete cards for Facts, Summaries, Tools, and
+  Sources.
+- LogicalContextDraft and DraftSelection models/DTOs with cache_safe,
+  balanced, and freeform modes.
+- Segment summary readiness and deterministic extractive fallback.
+- ToolCluster grouping associated back to semantic segments.
+- ProviderGraph, safe insertion slots, and tool chain validation.
+- Context Manifest planning and materialize_logical_draft_payload().
+- BudgetEstimate and context_window_exceeded compiler errors/hints.
+- Backend endpoints for GET context, POST draft, POST compile, and POST release.
+- TUI Available Context, Context Draft, and Compile Preview panels/actions.
+- End-to-end release of the compiled logical draft.
+- Compatibility with existing transparent proxy behavior and current block-level
+  HITL routes while the migration is underway.
+
+Hard constraints:
+- Transparent mode remains byte-identical unless rewrite is explicitly enabled.
+- The compiler/materializer is deterministic and never calls an LLM.
+- Request hot path must not wait on LLM summary/fact generation.
+- User-selected cards are not silently dropped, truncated, or mode-switched.
+- cache_safe is the default compile mode and preserves chronology/cache first.
+- Tool Cluster is a provider-safe group; never keep orphan tool_use/tool_result.
+- TUI render functions perform no I/O and consume DTOs only.
+- Initialize or update `.codex-goal/` from templates.
+- Maintain `.codex-goal/checklist.md` using requirement -> artifact ->
+  verification -> status.
+
+Verification:
+- Add/update backend tests for cards, draft parsing, compiler budget,
+  ProviderGraph, manifest materialization, routes, and release behavior.
+- Add/update TUI tests for collection navigation, draft selections, budget/hints,
+  compile preview, and release body.
+- Run targeted tests during implementation.
+- Before completion, run `.venv/bin/ruff check ctxpress/ tests/`,
+  `.venv/bin/ruff format --check ctxpress/ tests/`, and `.venv/bin/pytest -q`
+  unless the user explicitly accepts a narrower validation set with evidence.
+- Record commands, failures, fixes, and smoke evidence in `.codex-goal/evidence.md`.
+
+Completion:
+The goal is complete only when the user can arm HITL, open the TUI Context IDE,
+select concrete Facts/Summaries/Tools/Sources, compile with budget/cache/schema
+feedback, resolve compiler errors, release the compiled draft, and observe the
+upstream payload or explicit fallback. Do not call update_goal(status="complete")
+until every checklist row is complete or explicitly accepted as deferred.
+```
+
 ## HITL Assembly Lego Editor Goal
 
 ```text
