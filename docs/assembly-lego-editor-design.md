@@ -20,6 +20,12 @@
 > atom-keyed draft body。M6 semantic feedback 与 staged plan workflow 也已落地：
 > `E/C/R/W/S/A/D` 分别支持 summary edit、candidate confirm/reject、save recipe、
 > stage/apply/discard staged plan。
+>
+> Compatibility note: HITL Context IDE V1 now sits above this block-level editor.
+> Users can edit a logical draft made of Fact, Segment, ToolCluster, and
+> SourceSpan cards, compile it into a cache-safe Context Manifest payload, and
+> release that compiled payload. The block-level Lego editor remains available as
+> a compatibility surface during the migration.
 
 ---
 

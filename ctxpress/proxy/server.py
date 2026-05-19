@@ -267,9 +267,7 @@ async def _dispatch(
 
         context_window = context_window_for_model(model, config.context_window)
         manual_hold = (
-            latch is not None
-            and _manual_hold_eligible(parsed, fmt)
-            and latch.consume() is not None
+            latch is not None and _manual_hold_eligible(parsed, fmt) and latch.consume() is not None
         )
         threshold_hold = False
         if context_window > 0:
@@ -599,6 +597,13 @@ def _apply_recipe_to_body(
 
     original_tokens = sum(a.tokens for a in atoms)
     try:
+        materialized_payload = getattr(recipe, "materialized_payload", None)
+        if isinstance(materialized_payload, dict):
+            effective = json.dumps(materialized_payload, ensure_ascii=False).encode("utf-8")
+            rewritten_tokens = counter.count_text(
+                json.dumps(materialized_payload, ensure_ascii=False)
+            )
+            return effective, rewritten_tokens, max(0, original_tokens - rewritten_tokens), False
         summaries = _summary_map_for_atoms(store, atoms, config)
         if recipe.omitted_atoms:
             materialized = materialize_recipe_payload(

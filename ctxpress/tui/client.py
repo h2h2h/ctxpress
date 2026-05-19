@@ -111,6 +111,9 @@ class TuiClient:
             hitl = self._maybe_get(f"/_api/tui/hitl-review/{request_id}")
             if "error" not in hitl:
                 snapshot["hitl_review"] = hitl
+                hitl_context = self._maybe_get(f"/_api/tui/hitl-context/{request_id}")
+                if "error" not in hitl_context:
+                    snapshot["hitl_context"] = hitl_context
                 block_id = selected_block_id or _first_block_id(hitl)
                 if block_id:
                     snapshot["block_detail"] = self._maybe_get(
@@ -125,6 +128,15 @@ class TuiClient:
 
     def preview_hitl(self, request_id: str, body: JsonDict) -> JsonDict:
         return self.post_json(f"/_api/hitl/{request_id}/preview", body)
+
+    def hitl_context_draft(self, request_id: str, body: JsonDict) -> JsonDict:
+        return self.post_json(f"/_api/tui/hitl-context/{request_id}/draft", body)
+
+    def hitl_context_compile(self, request_id: str, body: JsonDict) -> JsonDict:
+        return self.post_json(f"/_api/tui/hitl-context/{request_id}/compile", body)
+
+    def hitl_context_release(self, request_id: str, body: JsonDict) -> JsonDict:
+        return self.post_json(f"/_api/tui/hitl-context/{request_id}/release", body)
 
     def action_preview(
         self,

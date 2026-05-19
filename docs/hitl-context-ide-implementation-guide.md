@@ -139,6 +139,24 @@ Release path for compiled logical draft payloads
 Tests for the new logical/compiler path
 ```
 
+V1 implementation status on the `codex/hitl-context-ide` branch:
+
+```text
+ctxpress/hitl/ contains the logical draft model, card read model, provider graph,
+manifest materializer, extractive fallback, and deterministic compiler.
+
+The backend serves:
+GET  /_api/tui/hitl-context/{request_id}
+POST /_api/tui/hitl-context/{request_id}/draft
+POST /_api/tui/hitl-context/{request_id}/compile
+POST /_api/tui/hitl-context/{request_id}/release
+
+The TUI fetches the Context IDE DTO, renders Available Context / Context Draft /
+Compile Preview, and can add/remove cards, compile, and release the compiled
+logical draft. Existing block-level HITL routes and TUI controls remain as a
+compatibility layer.
+```
+
 ## 4. Non-Negotiable Behavior
 
 These constraints override implementation convenience:
@@ -501,29 +519,22 @@ add migration notes if persistence schema changes
 
 ## 7. Test Plan
 
-Add focused tests as features land:
+Add focused tests as features land. The initial V1 landed as combined test
+modules rather than one file per row:
 
 ```text
-tests/test_hitl_context_cards.py
-  collection counts, card identity, source refs, summary statuses
+tests/test_hitl_context_ide.py
+  draft parsing, cards, provider graph, manifest materialization, compiler,
+  overflow, extractive fallback, provider safety, proxy compiled-payload path
 
-tests/test_hitl_logical_draft.py
-  draft selection parsing, add/remove semantics, mode constraints
-
-tests/test_hitl_compiler_budget.py
-  minimum_safe_tokens, selected_context_delta, overflow errors, largest cards
-
-tests/test_hitl_provider_graph.py
-  safe insertion slots, protected ranges, tool chain grouping
-
-tests/test_hitl_manifest_materializer.py
-  manifest construction, current-user prepend fallback, lineage, validation
-
-tests/test_hitl_context_routes.py
+tests/test_hitl_context_ide_routes.py
   GET context, POST draft, POST compile, POST release, error bodies
 
 tests/test_tui.py
   Context IDE navigation, selection state, render budget/hints, release body
+
+tests/test_sqlite_store.py
+  recipe materialized_payload round-trip
 ```
 
 Run targeted tests while developing. Before completion, run at least:

@@ -848,6 +848,26 @@ def demo_snapshot() -> Snapshot:
             }
         ],
     }
+    data["hitl_context"] = _demo_hitl_context()
+    data["hitl_context_variants"] = {
+        "success": _demo_hitl_context(status="ok", warning=False),
+        "overflow": _demo_hitl_context(
+            status="error",
+            warning=False,
+            hint_code="context_window_exceeded",
+            overflow_tokens=5400,
+        ),
+        "missing_summary_fallback": _demo_hitl_context(
+            status="warning",
+            warning=True,
+            hint_code="extractive_fallback",
+        ),
+        "tool_conflict": _demo_hitl_context(
+            status="error",
+            warning=False,
+            hint_code="tool_cluster_orphan_result",
+        ),
+    }
     hitl = data.get("hitl_review", {})
     if isinstance(hitl, dict):
         hitl["atom_blocks"] = [
@@ -858,3 +878,255 @@ def demo_snapshot() -> Snapshot:
             if isinstance(child, dict)
         ]
     return copy.deepcopy(data)
+
+
+def _demo_hitl_context(
+    *,
+    status: str = "warning",
+    warning: bool = True,
+    hint_code: str = "extractive_fallback",
+    overflow_tokens: int = 0,
+) -> dict:
+    hints = [
+        {
+            "code": hint_code,
+            "severity": "warning" if status == "warning" else "error",
+            "message": "Demo compile hint",
+            "card_id": "segment:demo-auth" if hint_code == "extractive_fallback" else None,
+            "suggested_actions": ["inspect source before release"],
+        }
+    ]
+    if not warning and status == "ok":
+        hints = []
+    return {
+        "request_id": "req_demo_hitl",
+        "card_collections": [
+            {
+                "collection_id": "facts",
+                "kind": "facts",
+                "title": "Facts",
+                "count": 1,
+                "loaded_count": 1,
+                "issue_count": 0,
+                "total_tokens": 12,
+            },
+            {
+                "collection_id": "summaries",
+                "kind": "summaries",
+                "title": "Summaries",
+                "count": 1,
+                "loaded_count": 1,
+                "issue_count": 1 if warning else 0,
+                "total_tokens": 96,
+            },
+            {
+                "collection_id": "tools",
+                "kind": "tools",
+                "title": "Tools",
+                "count": 1,
+                "loaded_count": 0,
+                "issue_count": 1 if hint_code.startswith("tool_cluster") else 0,
+                "total_tokens": 6900,
+            },
+            {
+                "collection_id": "sources",
+                "kind": "sources",
+                "title": "Sources",
+                "count": 1,
+                "loaded_count": 0,
+                "issue_count": 0,
+                "total_tokens": 8900,
+            },
+        ],
+        "available_cards": [
+            {
+                "card_id": "fact:demo-auth-tests",
+                "collection_id": "facts",
+                "kind": "fact",
+                "title": "Auth changes require tests",
+                "text_preview": "Auth changes must include regression tests.",
+                "source_refs": ["source:req_demo_hitl:/messages/12"],
+                "backing_atom_ids": ["atom:history:12"],
+                "tokens_full": 12,
+                "tokens_summary": None,
+                "state": "loaded",
+                "retrieval": None,
+                "summary_status": None,
+                "representation_options": ["add", "remove"],
+                "metadata": {},
+            },
+            {
+                "card_id": "segment:demo-auth",
+                "collection_id": "summaries",
+                "kind": "segment",
+                "title": "Auth implementation context",
+                "text_preview": "Auth context from recent messages.\n- Migration touches auth state.",
+                "source_refs": ["source:req_demo_hitl:/messages/12"],
+                "backing_atom_ids": ["atom:history:12"],
+                "tokens_full": 52100,
+                "tokens_summary": 96,
+                "state": "loaded",
+                "retrieval": None,
+                "summary_status": "extractive_fallback" if warning else "llm_ready",
+                "representation_options": ["summary", "full", "remove"],
+                "metadata": {"warning": "extractive_fallback" if warning else None},
+            },
+            {
+                "card_id": "tool_cluster:demo-read",
+                "collection_id": "tools",
+                "kind": "tool_cluster",
+                "title": "Read tool evidence",
+                "text_preview": "Read src/auth.py and observed current implementation.",
+                "source_refs": ["source:req_demo_hitl:/messages/20"],
+                "backing_atom_ids": ["atom:tool:5"],
+                "tokens_full": 6900,
+                "tokens_summary": None,
+                "state": "available",
+                "retrieval": None,
+                "summary_status": None,
+                "representation_options": ["add", "remove"],
+                "metadata": {"tool_cluster": {"complete": True}},
+            },
+            {
+                "card_id": "source_span:demo-auth",
+                "collection_id": "sources",
+                "kind": "source_span",
+                "title": "/messages/12",
+                "text_preview": "Please implement the migration and keep raw states explicit.",
+                "source_refs": ["source:req_demo_hitl:/messages/12"],
+                "backing_atom_ids": ["atom:history:12"],
+                "tokens_full": 8900,
+                "tokens_summary": None,
+                "state": "available",
+                "retrieval": None,
+                "summary_status": None,
+                "representation_options": ["add", "remove", "inspect"],
+                "metadata": {"json_path": "/messages/12"},
+            },
+        ],
+        "draft": {
+            "draft_id": "draft:req_demo_hitl",
+            "request_id": "req_demo_hitl",
+            "base_request_id": "req_demo_hitl",
+            "mode": "cache_safe",
+            "selections": [
+                {
+                    "selection_id": "sel:fact:demo-auth-tests",
+                    "card_id": "fact:demo-auth-tests",
+                    "card_kind": "fact",
+                    "action": "add",
+                    "representation": None,
+                    "priority": "hard",
+                    "source_refs": ["source:req_demo_hitl:/messages/12"],
+                    "created_at": DEMO_TIMESTAMP,
+                },
+                {
+                    "selection_id": "sel:segment:demo-auth",
+                    "card_id": "segment:demo-auth",
+                    "card_kind": "segment",
+                    "action": "add",
+                    "representation": "summary",
+                    "priority": "hard",
+                    "source_refs": ["source:req_demo_hitl:/messages/12"],
+                    "created_at": DEMO_TIMESTAMP,
+                },
+            ],
+            "constraints": {
+                "target_window": 200000,
+                "minimum_safe_tokens": 0,
+                "minimum_safe_tokens_floor": 4096,
+                "preserve_chronology": True,
+                "preserve_cache_frontier": True,
+                "preserve_provider_structure": True,
+            },
+        },
+        "compile_result": {
+            "status": status,
+            "logical_plan_id": "draft:req_demo_hitl",
+            "physical_plan_id": "physical:draft:req_demo_hitl",
+            "materialized_payload_id": "mat_demo",
+            "token_summary": {
+                "original_tokens": 118300,
+                "selected_context_tokens": 108,
+                "compiled_tokens": 118408,
+            },
+            "budget_estimate": {
+                "target_tokens": 200000,
+                "minimum_safe_tokens": 23800,
+                "selected_context_tokens": 108,
+                "remaining_tokens": max(0, 176092 - overflow_tokens),
+                "overflow_tokens": overflow_tokens,
+                "estimate_state": "compiled",
+                "largest_selected_cards": [{"card_id": "segment:demo-auth", "tokens": 96}],
+            },
+            "cache_impact": {
+                "strategy": "cache_safe",
+                "risk": "safe",
+                "frontier_position": 12400,
+                "invalidated_cached_tokens": 0,
+                "requires_confirmation": False,
+            },
+            "physical_timeline": [
+                {
+                    "label": "original provider payload",
+                    "placement": "preserved",
+                    "token_estimate": 118300,
+                    "card_ids": [],
+                },
+                {
+                    "label": "Context Manifest",
+                    "placement": "before_current_user",
+                    "token_estimate": 108,
+                    "card_ids": ["fact:demo-auth-tests", "segment:demo-auth"],
+                },
+            ],
+            "card_results": [
+                {
+                    "card_id": "fact:demo-auth-tests",
+                    "logical_state": "loaded",
+                    "physical_depth": "manifest",
+                    "placement": "manifest",
+                    "tokens_before": 12,
+                    "tokens_after": 12,
+                    "changed": True,
+                    "reason": "Included in Context Manifest.",
+                },
+                {
+                    "card_id": "segment:demo-auth",
+                    "logical_state": "loaded",
+                    "physical_depth": "summary",
+                    "placement": "manifest",
+                    "tokens_before": 96,
+                    "tokens_after": 96,
+                    "changed": True,
+                    "reason": "Included in Context Manifest.",
+                },
+            ],
+            "hints": hints,
+            "preview_payload": {
+                "messages": [{"role": "user", "content": "<ctxpress_selected_context>"}]
+            },
+            "manifest_plan": {
+                "sections": [],
+                "insertion": "before_current_user",
+                "wrapper": "ctxpress_selected_context",
+                "insertion_index": 17,
+                "token_estimate": 108,
+            },
+            "card_lineage": {
+                "fact:demo-auth-tests": {
+                    "source_refs": ["source:req_demo_hitl:/messages/12"],
+                    "atom_ids": ["atom:history:12"],
+                }
+            },
+        },
+        "global_map": {
+            "provider_format": "anthropic",
+            "model": "claude-sonnet-4",
+            "physical": {
+                "manifest_insertion": "before_current_user",
+                "timeline": [],
+            },
+            "draft": {"mode": "cache_safe", "status": status},
+        },
+    }

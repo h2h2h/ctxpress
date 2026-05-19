@@ -1170,6 +1170,38 @@ def test_write_recipe_applied(store: SqliteStore) -> None:
     assert rj["block_levels"]["atom:a1"] == 4
 
 
+def test_write_recipe_round_trips_materialized_payload(store: SqliteStore) -> None:
+    from ctxpress.recipe.model import AtomId, Level, Recipe, RecipeMetadata
+
+    payload = {
+        "model": "claude-sonnet-4",
+        "messages": [{"role": "user", "content": "<ctxpress_selected_context>"}],
+    }
+    recipe = Recipe(
+        recipe_id="rcp:context-materialized",
+        request_id="req_context_materialized",
+        conversation_id=None,
+        session_id="sess_context_materialized",
+        base_request_id="req_context_materialized",
+        block_levels={AtomId("atom:a1"): Level.L3_FULL},
+        metadata=RecipeMetadata(
+            source="hitl_user",
+            proposed_at=1000.0,
+            finalized_at=1001.0,
+            estimated_tokens_in=500,
+            estimated_tokens_saved=0,
+            apply_status="applied",
+        ),
+        materialized_payload=payload,
+    )
+
+    store.write_recipe(recipe)
+
+    saved = store.get_recipe_for_request("req_context_materialized")
+    assert saved is not None
+    assert saved.materialized_payload == payload
+
+
 def test_write_recipe_fallback_transparent(store: SqliteStore) -> None:
     from ctxpress.recipe.model import AtomId, Level, Recipe, RecipeMetadata
 

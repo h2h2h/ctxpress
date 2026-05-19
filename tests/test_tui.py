@@ -480,6 +480,26 @@ def test_client_fetches_live_snapshot_and_actions() -> None:
             return _json({"request_id": "req1", "raw_state": "raw_request_unavailable"})
         if path == "/_api/tui/hitl-review/req1":
             return _json({"request_id": "req1", "blocks": [{"block_id": "block1"}]})
+        if path == "/_api/tui/hitl-context/req1":
+            return _json(
+                {
+                    "request_id": "req1",
+                    "card_collections": [],
+                    "available_cards": [],
+                    "draft": {"draft_id": "draft:req1", "request_id": "req1", "selections": []},
+                    "compile_result": {"status": "ok"},
+                    "global_map": {},
+                }
+            )
+        if path == "/_api/tui/hitl-context/req1/draft":
+            posted["context_draft"] = json_body(request)
+            return _json({"status": "draft"})
+        if path == "/_api/tui/hitl-context/req1/compile":
+            posted["context_compile"] = json_body(request)
+            return _json({"status": "ok"})
+        if path == "/_api/tui/hitl-context/req1/release":
+            posted["context_release"] = json_body(request)
+            return _json({"status": "released"})
         if path == "/_api/tui/blocks/block1":
             return _json({"block_id": "block1", "summary_status": "summary_missing"})
         if path == "/_api/tui/action-preview":
@@ -526,12 +546,21 @@ def test_client_fetches_live_snapshot_and_actions() -> None:
         assert snapshot["health"]["status"] == "ok"
         assert snapshot["hold_next"]["status"] == "disarmed"
         assert snapshot["hitl_review"]["blocks"][0]["block_id"] == "block1"
+        assert snapshot["hitl_context"]["request_id"] == "req1"
         assert snapshot["block_detail"]["summary_status"] == "summary_missing"
         assert snapshot["action_preview"]["preview"]["code"] == "protected_atom"
 
         assert client.toggle_hold_next()["status"] == "armed"
         assert client.toggle_hold_next()["status"] == "disarmed"
         assert client.preview_hitl("req1", {"block_levels": {"a1": "L1_PREVIEW"}})["status"] == "ok"
+        assert (
+            client.hitl_context_draft("req1", {"selection": {"card_id": "c1"}})["status"] == "draft"
+        )
+        assert client.hitl_context_compile("req1", {"draft": {"draft_id": "d1"}})["status"] == "ok"
+        assert (
+            client.hitl_context_release("req1", {"draft": {"draft_id": "d1"}})["status"]
+            == "released"
+        )
         assert client.release("req1", {"pinned_atoms": ["a1"]})["status"] == "released"
         assert client.use_auto("req1")["action"] == "use_auto"
         assert client.cancel("req1")["action"] == "fallback_transparent"
@@ -558,6 +587,9 @@ def test_client_fetches_live_snapshot_and_actions() -> None:
     assert ("POST", "/_api/hitl/req1/cancel") in calls
     assert posted["action_preview"]["to_depth"] == "omit"
     assert posted["hitl_preview"]["block_levels"]["a1"] == "L1_PREVIEW"
+    assert posted["context_draft"]["selection"]["card_id"] == "c1"
+    assert posted["context_compile"]["draft"]["draft_id"] == "d1"
+    assert posted["context_release"]["draft"]["draft_id"] == "d1"
     assert posted["release"]["pinned_atoms"] == ["a1"]
     assert posted["edit_summary"]["summary_text"] == "edited"
     assert posted["confirm_candidate"]["target_content_hash"] == "h"
@@ -864,6 +896,7 @@ def test_hitl_review_renders_decision_and_readable_block_gists() -> None:
     source = DemoDataSource()
     state = TuiState(demo=True, screen="hitl")
     state.refresh(source)
+    state.snapshot_data.pop("hitl_context", None)
 
     rendered = _render_text(state, 140, 40)
 
@@ -873,6 +906,75 @@ def test_hitl_review_renders_decision_and_readable_block_gists() -> None:
     assert "gist" in rendered
     assert "selected block" in rendered
     assert "omit preview" in rendered
+    assert ", prev  . next turn" not in rendered
+    assert "Generate title for migration plan" not in rendered
+
+
+def test_hitl_context_ide_renders_panels_and_demo_variants() -> None:
+    source = DemoDataSource()
+    state = TuiState(demo=True, screen="hitl")
+    state.refresh(source)
+
+    rendered = _render_text(state, 140, 44)
+
+    assert "hitl context ide" in rendered
+    assert "Available Context" in rendered
+    assert "Context Draft" in rendered
+    assert "Compile Preview" in rendered
+    assert "scope conversation" in rendered
+    assert "logical draft" in rendered
+    assert "physical order" in rendered
+    assert "regression" in rendered
+    assert "tests." in rendered
+    assert "z/n collection" in rendered
+    assert "←→ collection" not in rendered
+    assert "[/] collection" not in rendered
+    assert ", prev  . next turn" not in rendered
+    assert "Generate title for migration plan" not in rendered
+    assert "selected block" not in rendered
+    assert "omit preview" not in rendered
+    variants = demo_snapshot()["hitl_context_variants"]
+    assert set(variants) == {
+        "success",
+        "overflow",
+        "missing_summary_fallback",
+        "tool_conflict",
+    }
+    assert variants["overflow"]["compile_result"]["hints"][0]["code"] == "context_window_exceeded"
+
+
+def test_hitl_context_actions_update_draft_compile_and_release_body() -> None:
+    source = _RecordingSource()
+    state = TuiState(demo=True, screen="hitl")
+    state.refresh(source)
+    state.selected_context_collection_index = 2
+    state.selected_block_index = 0
+
+    assert state.add_selected_context_card(source=source) is True
+    context = state.snapshot_data["hitl_context"]
+    selections = context["draft"]["selections"]
+    assert selections[-1]["card_id"] == "tool_cluster:demo-read"
+
+    assert state.compile_context_draft(source) is True
+    assert context["compile_result"]["status"] == "warning"
+
+    state.request_action("release_context")
+    state.dispatch_key("y", source)
+    assert source.actions["release_context"]["draft"]["draft_id"] == "draft:req_demo_hitl"
+
+
+def test_hitl_context_collection_navigation_uses_letter_keys() -> None:
+    source = DemoDataSource()
+    state = TuiState(demo=True, screen="hitl")
+    state.refresh(source)
+
+    assert state.selected_context_collection()["collection_id"] == "facts"
+
+    state.dispatch_key("n", source)
+    assert state.selected_context_collection()["collection_id"] == "summaries"
+
+    state.dispatch_key("z", source)
+    assert state.selected_context_collection()["collection_id"] == "facts"
 
 
 def test_hitl_draft_sets_depth_and_builds_release_body() -> None:
@@ -1529,6 +1631,9 @@ class _RecordingSource(DemoDataSource):
             if self.release_error is not None:
                 raise self.release_error
             self.release_body = state.draft_body()
+            return {"status": "released"}
+        if action == "release_context":
+            self.actions[action] = state.context_draft_body()
             return {"status": "released"}
         if action == "edit_summary":
             self.actions[action] = state.summary_edit.body() if state.summary_edit else {}

@@ -3,11 +3,13 @@
 This guide explains how to run ctxpress with OpenCode and how to read each
 section of the terminal UI.
 
-> Current status: the TUI includes the HITL Assembly Lego Editor. It lets you
-> inspect episode blocks, expand into child atom rows, edit a local draft by
-> depth/pin/omit/reset, preview the draft, edit human summaries, confirm or
-> reject semantic candidates, save recipes, stage plans, and apply or discard
-> staged plans. The M6 contract is described in
+> Current status: the TUI includes the HITL Context IDE panel on pending
+> reviews, plus the compatibility HITL Assembly Lego Editor. The Context IDE
+> lets you add/remove logical context cards, compile a cache-safe physical
+> preview, and release the compiled logical draft. The legacy editor still lets
+> you inspect episode blocks, edit depth/pin/omit/reset drafts, preview, edit
+> summaries, confirm or reject semantic candidates, save recipes, stage plans,
+> and apply or discard staged plans. The M6 contract is described in
 > [`rfc/0006-m6-semantic-feedback-staged-plans.md`](rfc/0006-m6-semantic-feedback-staged-plans.md).
 
 ## Quick Start With OpenCode
@@ -134,8 +136,11 @@ curl -X POST http://127.0.0.1:5757/_api/hitl/hold-next
 ```
 
 Then send a request from OpenCode. The TUI `hitl` screen should show the pending
-review. Use the block editor to tune the draft, release with `Enter`, use auto
-with `u`, or fall back transparently with `x`.
+review. The top Context IDE panel shows Available Context, Context Draft, and
+Compile Preview. Use `s` or `f` to add the selected logical card, `o` to remove
+it, `P` to compile, and `Enter` to release the compiled draft. The legacy block
+editor remains visible for compatibility; use `u` for the auto recipe or `x` to
+fall back transparently.
 
 ## Global Layout
 
@@ -173,7 +178,7 @@ ctxpress demo mode=desktop screen=overview proxy=running
 | `2` or `i` | Turn Inspector screen. |
 | `3` | HITL review screen. |
 | `h` or `H` | Toggle manual hold-next for the next eligible LLM request. |
-| `j` / `k` | Move selected request down/up. On the HITL screen, move selected block. |
+| `j` / `k` | Move selected request down/up. On the HITL screen, move selected Context IDE card when present, otherwise selected block. |
 | `J` / `K` | Move selected HITL block down/up from any screen. |
 | `w` | Inspector wire view. |
 | `b` | Inspector block view. |
@@ -183,13 +188,13 @@ ctxpress demo mode=desktop screen=overview proxy=running
 | `v` | View menu overlay. |
 | `c` | Config overlay. |
 | `?` | Help overlay. |
-| `Space` | Cycle selected HITL block depth. |
+| `Space` | Add selected Context IDE card as summary when present; otherwise cycle selected HITL block depth. |
 | `e` / `←` / `→` | Toggle/collapse/expand the selected HITL episode. |
-| `f/s/v/m/t` | Set selected HITL block to full/summary/preview/metadata/stub. |
-| `o` | Omit or restore the selected HITL block when safe. |
+| `f/s/v/m/t` | In Context IDE, `f` adds full and `s` adds summary. In legacy mode, set selected block to full/summary/preview/metadata/stub. |
+| `o` | Remove selected Context IDE card when present; otherwise omit or restore the selected HITL block when safe. |
 | `p` | Pin or unpin the selected HITL block. |
 | `r` | Reset the selected HITL block to the proposed backend depth/state. |
-| `P` | Preview the whole edited draft plan. |
+| `P` | Compile the Context IDE draft when present; otherwise preview the whole edited draft plan. |
 | `E` | Edit the selected block summary; Enter saves with a content-hash freshness guard. |
 | `C` | Confirm the selected semantic candidate as a human-confirmed semantic block. |
 | `R` | Reject the selected semantic candidate. |
@@ -197,7 +202,7 @@ ctxpress demo mode=desktop screen=overview proxy=running
 | `S` | Stage the current draft plan without releasing the held request. |
 | `A` | Apply the selected staged plan after confirmation. |
 | `D` | Discard the selected staged plan. |
-| `Enter` | Release held request after confirmation; sends the edited draft body when dirty. |
+| `Enter` | Release held request after confirmation. Context IDE sends the compiled logical draft; legacy mode sends the edited block draft body. |
 | `u` | Use auto recipe after confirmation. |
 | `x` | Fallback transparent after confirmation. |
 | `q` | Quit. |
@@ -375,6 +380,12 @@ The HITL screen appears when the selected request has a pending review.
 Current behavior:
 
 ```text
+You can operate on logical Context IDE cards: Facts, Summaries, Tools, Sources.
+You can add Segment cards as summary or full, add Fact/Tool/Source cards, or
+remove cards from the logical draft.
+You can compile the logical draft into a cache_safe provider payload with
+budget, manifest placement, warnings, and actionable errors.
+You can release the compiled logical draft payload.
 You can inspect the proposed block plan.
 You can move through episode blocks and inspect the selected block.
 You can expand an episode to reveal editable child atom rows.
@@ -405,6 +416,25 @@ request unchanged.
 Protected or provider-unsafe edits are rejected explicitly instead of being
 silently materialized.
 ```
+
+### context ide
+
+The Context IDE panel is the primary V1 flow. It has three rows:
+
+| Row | Meaning |
+|---|---|
+| `Available Context` | Counts for Facts, Summaries, Tools, and Sources. `loaded/total` shows what is currently selected in the logical draft. |
+| `Context Draft` | Selected-card count, compile mode, and the currently highlighted card. V1 compile mode defaults to `cache_safe`. |
+| `Compile Preview` | Compiler status, remaining/overflow budget, manifest insertion plan, and compiler hints. |
+
+Context cards map to deterministic compiler behavior:
+
+| Card | V1 action |
+|---|---|
+| Fact | Hard include in the Context Manifest. |
+| Semantic Segment | Add as `summary` or `full`; missing LLM summaries use source-backed extractive fallback with a warning. |
+| Tool Cluster | Add/remove the provider-safe tool chain as a unit. |
+| Source Span | Add/remove a source-backed span in the Context Manifest. |
 
 The broader editor roadmap is tracked in
 [`assembly-lego-editor-design.md`](assembly-lego-editor-design.md).
@@ -461,15 +491,15 @@ The broader editor roadmap is tracked in
 
 | Key | Meaning |
 |---|---|
-| `j/k` or `↑/↓` | Move through blocks on the HITL screen. |
+| `j/k` or `↑/↓` | Move through Context IDE cards when present; otherwise move through blocks. |
 | `e` | Expand or collapse the selected episode row. |
 | `→` / `←` | Expand or collapse the selected episode row. |
-| `Space` | Cycle selected block depth. |
-| `f/s/v/m/t` | Set selected block to full/summary/preview/metadata/stub. |
-| `o` | Omit or restore selected block if safe. |
+| `Space` | Add selected Context IDE card as summary when present; otherwise cycle selected block depth. |
+| `f/s/v/m/t` | In Context IDE, `f` adds full and `s` adds summary; in legacy mode set selected block to full/summary/preview/metadata/stub. |
+| `o` | Remove selected Context IDE card when present; otherwise omit or restore selected block if safe. |
 | `p` | Pin or unpin selected block. |
 | `r` | Reset selected block to the backend proposal. |
-| `P` | Preview the whole edited draft plan. |
+| `P` | Compile Context IDE draft when present; otherwise preview the whole edited draft plan. |
 | `E` | Edit and save a human summary for the selected block. |
 | `C` | Confirm the selected semantic candidate. |
 | `R` | Reject the selected semantic candidate. |
@@ -477,7 +507,7 @@ The broader editor roadmap is tracked in
 | `S` | Stage the current draft plan. |
 | `A` | Apply the selected staged plan. |
 | `D` | Discard the selected staged plan. |
-| `Enter` | Release the held request with the edited draft body after confirmation. |
+| `Enter` | Release compiled Context IDE draft when present; otherwise release the held request with the edited block draft body. |
 | `u` | Use the auto plan. |
 | `x` | Cancel HITL and forward the original payload transparently. |
 | `y` | Confirm the selected dangerous action. |

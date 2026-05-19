@@ -85,6 +85,7 @@ class Recipe:
     pinned_atoms: set[AtomId] = field(default_factory=set)
     omitted_atoms: set[AtomId] = field(default_factory=set)
     operations: list[RecipeOp] = field(default_factory=list)
+    materialized_payload: dict | None = None
 
 
 @dataclass(frozen=True)

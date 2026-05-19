@@ -43,6 +43,10 @@ class TuiDataSource(Protocol):
 
     def preview_draft(self, request_id: str, body: JsonDict) -> JsonDict: ...
 
+    def context_draft(self, request_id: str, body: JsonDict) -> JsonDict: ...
+
+    def compile_context_draft(self, request_id: str, body: JsonDict) -> JsonDict: ...
+
 
 class DemoDataSource:
     def snapshot(
@@ -127,6 +131,39 @@ class DemoDataSource:
             ),
         }
 
+    def context_draft(self, request_id: str, body: JsonDict) -> JsonDict:
+        context = dict(as_dict(demo_snapshot().get("hitl_context")))
+        draft = dict(as_dict(context.get("draft")))
+        selections = [as_dict(item) for item in as_list(draft.get("selections"))]
+        selection = dict(as_dict(body.get("selection")))
+        if selection:
+            selection.setdefault("selection_id", f"sel:{selection.get('card_id', '')}")
+            selection.setdefault("action", "add")
+            selection.setdefault("created_at", 0.0)
+            if selection.get("action") == "remove":
+                selections = [
+                    item for item in selections if item.get("card_id") != selection.get("card_id")
+                ]
+            else:
+                selections = [
+                    item for item in selections if item.get("card_id") != selection.get("card_id")
+                ]
+                selections.append(selection)
+        draft["request_id"] = request_id
+        draft["selections"] = selections
+        context["draft"] = draft
+        selected = {str(item.get("card_id")) for item in selections}
+        for card in as_list(context.get("available_cards")):
+            if isinstance(card, dict):
+                card["state"] = "loaded" if str(card.get("card_id")) in selected else "available"
+        return context
+
+    def compile_context_draft(self, request_id: str, body: JsonDict) -> JsonDict:
+        context = as_dict(demo_snapshot().get("hitl_context"))
+        result = dict(as_dict(context.get("compile_result")))
+        result["logical_plan_id"] = str(as_dict(body.get("draft")).get("draft_id") or "draft:demo")
+        return result
+
 
 class LiveDataSource:
     def __init__(self, client) -> None:
@@ -153,6 +190,8 @@ class LiveDataSource:
             return {"status": "ignored", "code": "no_request"}
         if action == "release":
             return self.client.release(request_id, state.draft_body())
+        if action == "release_context":
+            return self.client.hitl_context_release(request_id, state.context_draft_body())
         if action == "use_auto":
             return self.client.use_auto(request_id)
         if action in {"fallback_transparent", "cancel"}:
@@ -215,6 +254,12 @@ class LiveDataSource:
 
     def preview_draft(self, request_id: str, body: JsonDict) -> JsonDict:
         return self.client.preview_hitl(request_id, body)
+
+    def context_draft(self, request_id: str, body: JsonDict) -> JsonDict:
+        return self.client.hitl_context_draft(request_id, body)
+
+    def compile_context_draft(self, request_id: str, body: JsonDict) -> JsonDict:
+        return self.client.hitl_context_compile(request_id, body)
 
 
 @dataclass
@@ -284,6 +329,7 @@ class TuiState:
     selected_request_index: int = 0
     selected_turn_index: int = 0
     selected_block_index: int = 0
+    selected_context_collection_index: int = 0
     selected_inspector_block_index: int = 0
     snapshot_data: Snapshot = field(default_factory=dict)
     hitl_drafts: dict[str, HitlDraftState] = field(default_factory=dict)
@@ -426,6 +472,38 @@ class TuiState:
                 child_row["row_level"] = 1
                 rows.append(child_row)
         return rows
+
+    def has_context_ide(self) -> bool:
+        return bool(as_dict(self.snapshot_data.get("hitl_context")))
+
+    def context_collections(self) -> list[JsonDict]:
+        context = as_dict(self.snapshot_data.get("hitl_context"))
+        return [as_dict(row) for row in as_list(context.get("card_collections"))]
+
+    def context_cards(self) -> list[JsonDict]:
+        context = as_dict(self.snapshot_data.get("hitl_context"))
+        return [as_dict(card) for card in as_list(context.get("available_cards"))]
+
+    def selected_context_collection(self) -> JsonDict:
+        collections = self.context_collections()
+        if not collections:
+            return {}
+        index = clamp_index(self.selected_context_collection_index, len(collections))
+        return collections[index]
+
+    def visible_context_cards(self) -> list[JsonDict]:
+        cards = self.context_cards()
+        collection_id = str(self.selected_context_collection().get("collection_id") or "")
+        if not collection_id:
+            return cards
+        return [card for card in cards if str(card.get("collection_id") or "") == collection_id]
+
+    def selected_context_card(self) -> JsonDict:
+        cards = self.visible_context_cards()
+        if not cards:
+            return {}
+        index = clamp_index(self.selected_block_index, len(cards))
+        return cards[index]
 
     def inspector_blocks(self) -> list[JsonDict]:
         inspector = as_dict(self.snapshot_data.get("inspector"))
@@ -584,6 +662,77 @@ class TuiState:
             "operations": operations,
         }
 
+    def context_draft_body(self) -> JsonDict:
+        return {"draft": as_dict(as_dict(self.snapshot_data.get("hitl_context")).get("draft"))}
+
+    def add_selected_context_card(
+        self,
+        representation: str | None = None,
+        source: TuiDataSource | None = None,
+    ) -> bool:
+        card = self.selected_context_card()
+        request_id = str(as_dict(self.snapshot_data.get("hitl_context")).get("request_id") or "")
+        card_id = str(card.get("card_id") or "")
+        card_kind = str(card.get("kind") or "")
+        if not request_id or not card_id or not card_kind:
+            self.status = "no context card selected"
+            return False
+        if representation is None and card_kind == "segment":
+            representation = "summary"
+        body = {
+            "selection": {
+                "selection_id": f"sel:{card_id}",
+                "card_id": card_id,
+                "card_kind": card_kind,
+                "action": "add",
+                "representation": representation,
+                "source_refs": as_list(card.get("source_refs")),
+            }
+        }
+        return self._apply_context_draft(request_id, body, source, f"added {card_id}")
+
+    def remove_selected_context_card(self, source: TuiDataSource | None = None) -> bool:
+        card = self.selected_context_card()
+        request_id = str(as_dict(self.snapshot_data.get("hitl_context")).get("request_id") or "")
+        card_id = str(card.get("card_id") or "")
+        card_kind = str(card.get("kind") or "")
+        if not request_id or not card_id or not card_kind:
+            self.status = "no context card selected"
+            return False
+        body = {
+            "selection": {
+                "selection_id": f"sel:{card_id}:remove",
+                "card_id": card_id,
+                "card_kind": card_kind,
+                "action": "remove",
+            }
+        }
+        return self._apply_context_draft(request_id, body, source, f"removed {card_id}")
+
+    def compile_context_draft(self, source: TuiDataSource | None = None) -> bool:
+        context = as_dict(self.snapshot_data.get("hitl_context"))
+        request_id = str(context.get("request_id") or self.selected_request_id() or "")
+        if not request_id:
+            self.status = "no context draft"
+            return False
+        body = self.context_draft_body()
+        try:
+            result = (
+                source.compile_context_draft(request_id, body)
+                if source is not None
+                else as_dict(context.get("compile_result"))
+            )
+        except Exception as exc:
+            self.status = f"context compile failed: {exc}"
+            self.last_error = str(exc)
+            return False
+        updated = dict(context)
+        updated["compile_result"] = result
+        self.snapshot_data["hitl_context"] = updated
+        self.status = f"context compile: {result.get('status', 'ok')}"
+        self.last_error = ""
+        return True
+
     def dispatch_key(self, key: str, source: TuiDataSource | None = None) -> None:
         if self.summary_edit is not None:
             self._dispatch_summary_edit_key(key, source)
@@ -607,6 +756,28 @@ class TuiState:
         elif key == "/":
             self.filter_active = True
             self.overlay = "filter"
+        elif self.screen == "hitl" and self.has_context_ide() and key in {"s", " ", "space"}:
+            self.add_selected_context_card("summary", source)
+        elif self.screen == "hitl" and self.has_context_ide() and key == "f":
+            self.add_selected_context_card("full", source)
+        elif self.screen == "hitl" and self.has_context_ide() and key in {"o", "r"}:
+            self.remove_selected_context_card(source)
+        elif self.screen == "hitl" and self.has_context_ide() and key == "P":
+            self.compile_context_draft(source)
+        elif self.screen == "hitl" and self.has_context_ide() and key == "enter":
+            self.request_action("release_context")
+        elif self.screen == "hitl" and self.has_context_ide() and key in {"n", "]", "right"}:
+            self._move_context_collection(1)
+        elif self.screen == "hitl" and self.has_context_ide() and key in {"z", "[", "left"}:
+            self._move_context_collection(-1)
+        elif self.screen == "hitl" and self.has_context_ide() and key in {"j", "down"}:
+            self._move_context_card(1)
+        elif self.screen == "hitl" and self.has_context_ide() and key in {"k", "up"}:
+            self._move_context_card(-1)
+        elif self.screen == "hitl" and self.has_context_ide() and key in {"pagedown", "ctrl-f"}:
+            self._move_context_card(HITL_BLOCK_PAGE_SIZE)
+        elif self.screen == "hitl" and self.has_context_ide() and key in {"pageup", "ctrl-b"}:
+            self._move_context_card(-HITL_BLOCK_PAGE_SIZE)
         elif self.screen == "hitl" and key in {" ", "space"}:
             self.cycle_selected_depth(source)
         elif self.screen == "hitl" and key in {"f", "s", "v", "m", "t"}:
@@ -1046,6 +1217,7 @@ class TuiState:
     def request_action(self, action: str) -> None:
         labels = {
             "release": "Release held request",
+            "release_context": "Release compiled context",
             "use_auto": "Use auto recipe",
             "fallback_transparent": "Fallback transparent",
             "confirm_candidate": "Confirm semantic candidate",
@@ -1201,6 +1373,19 @@ class TuiState:
             len(self.hitl_blocks()),
         )
 
+    def _move_context_card(self, delta: int) -> None:
+        self.selected_block_index = clamp_index(
+            self.selected_block_index + delta,
+            len(self.visible_context_cards()),
+        )
+
+    def _move_context_collection(self, delta: int) -> None:
+        self.selected_context_collection_index = clamp_index(
+            self.selected_context_collection_index + delta,
+            len(self.context_collections()),
+        )
+        self.selected_block_index = 0
+
     def _move_turn(self, delta: int) -> None:
         before = self.selected_turn_index
         self.selected_turn_index = clamp_index(
@@ -1221,10 +1406,37 @@ class TuiState:
             self.selected_request_index, len(self.visible_requests())
         )
         self.selected_turn_index = clamp_index(self.selected_turn_index, len(self.visible_turns()))
-        self.selected_block_index = clamp_index(self.selected_block_index, len(self.hitl_blocks()))
+        self.selected_context_collection_index = clamp_index(
+            self.selected_context_collection_index,
+            len(self.context_collections()),
+        )
+        hitl_rows = self.visible_context_cards() if self.has_context_ide() else self.hitl_blocks()
+        self.selected_block_index = clamp_index(self.selected_block_index, len(hitl_rows))
         self.selected_inspector_block_index = clamp_index(
             self.selected_inspector_block_index, len(self.inspector_blocks())
         )
+
+    def _apply_context_draft(
+        self,
+        request_id: str,
+        body: JsonDict,
+        source: TuiDataSource | None,
+        status: str,
+    ) -> bool:
+        try:
+            result = (
+                source.context_draft(request_id, body)
+                if source is not None
+                else _local_context_draft(as_dict(self.snapshot_data.get("hitl_context")), body)
+            )
+        except Exception as exc:
+            self.status = f"context draft failed: {exc}"
+            self.last_error = str(exc)
+            return False
+        self.snapshot_data["hitl_context"] = result
+        self.status = status
+        self.last_error = ""
+        return True
 
     def _set_selected_omit(self, source: TuiDataSource | None) -> bool:
         block = self.selected_hitl_block()
@@ -1373,6 +1585,8 @@ def _depth_cost(costs: JsonDict, depth: str, fallback: object) -> int:
 def _action_body_for_state(action: str, state: TuiState) -> JsonDict:
     if action == "edit_summary":
         return state.summary_edit.body() if state.summary_edit is not None else {}
+    if action == "release_context":
+        return state.context_draft_body()
     request_id = state.selected_request_id()
     review = as_dict(state.snapshot_data.get("hitl_review"))
     draft = state.draft_body()
@@ -1387,3 +1601,30 @@ def _action_body_for_state(action: str, state: TuiState) -> JsonDict:
     if action == "stage_plan":
         return {**draft, "plan_id": review.get("plan_id")}
     return draft if action == "release" else {}
+
+
+def _local_context_draft(context: JsonDict, body: JsonDict) -> JsonDict:
+    updated = dict(context)
+    draft = dict(as_dict(updated.get("draft")))
+    selections = [dict(as_dict(item)) for item in as_list(draft.get("selections"))]
+    selection = dict(as_dict(body.get("selection")))
+    if selection:
+        card_id = str(selection.get("card_id") or "")
+        selection.setdefault("selection_id", f"sel:{card_id}")
+        selection.setdefault("action", "add")
+        selection.setdefault("created_at", 0.0)
+        if selection.get("action") == "remove":
+            selections = [item for item in selections if str(item.get("card_id")) != card_id]
+        else:
+            selections = [item for item in selections if str(item.get("card_id")) != card_id]
+            selections.append(selection)
+    draft["selections"] = selections
+    updated["draft"] = draft
+    selected = {str(item.get("card_id")) for item in selections}
+    cards = []
+    for card in as_list(updated.get("available_cards")):
+        card_row = dict(as_dict(card))
+        card_row["state"] = "loaded" if str(card_row.get("card_id")) in selected else "available"
+        cards.append(card_row)
+    updated["available_cards"] = cards
+    return updated

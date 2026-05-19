@@ -4,67 +4,71 @@ Facts, constraints, and context that must survive compaction or new sessions.
 
 ## User Constraints
 
-- Work on `codex/tui-full` from accepted architecture baseline commit
-  `f8eaf24`.
-- Complete the full TUI goal, not a foundation or demo-only subset.
-- Use Python + Rich; no Textual or cross-language runtime unless explicitly
-  approved.
-- Do not add dependencies without explicit user approval.
-- Do not change client SDK/plugin behavior. ctxpress remains a proxy.
-- TUI draw/render code must not perform I/O, network calls, DB work, sleeps, or
-  LLM calls.
-- TUI consumes RFC0005 DTOs and inspector/action endpoints; avoid backend schema
-  changes unless an additive endpoint is truly missing.
-- Dangerous actions must require confirmation overlay.
-- Maintain `.codex-goal/` after substantive work.
-- Commit final work as `implement abtop inspired tui`.
+- Work on `codex/hitl-context-ide`; do not implement this goal on
+  `codex/tui-full`, `main`, or an unrelated branch.
+- Transparent mode remains byte-identical unless auto/HITL rewrite is
+  explicitly enabled.
+- The compiler/materializer is deterministic and never calls an LLM, provider,
+  or network service.
+- The proxy request hot path must not wait on LLM summary/fact generation.
+- User-selected cards are never silently dropped, truncated, or mode-switched.
+- `cache_safe` is the default compile mode and preserves chronology/cache first.
+- Tool Cluster is the provider-safe tool card unit; never keep orphan
+  `tool_use` or `tool_result`.
+- TUI render functions perform no I/O and consume DTOs only.
+- Maintain `.codex-goal/checklist.md` as requirement -> artifact ->
+  verification -> status.
+
+## Required Reading Completed
+
+- `AGENTS.md`
+- `AGENTS.override.md`
+- `docs/agents/architecture-agent.md`
+- `docs/agents/tui-agent.md`
+- `docs/agents/contract-first.md`
+- `docs/00-vision.md`
+- `docs/01-architecture.md`
+- `docs/hitl-assembly-ux-plan.md`
+- `docs/hitl-context-ide-implementation-guide.md`
+- `docs/context-observation-compression-assembly-design.md`
+- `docs/assembly-lego-editor-design.md`
+- `docs/rfc/0005-contract-freeze-architecture-tui.md`
+- `docs/rfc/0006-m6-semantic-feedback-staged-plans.md`
+- `docs/research/virtual-context-comparison.md`
+- `docs/tui-user-guide.md`
 
 ## Project Facts
 
-- Existing architecture branch already added these live DTO endpoints:
-  `/_api/tui/overview`, `/_api/tui/context-cache`, `/_api/tui/requests`,
-  `/_api/tui/hitl-review/{request_id}`, `/_api/tui/blocks/{block_id}`,
-  `/_api/tui/action-preview`, and `/_api/turns/{turn_id}/inspector`.
-- Existing HITL action endpoints are `/_api/hitl/{request_id}/release` and
-  `/_api/hitl/{request_id}/use-auto`.
-- Existing CLI entry point is `ctxpress.cli:main`; default and `proxy`
-  subcommands run the backend.
-- `rich>=13.7`, `httpx[http2]>=0.27`, and `fastapi/uvicorn` are already project
-  dependencies.
-- Required TUI explicit states include `raw_request_unavailable`,
-  `summary_missing`, `summary_stale`, `rewrite_unavailable`,
-  `fallback_transparent`, `cache_risk_unknown`, `store_unavailable`,
-  `upstream_error`, `omit_schema_uncertain`, and `protected_atom`.
-- HITL Assembly Lego Editor source of truth is
-  `docs/assembly-lego-editor-design.md`.
-- The Lego editor must release the edited local draft body, not an empty body
-  or unchanged proposed recipe.
-- Omit edits must use deterministic materializer safety validation and must not
-  allow protected atom removal.
-- TUI render code still must not import backend domain models or perform I/O.
-- M5 Episode-Level Editing must default HITL review to episode/group rows while
-  preserving expanded child atom editing.
-- Episode UI state is only a view; preview/release bodies must remain
-  deterministic atom-keyed draft bodies.
-- Partially unsafe, protected, or unavailable episode edits must be rejected or
-  explicitly degraded with visible warnings, never silently applied to a subset.
-- M6 source of truth is
-  `docs/rfc/0006-m6-semantic-feedback-staged-plans.md`.
-- M6 write actions must include freshness guards where applicable and reject
-  stale targets with `stale_target`.
-- Human summaries may be used by HITL/auto only when `content_hash` matches,
-  freshness is fresh, status is active, trust is human-verified, and config
-  allows human summaries.
-- Semantic candidates are untrusted until human-confirmed; confirmed
-  constraints default to `guideline`, and `requirement` needs explicit
-  confirmation.
-- Saved recipes default to conversation scope and do not auto-apply by default.
-- Staged plan apply must revalidate protected atoms, raw availability, summary
-  freshness, and omit schema safety before materialization.
+- Previous `.codex-goal/` contents described the older TUI/M5/M6 goals on
+  `codex/tui-full`; they were replaced for this HITL Context IDE goal on
+  2026-05-18.
+- Existing useful pieces from the docs include Atom/CompactGroup/Segment models,
+  SummaryScheduler, SemanticCandidate/SemanticBlock persistence,
+  Recipe/AssemblyPlan compatibility, MaterializedPayload, cache analysis,
+  legacy HITL preview/release routes, and TUI client/state/render foundations.
+- Suggested new package from the goal overlay:
+  `ctxpress/hitl/{model.py,cards.py,compiler.py,manifest.py,provider_graph.py,summary_fallback.py}`.
+- Existing compatibility routes must remain valid:
+  `/_api/tui/hitl-review/{request_id}`,
+  `/_api/hitl/{request_id}/preview`,
+  `/_api/hitl/{request_id}/release`,
+  `/_api/hitl/{request_id}/use-auto`, and
+  `/_api/hitl/{request_id}/cancel`.
+- Context IDE V1 implementation now lives in `ctxpress/hitl/` with
+  `LogicalContextDraft`, context cards, extractive fallback summaries,
+  ProviderGraph/tool safety, Context Manifest materialization, and a
+  deterministic compiler.
+- Context IDE backend routes now exist under
+  `/_api/tui/hitl-context/{request_id}` with `draft`, `compile`, and `release`
+  POST actions.
+- Compiled logical draft release uses `Recipe.materialized_payload`; the proxy
+  applies that provider payload directly when present.
+- The TUI HITL screen now fetches `hitl_context`, renders Available Context /
+  Context Draft / Compile Preview, and keeps the legacy block editor as a
+  compatibility surface.
 
 ## Current Baseline
 
-- Branch: `codex/tui-full`.
-- Baseline commit: `f8eaf24 fix unsafe omit action preview`.
-- Architecture ledger was replaced on this branch with TUI-specific ledger
-  files before implementation.
+- Worktree was clean before branch creation.
+- Branch `codex/hitl-context-ide` was created from `codex/tui-full` before
+  implementation work.

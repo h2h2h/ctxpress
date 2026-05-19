@@ -684,6 +684,9 @@ class SqliteStore:
             pinned_atoms=pinned_atoms,
             omitted_atoms=omitted_atoms,
             operations=operations,
+            materialized_payload=payload.get("materialized_payload")
+            if isinstance(payload.get("materialized_payload"), dict)
+            else None,
         )
 
     def get_summary(self, content_hash: str, model_key: str):

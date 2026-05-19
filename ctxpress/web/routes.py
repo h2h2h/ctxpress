@@ -8,7 +8,7 @@ import json
 import logging
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from fastapi import APIRouter
@@ -409,6 +409,102 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
             return JSONResponse({"error": "request not pending", "code": "not_pending"}, 404)
         _queue_tui_on_demand_summaries_once(app, review)
         return _tui_hitl_review_dto(review, config, app)
+
+    @app.get("/_api/tui/hitl-context/{request_id}")
+    async def tui_hitl_context(request_id: str) -> dict:
+        review = _pending_review(app, request_id)
+        if review is None:
+            return JSONResponse({"error": "request not pending", "code": "not_pending"}, 404)
+        _queue_tui_on_demand_summaries_once(app, review)
+        draft = _hitl_context_saved_draft(app, request_id, config)
+        return _hitl_context_ide_dto(app, store, config, review, draft)
+
+    @app.post("/_api/tui/hitl-context/{request_id}/draft")
+    async def tui_hitl_context_draft(request_id: str, body: dict):
+        review = _pending_review(app, request_id)
+        if review is None:
+            return JSONResponse({"error": "request not pending", "code": "not_pending"}, 404)
+        try:
+            draft = _hitl_context_draft_from_body(app, request_id, body, config)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc), "code": "invalid_draft"}, 400)
+        _hitl_context_save_draft(app, draft)
+        return _hitl_context_ide_dto(app, store, config, review, draft)
+
+    @app.post("/_api/tui/hitl-context/{request_id}/compile")
+    async def tui_hitl_context_compile(request_id: str, body: dict):
+        review = _pending_review(app, request_id)
+        if review is None:
+            return JSONResponse({"error": "request not pending", "code": "not_pending"}, 404)
+        try:
+            draft = _hitl_context_draft_from_body(app, request_id, body, config)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc), "code": "invalid_draft"}, 400)
+        compile_result = _compile_hitl_context(app, store, config, review, draft)
+        return compile_result.as_dict()
+
+    @app.post("/_api/tui/hitl-context/{request_id}/release")
+    async def tui_hitl_context_release(request_id: str, body: dict):
+        if not config.hitl.enabled:
+            return JSONResponse(
+                {"error": "HITL is not enabled. Set hitl.enabled=true.", "code": "hitl_disabled"},
+                403,
+            )
+        review = _pending_review(app, request_id)
+        if review is None:
+            return JSONResponse({"error": "request not pending", "code": "not_pending"}, 404)
+        try:
+            draft = _hitl_context_draft_from_body(app, request_id, body, config)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc), "code": "invalid_draft"}, 400)
+        compile_result = _compile_hitl_context(app, store, config, review, draft)
+        if compile_result.status == "error" or compile_result.preview_payload is None:
+            return JSONResponse(
+                {
+                    "error": "logical draft compile failed",
+                    "code": "compile_failed",
+                    "compile_result": compile_result.as_dict(),
+                },
+                400,
+            )
+        from ctxpress.recipe.model import Level, Recipe, RecipeMetadata
+
+        recipe_id = "recipe:hitl_context:" + _short_hash(request_id, draft.draft_id)
+        recipe = Recipe(
+            recipe_id=recipe_id,
+            request_id=request_id,
+            conversation_id=review.conversation_id,
+            session_id=review.session_id,
+            base_request_id=request_id,
+            block_levels={atom.atom_id: Level.L3_FULL for atom in review.atoms},
+            metadata=RecipeMetadata(
+                source="hitl_user",
+                proposed_at=review.proposed_recipe.metadata.proposed_at,
+                finalized_at=time.time(),
+                estimated_tokens_in=int(
+                    compile_result.token_summary.get("compiled_tokens")
+                    or sum(atom.tokens for atom in review.atoms)
+                ),
+                estimated_tokens_saved=0,
+                apply_status="not_applied",
+            ),
+            materialized_payload=compile_result.preview_payload,
+        )
+        coordinator = getattr(app.state, "coordinator", None)
+        if coordinator is None or not hasattr(coordinator, "release"):
+            return JSONResponse(
+                {"error": "HITL coordinator unavailable", "code": "hitl_unavailable"}, 503
+            )
+        ok = coordinator.release(request_id, recipe)
+        if not ok:
+            return JSONResponse({"error": "request not pending", "code": "not_pending"}, 404)
+        _hitl_context_save_draft(app, draft)
+        return {
+            "status": "released",
+            "request_id": request_id,
+            "recipe_id": recipe_id,
+            "compile_result": compile_result.as_dict(),
+        }
 
     @app.get("/_api/tui/blocks/{block_id}")
     async def tui_block_detail(block_id: str, request_id: str | None = None) -> dict:
@@ -3439,6 +3535,146 @@ def _turn_summary(turn) -> str:
     if turn.analysis.per_message:
         return turn.analysis.per_message[-1].preview
     return turn.response_preview or turn.request_id
+
+
+def _hitl_context_saved_draft(app, request_id: str, config: Config):
+    from ctxpress.hitl.model import LogicalContextDraft
+
+    drafts = getattr(app.state, "hitl_context_drafts", None)
+    if drafts is None:
+        drafts = {}
+        app.state.hitl_context_drafts = drafts
+    draft = drafts.get(request_id)
+    if draft is not None:
+        return draft
+    return LogicalContextDraft.initial(
+        request_id,
+        target_window=config.context_window.default,
+    )
+
+
+def _hitl_context_save_draft(app, draft) -> None:
+    drafts = getattr(app.state, "hitl_context_drafts", None)
+    if drafts is None:
+        drafts = {}
+        app.state.hitl_context_drafts = drafts
+    drafts[draft.request_id] = draft
+
+
+def _hitl_context_draft_from_body(app, request_id: str, body: dict, config: Config):
+    from ctxpress.hitl.model import DraftSelection, LogicalContextDraft
+
+    if "draft" in body and isinstance(body["draft"], dict):
+        draft = LogicalContextDraft.from_dict(body["draft"], request_id=request_id)
+    elif "selections" in body or "mode" in body or "constraints" in body:
+        draft = LogicalContextDraft.from_dict(
+            {**body, "request_id": request_id}, request_id=request_id
+        )
+    elif "selection" in body and isinstance(body["selection"], dict):
+        draft = _hitl_context_saved_draft(app, request_id, config)
+        draft = draft.with_selection(DraftSelection.from_dict(body["selection"]))
+    else:
+        draft = _hitl_context_saved_draft(app, request_id, config)
+    if draft.constraints.target_window <= 0:
+        draft = replace(
+            draft,
+            constraints=replace(draft.constraints, target_window=config.context_window.default),
+        )
+    return draft
+
+
+def _hitl_context_ide_dto(app, store, config: Config, review, draft) -> dict:
+    from ctxpress.hitl.compiler import compile_logical_draft
+    from ctxpress.hitl.model import HitlContextIdeDto
+    from ctxpress.observe.tokens import build_counter
+
+    counter = build_counter(config.token_counter.type)
+    cards = _hitl_context_cards(app, store, config, review, draft, counter)
+    compile_result = compile_logical_draft(
+        raw_payload=review.raw_body or {},
+        provider_format=review.format,
+        model=review.model,
+        atoms=review.atoms,
+        cards=cards,
+        draft=draft,
+        counter=counter,
+    )
+    return HitlContextIdeDto(
+        request_id=review.request_id,
+        card_collections=cards.collections,
+        available_cards=cards.cards,
+        draft=draft,
+        compile_result=compile_result,
+        global_map=_hitl_context_global_map(review, compile_result),
+    ).as_dict()
+
+
+def _compile_hitl_context(app, store, config: Config, review, draft):
+    from ctxpress.hitl.compiler import compile_logical_draft
+    from ctxpress.observe.tokens import build_counter
+
+    counter = build_counter(config.token_counter.type)
+    cards = _hitl_context_cards(app, store, config, review, draft, counter)
+    return compile_logical_draft(
+        raw_payload=review.raw_body or {},
+        provider_format=review.format,
+        model=review.model,
+        atoms=review.atoms,
+        cards=cards,
+        draft=draft,
+        counter=counter,
+    )
+
+
+def _hitl_context_cards(app, store, config: Config, review, draft, counter):
+    from ctxpress.blocks.segmenter import fallback_segments_from_compact_groups
+    from ctxpress.hitl.cards import build_context_cards
+
+    summary_statuses = _summary_statuses_for_atoms(app, review.atoms, config)
+    summaries = _summary_map_from_statuses(summary_statuses)
+    if not summaries:
+        summaries = _summary_map_for_atoms(store, review.atoms, config)
+    stored_segments, _store_error = _stored_segments(store, review.session_id)
+    segments = (
+        stored_segments
+        if stored_segments and _segments_cover_atoms(stored_segments, review.atoms)
+        else fallback_segments_from_compact_groups(review.session_id, review.compact_groups)
+    )
+    semantic_blocks = []
+    if hasattr(store, "list_semantic_blocks"):
+        semantic_blocks = store.list_semantic_blocks(session_id=review.session_id, status="active")
+    return build_context_cards(
+        request_id=review.request_id,
+        session_id=review.session_id,
+        conversation_id=review.conversation_id,
+        provider_format=review.format,
+        raw_body=review.raw_body,
+        atoms=review.atoms,
+        compact_groups=review.compact_groups,
+        segments=segments,
+        summaries=summaries,
+        summary_statuses=summary_statuses,
+        semantic_blocks=semantic_blocks,
+        counter=counter,
+        draft=draft,
+    )
+
+
+def _hitl_context_global_map(review, compile_result) -> dict:
+    return {
+        "provider_format": review.format,
+        "model": review.model,
+        "physical": {
+            "manifest_insertion": compile_result.manifest_plan.insertion
+            if compile_result.manifest_plan
+            else "none",
+            "timeline": [entry.as_dict() for entry in compile_result.physical_timeline],
+        },
+        "draft": {
+            "mode": compile_result.cache_impact.get("strategy"),
+            "status": compile_result.status,
+        },
+    }
 
 
 def _tui_hitl_review_dto(review, config: Config, app) -> dict:

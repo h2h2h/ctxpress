@@ -97,10 +97,17 @@ def _footer(state: TuiState) -> Text:
     if hold_status:
         style = THEME.warning_fg if hold_status == "armed" else THEME.graph_text
         text_line.append(f"h hold:{hold_status}  ", style=style)
-    text_line.append(
-        "1 overview  2 inspector  3 hitl  / filter  h hold  d diff  E summary  S stage  A apply  ? help  q quit",
-        style=THEME.graph_text,
-    )
+    if state.screen == "hitl" and state.has_context_ide():
+        shortcuts = (
+            "1 overview  2 inspector  3 hitl  / filter  h hold  "
+            "z/n collection  j/k card  s summary  f full  o remove  P compile  Enter release  ? help  q quit"
+        )
+    else:
+        shortcuts = (
+            "1 overview  2 inspector  3 hitl  / filter  h hold  d diff  E summary  "
+            "S stage  A apply  ? help  q quit"
+        )
+    text_line.append(shortcuts, style=THEME.graph_text)
     return text_line
 
 
@@ -123,12 +130,17 @@ def _body(state: TuiState, mode: LayoutMode, width: int, height: int) -> Rendera
         )
     if state.screen == "hitl":
         return _side_by_side(
-            _requests_panel(state, limit=_request_limit(height), compact=True),
-            _hitl_panel(state),
-            left_ratio=1,
-            right_ratio=2,
-            left_min=34,
-            right_min=52,
+            _requests_panel(
+                state,
+                limit=_request_limit(height),
+                compact=True,
+                show_turns=False,
+            ),
+            _hitl_panel(state, available_height=height),
+            left_ratio=2,
+            right_ratio=7,
+            left_min=32,
+            right_min=90,
         )
     return _desktop_overview(state, height)
 
@@ -478,12 +490,18 @@ def _health_panel(state: TuiState) -> Panel:
     return _panel(Group(*lines), title="health", border_style=THEME.health_box)
 
 
-def _requests_panel(state: TuiState, *, limit: int, compact: bool = False) -> Panel:
+def _requests_panel(
+    state: TuiState,
+    *,
+    limit: int,
+    compact: bool = False,
+    show_turns: bool = True,
+) -> Panel:
     has_conversations = bool(
         as_list(as_dict(state.snapshot_data.get("requests")).get("conversations"))
     )
     rows = state.visible_requests()
-    if has_conversations:
+    if has_conversations and show_turns:
         max_conversation_rows = max(4, min(8 if compact else 10, limit // 2))
         row_limit = min(max_conversation_rows, max(1, len(rows)))
         turn_gap = 2 if compact else 3
@@ -531,11 +549,9 @@ def _requests_panel(state: TuiState, *, limit: int, compact: bool = False) -> Pa
                 else ["", "no conversations", "", "", "", "", "", ""]
             )
         )
-    body: RenderableType = (
-        table
-        if not has_conversations
-        else Group(table, _turns_table(state, limit=turn_limit, compact=compact))
-    )
+    body: RenderableType = table
+    if has_conversations and show_turns:
+        body = Group(table, _turns_table(state, limit=turn_limit, compact=compact))
     return _panel(
         body,
         title=f"conversations {_position_hint(start, end, len(rows))}",
@@ -1021,7 +1037,7 @@ def _inspector_raw(inspector: dict[str, Any]) -> RenderableType:
     )
 
 
-def _hitl_panel(state: TuiState) -> Panel:
+def _hitl_panel(state: TuiState, *, available_height: int | None = None) -> Panel:
     review = as_dict(state.snapshot_data.get("hitl_review"))
     if not review:
         return _panel(
@@ -1029,6 +1045,13 @@ def _hitl_panel(state: TuiState) -> Panel:
             title="hitl editor",
             border_style=THEME.warning_fg,
         )
+    context_workspace = _hitl_context_workspace_panel(
+        state,
+        review,
+        available_height=available_height,
+    )
+    if context_workspace is not None:
+        return context_workspace
     budget = as_dict(review.get("budget"))
     cache = as_dict(review.get("cache"))
     usage_ratio = _ratio(budget.get("payload_tokens"), budget.get("context_window"))
@@ -1067,11 +1090,13 @@ def _hitl_panel(state: TuiState) -> Panel:
             _value(str(integer(review.get("saved_recipe_count"))), THEME.graph_text),
         ),
     )
-    sections: list[RenderableType] = [
-        header,
-        _hitl_decision_panel(review),
-        _hitl_blocks_table(state),
-    ]
+    sections: list[RenderableType] = [header]
+    sections.extend(
+        [
+            _hitl_decision_panel(review),
+            _hitl_blocks_table(state),
+        ]
+    )
     if _block_diff_visible(state):
         sections.append(_block_diff_panel(state))
     sections.append(_block_detail_panel(state))
@@ -1089,6 +1114,420 @@ def _hitl_panel(state: TuiState) -> Panel:
         Group(*sections),
         title="hitl assembly editor",
         border_style=THEME.traffic_box,
+    )
+
+
+def _hitl_context_workspace_panel(
+    state: TuiState,
+    review: dict[str, Any],
+    *,
+    available_height: int | None = None,
+) -> Panel | None:
+    context = as_dict(state.snapshot_data.get("hitl_context"))
+    if not context:
+        return None
+    compile_result = as_dict(context.get("compile_result"))
+    budget = as_dict(compile_result.get("budget_estimate"))
+    cache = as_dict(compile_result.get("cache_impact"))
+    token_summary = as_dict(compile_result.get("token_summary"))
+    header = Group(
+        Text.assemble(
+            _label("conversation"),
+            _value(
+                clip(context.get("request_id") or review.get("request_id"), 18), THEME.warning_fg
+            ),
+            _muted("  scope "),
+            _value("conversation", THEME.proc_misc),
+            _muted("  status "),
+            badge(compile_result.get("status")),
+            _muted("  mode "),
+            _value(
+                str(as_dict(context.get("draft")).get("mode") or "cache_safe"), THEME.assembly_box
+            ),
+            _muted("  cache "),
+            _value(str(cache.get("risk") or "safe"), THEME.proc_misc),
+        ),
+        Text.assemble(
+            _label("compiled"),
+            _value(
+                tokens(token_summary.get("compiled_tokens")),
+                THEME.main_fg,
+            ),
+            _muted(" / target "),
+            _value(tokens(budget.get("target_tokens")), THEME.graph_text),
+            _muted("  remaining "),
+            _value(tokens(budget.get("remaining_tokens")), THEME.proc_misc),
+            _muted("  overflow "),
+            _value(
+                tokens(budget.get("overflow_tokens")),
+                THEME.warning_fg if integer(budget.get("overflow_tokens")) else THEME.graph_text,
+            ),
+            _muted("  manifest "),
+            _value(
+                str(as_dict(compile_result.get("manifest_plan")).get("insertion") or "none"),
+                THEME.context_box,
+            ),
+        ),
+        Text.assemble(
+            _value("Available Context", THEME.context_box),
+            _muted("  ->  "),
+            _value("Context Draft", THEME.assembly_box),
+            _muted("  ->  "),
+            _value("Compile Preview", THEME.proc_misc),
+        ),
+    )
+    inner_panel_height = max(8, available_height - 8) if available_height is not None else None
+    columns = Table.grid(expand=True)
+    columns.add_column(ratio=1, min_width=30)
+    columns.add_column(ratio=1, min_width=30)
+    columns.add_column(ratio=1, min_width=30)
+    columns.add_row(
+        _hitl_available_context_panel(state, context, panel_height=inner_panel_height),
+        _hitl_context_draft_panel(context, panel_height=inner_panel_height),
+        _hitl_compile_preview_panel(context, panel_height=inner_panel_height),
+    )
+    footer = Text(
+        "z/n collection  j/k card  s add summary  f add full  o remove  P compile  Enter release  u auto  x original",
+        style=THEME.graph_text,
+    )
+    return _panel(
+        Group(header, _global_context_map_line(context), columns, footer),
+        title="hitl context ide",
+        border_style=THEME.context_box,
+    )
+
+
+def _hitl_available_context_panel(
+    state: TuiState,
+    context: dict[str, Any],
+    *,
+    panel_height: int | None = None,
+) -> Panel:
+    collections = [as_dict(row) for row in as_list(context.get("card_collections"))]
+    cards = state.visible_context_cards()
+    selected = state.selected_context_card()
+    selected_collection = state.selected_context_collection()
+    selected_collection_id = str(selected_collection.get("collection_id") or "")
+    total_cards = sum(integer(row.get("count")) for row in collections)
+    loaded_cards = sum(integer(row.get("loaded_count")) for row in collections)
+    issue_cards = sum(integer(row.get("issue_count")) for row in collections)
+    total_tokens = sum(integer(row.get("total_tokens")) for row in collections)
+    lines: list[RenderableType] = [
+        Text.assemble(
+            _label("library"),
+            _value(f"{loaded_cards}/{total_cards} loaded", THEME.proc_misc),
+            _muted("  total "),
+            _value(tokens(total_tokens), THEME.graph_text),
+            _muted("  issues "),
+            _value(str(issue_cards), THEME.warning_fg if issue_cards else THEME.graph_text),
+        )
+    ]
+    collection_table = Table.grid(expand=True)
+    collection_table.add_column(width=1, no_wrap=True)
+    collection_table.add_column(ratio=2, min_width=8, overflow="ellipsis", no_wrap=True)
+    collection_table.add_column(width=7, justify="right", no_wrap=True)
+    collection_table.add_column(width=7, justify="right", no_wrap=True)
+    collection_table.add_column(width=5, justify="right", no_wrap=True)
+    for row in collections:
+        selected_row = str(row.get("collection_id") or "") == selected_collection_id
+        style = f"bold {THEME.selected_fg} on {THEME.selected_bg}" if selected_row else ""
+        issues = integer(row.get("issue_count"))
+        collection_table.add_row(
+            ">" if selected_row else " ",
+            clip(row.get("title") or row.get("collection_id"), 14),
+            f"{integer(row.get('loaded_count'))}/{integer(row.get('count'))}",
+            tokens(row.get("total_tokens")),
+            f"{issues}!" if issues else "ok",
+            style=style,
+        )
+    if collections:
+        lines.extend([_muted("collections"), collection_table, _rule(24)])
+    if cards:
+        start, end, selected_index = _window_for_selection(
+            len(cards), state.selected_block_index, 5
+        )
+        lines.append(
+            Text.assemble(
+                _label("cards"),
+                _value(clip(selected_collection.get("title") or selected_collection_id, 18)),
+                _muted(" "),
+                _value(_position_hint(start, end, len(cards)), THEME.graph_text),
+            )
+        )
+        for idx, row in enumerate(cards[start:end], start=start):
+            style = (
+                f"bold {THEME.selected_fg} on {THEME.selected_bg}" if idx == selected_index else ""
+            )
+            mode = _context_card_options(row)
+            estimate = _context_card_token_estimate(
+                row,
+                "summary" if str(row.get("kind") or "") == "segment" else "full",
+            )
+            lines.append(
+                Text.assemble(
+                    Text("> " if idx == selected_index else "  ", style=style),
+                    Text(_context_card_marker(row), style=style or _state_color(row.get("state"))),
+                    Text(" "),
+                    Text(f"{_context_kind_label(row):<7}", style=style),
+                    Text(clip(row.get("title") or row.get("card_id"), 30), style=style),
+                    Text("  "),
+                    _value(tokens(estimate), style if style else THEME.proc_misc),
+                    Text("  "),
+                    _muted(clip(mode, 18)),
+                )
+            )
+        if selected:
+            lines.append(
+                Text.assemble(
+                    _label("preview"),
+                    _value(
+                        clip(selected.get("title") or selected.get("card_id"), 28), THEME.main_fg
+                    ),
+                )
+            )
+            lines.append(
+                Text(
+                    clip(_single_line(selected.get("text_preview")), 92),
+                    style=THEME.graph_text,
+                )
+            )
+            lines.append(
+                Text.assemble(
+                    _label("state"),
+                    _value(
+                        str(selected.get("state") or "available"),
+                        _state_color(selected.get("state")),
+                    ),
+                    _muted("  source "),
+                    _value(str(len(as_list(selected.get("source_refs")))), THEME.graph_text),
+                )
+            )
+    if not cards:
+        lines.append(Text("No cards in selected collection.", style=THEME.warning_fg))
+    return _panel(
+        Group(*lines),
+        title="1 Available Context",
+        border_style=THEME.context_box,
+        height=panel_height,
+    )
+
+
+def _hitl_context_draft_panel(
+    context: dict[str, Any],
+    *,
+    panel_height: int | None = None,
+) -> Panel:
+    draft = as_dict(context.get("draft"))
+    cards = {
+        str(card.get("card_id")): as_dict(card) for card in as_list(context.get("available_cards"))
+    }
+    selections = [as_dict(item) for item in as_list(draft.get("selections"))]
+    compile_result = as_dict(context.get("compile_result"))
+    budget = as_dict(compile_result.get("budget_estimate"))
+    total_tokens = sum(
+        _context_selection_token_estimate(cards.get(str(item.get("card_id"))) or {}, item)
+        for item in selections
+    )
+    constraints = as_dict(draft.get("constraints"))
+    lines: list[RenderableType] = [
+        Text.assemble(
+            _label("logical draft"),
+            _value(f"{len(selections)} cards", THEME.proc_misc if selections else THEME.graph_text),
+            _muted("  selected "),
+            _value(tokens(total_tokens), THEME.proc_misc if selections else THEME.graph_text),
+        ),
+        Text.assemble(
+            _label("mode"),
+            _value(str(draft.get("mode") or "cache_safe"), THEME.assembly_box),
+            _muted("  order "),
+            _value(
+                "original" if constraints.get("preserve_chronology", True) else "custom",
+                THEME.context_box,
+            ),
+        ),
+        Text.assemble(
+            _label("safe reserve"),
+            _value(tokens(budget.get("minimum_safe_tokens")), THEME.graph_text),
+            _muted("  target "),
+            _value(tokens(budget.get("target_tokens")), THEME.graph_text),
+        ),
+    ]
+    if selections:
+        lines.append(_rule(24))
+        for index, item in enumerate(selections[:8], start=1):
+            card = cards.get(str(item.get("card_id"))) or {}
+            representation = str(item.get("representation") or "add")
+            estimate = _context_selection_token_estimate(card, item)
+            lines.append(
+                Text.assemble(
+                    _value(f"{index}. ", THEME.proc_misc),
+                    _value(clip(card.get("title") or item.get("card_id"), 34), THEME.main_fg),
+                    _muted("  "),
+                    _value(representation, THEME.context_box),
+                    _muted("  "),
+                    _value(tokens(estimate), THEME.graph_text),
+                )
+            )
+    else:
+        lines.append(
+            Text("Draft is empty. Add cards from Available Context.", style=THEME.graph_text)
+        )
+    return _panel(
+        Group(*lines),
+        title="2 Context Draft",
+        border_style=THEME.assembly_box,
+        height=panel_height,
+    )
+
+
+def _hitl_compile_preview_panel(
+    context: dict[str, Any],
+    *,
+    panel_height: int | None = None,
+) -> Panel:
+    compile_result = as_dict(context.get("compile_result"))
+    budget = as_dict(compile_result.get("budget_estimate"))
+    cache = as_dict(compile_result.get("cache_impact"))
+    token_summary = as_dict(compile_result.get("token_summary"))
+    hints = [as_dict(hint) for hint in as_list(compile_result.get("hints"))]
+    timeline = [as_dict(item) for item in as_list(compile_result.get("physical_timeline"))]
+    target_tokens = integer(budget.get("target_tokens"))
+    compiled_tokens = integer(token_summary.get("compiled_tokens"))
+    ratio = compiled_tokens / target_tokens if target_tokens else 0
+    lines: list[RenderableType] = [
+        Text.assemble(
+            _label("compiler"),
+            badge(compile_result.get("status")),
+            _muted("  cache "),
+            _value(str(cache.get("risk") or "safe"), THEME.proc_misc),
+        ),
+        Text.assemble(
+            _label("budget"),
+            _value(tokens(compiled_tokens), THEME.main_fg),
+            _muted(" / "),
+            _value(tokens(target_tokens), THEME.graph_text),
+        ),
+        meter(ratio, width=16),
+        Text.assemble(
+            _label("remaining"),
+            _value(tokens(budget.get("remaining_tokens")), THEME.proc_misc),
+            _muted("  overflow "),
+            _value(
+                tokens(budget.get("overflow_tokens")),
+                THEME.warning_fg if integer(budget.get("overflow_tokens")) else THEME.graph_text,
+            ),
+        ),
+        Text.assemble(
+            _label("cache frontier"),
+            _value(tokens(cache.get("frontier_position")), THEME.graph_text),
+            _muted("  invalidated "),
+            _value(tokens(cache.get("invalidated_cached_tokens")), THEME.graph_text),
+        ),
+        _rule(24),
+        _muted("physical order"),
+    ]
+    for index, entry in enumerate(timeline[:5], start=1):
+        lines.append(
+            Text.assemble(
+                _value(f"{index}. ", THEME.proc_misc),
+                _value(clip(entry.get("label"), 24), THEME.main_fg),
+                _muted("  "),
+                _value(clip(entry.get("placement"), 20), THEME.context_box),
+                _muted("  "),
+                _value(tokens(entry.get("token_estimate")), THEME.graph_text),
+            )
+        )
+    if hints:
+        lines.append(_rule(24))
+        lines.append(_muted("compiler hints"))
+        for hint in hints[:5]:
+            lines.append(
+                Text.assemble(
+                    _value(str(hint.get("code") or ""), _state_color(hint.get("severity"))),
+                    _muted("  "),
+                    _muted(clip(hint.get("message"), 56)),
+                )
+            )
+    else:
+        lines.append(Text("No compiler hints.", style=THEME.graph_text))
+    return _panel(
+        Group(*lines),
+        title="3 Compile Preview",
+        border_style=THEME.proc_misc,
+        height=panel_height,
+    )
+
+
+def _single_line(value: object) -> str:
+    return " ".join(str(value or "").split())
+
+
+def _context_kind_label(card: dict[str, Any]) -> str:
+    kind = str(card.get("kind") or "")
+    labels = {
+        "fact": "Fact",
+        "segment": "Summary",
+        "tool_cluster": "Tool",
+        "source_span": "Source",
+    }
+    return labels.get(kind, kind or "Card")
+
+
+def _context_card_marker(card: dict[str, Any]) -> str:
+    metadata = as_dict(card.get("metadata"))
+    summary_status = str(card.get("summary_status") or "")
+    if metadata.get("warning") or any(
+        word in summary_status for word in ("fallback", "failed", "missing", "error")
+    ):
+        return "[!]"
+    state = str(card.get("state") or "")
+    if state == "loaded":
+        return "[+]"
+    if state in {"required", "selected"}:
+        return "[*]"
+    if state in {"removed", "unloaded", "omitted"}:
+        return "[-]"
+    return "[ ]"
+
+
+def _context_card_options(card: dict[str, Any]) -> str:
+    options = [str(item) for item in as_list(card.get("representation_options")) if item]
+    if not options:
+        return "add"
+    return "/".join(options)
+
+
+def _context_selection_token_estimate(card: dict[str, Any], selection: dict[str, Any]) -> int:
+    if str(selection.get("action") or "add") == "remove":
+        return 0
+    representation = str(selection.get("representation") or "")
+    if not representation or representation == "add":
+        representation = "summary" if str(card.get("kind") or "") == "segment" else "full"
+    return _context_card_token_estimate(card, representation)
+
+
+def _context_card_token_estimate(card: dict[str, Any], representation: str) -> int:
+    if representation in {"remove", "metadata", "omit"}:
+        return 0
+    full = integer(card.get("tokens_full"))
+    summary = integer(card.get("tokens_summary"))
+    if representation == "summary":
+        return summary or full
+    if representation == "full":
+        return full or summary
+    return full or summary
+
+
+def _global_context_map_line(context: dict[str, Any]) -> Text:
+    global_map = as_dict(context.get("global_map"))
+    physical = as_dict(global_map.get("physical"))
+    return Text.assemble(
+        _label("Global Context Map"),
+        _value(str(global_map.get("provider_format") or "unknown"), THEME.main_fg),
+        _muted(" / "),
+        _value(clip(global_map.get("model"), 18), THEME.graph_text),
+        _muted("  physical "),
+        _value(str(physical.get("manifest_insertion") or "none"), THEME.context_box),
     )
 
 
@@ -1467,7 +1906,7 @@ def _overlay(state: TuiState) -> Panel | None:
                 "Keys: j/k conversations or inspector blocks, ,/. turns, j/k blocks in HITL, tab screen, "
                 "w/b/r/a inspector views, e expand/collapse, Space/f/s/v/m/t edit depth, "
                 "PgUp/PgDn page HITL blocks, d full diff, g full gist, m full messages, t full tree, "
-                "f full raw, o omit, p pin, P preview, Enter release or expand block, "
+                "z/n Context IDE collections, f full raw, o omit, p pin, P preview, Enter release or expand block, "
                 "E edit summary, C confirm candidate, R reject candidate, "
                 "W save recipe, S stage, A apply staged, D discard staged, h toggle hold-next, u use-auto, "
                 "x fallback-transparent, / filter."
@@ -1522,7 +1961,13 @@ def _tab(name: str, active: str) -> Text:
     return Text(name, style=style)
 
 
-def _panel(renderable: RenderableType, *, title: str, border_style: str) -> Panel:
+def _panel(
+    renderable: RenderableType,
+    *,
+    title: str,
+    border_style: str,
+    height: int | None = None,
+) -> Panel:
     return Panel(
         renderable,
         box=box.ROUNDED,
@@ -1531,6 +1976,7 @@ def _panel(renderable: RenderableType, *, title: str, border_style: str) -> Pane
         border_style=border_style,
         style=APP_STYLE,
         padding=(0, 1),
+        height=height,
     )
 
 
