@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import textwrap
 from datetime import datetime
 from typing import Any
 
@@ -100,7 +101,8 @@ def _footer(state: TuiState) -> Text:
     if state.screen == "hitl" and state.has_context_ide():
         shortcuts = (
             "1 overview  2 inspector  3 hitl  / filter  h hold  "
-            "z/n collection  j/k card  s summary  f full  o remove  P compile  Enter release  ? help  q quit"
+            "z/n collection  j/k card  e fact detail  s summary  f full  o remove  "
+            "P compile  Enter release  ? help  q quit"
         )
     else:
         shortcuts = (
@@ -188,6 +190,8 @@ def _overlay_size(state: TuiState) -> int:
             return 18
         return 14
     if state.overlay == "hitl_diff":
+        return 18
+    if state.overlay == "context_card_detail":
         return 18
     return 5
 
@@ -1187,7 +1191,8 @@ def _hitl_context_workspace_panel(
         _hitl_compile_preview_panel(context, panel_height=inner_panel_height),
     )
     footer = Text(
-        "z/n collection  j/k card  s add summary  f add full  o remove  P compile  Enter release  u auto  x original",
+        "z/n collection  j/k card  PgUp/PgDn page  e fact detail  s add summary  f add full  "
+        "o remove  P compile  Enter release  u auto  x original",
         style=THEME.graph_text,
     )
     return _panel(
@@ -1243,15 +1248,22 @@ def _hitl_available_context_panel(
     if collections:
         lines.extend([_muted("collections"), collection_table, _rule(24)])
     if cards:
-        start, end, selected_index = _window_for_selection(
-            len(cards), state.selected_block_index, 5
-        )
+        if selected_collection_id == "facts":
+            start, end, selected_index = _page_for_selection(
+                len(cards), state.selected_block_index, 5
+            )
+            position = _page_position_hint(start, end, len(cards), 5)
+        else:
+            start, end, selected_index = _window_for_selection(
+                len(cards), state.selected_block_index, 5
+            )
+            position = _position_hint(start, end, len(cards))
         lines.append(
             Text.assemble(
                 _label("cards"),
                 _value(clip(selected_collection.get("title") or selected_collection_id, 18)),
                 _muted(" "),
-                _value(_position_hint(start, end, len(cards)), THEME.graph_text),
+                _value(position, THEME.graph_text),
             )
         )
         for idx, row in enumerate(cards[start:end], start=start):
@@ -1277,31 +1289,35 @@ def _hitl_available_context_panel(
                 )
             )
         if selected:
-            lines.append(
-                Text.assemble(
-                    _label("preview"),
-                    _value(
-                        clip(selected.get("title") or selected.get("card_id"), 28), THEME.main_fg
-                    ),
+            if str(selected.get("kind") or "") == "fact":
+                lines.extend(_hitl_fact_card_detail_lines(state, selected, panel_height))
+            else:
+                lines.append(
+                    Text.assemble(
+                        _label("preview"),
+                        _value(
+                            clip(selected.get("title") or selected.get("card_id"), 28),
+                            THEME.main_fg,
+                        ),
+                    )
                 )
-            )
-            lines.append(
-                Text(
-                    clip(_single_line(selected.get("text_preview")), 92),
-                    style=THEME.graph_text,
+                lines.append(
+                    Text(
+                        clip(_single_line(selected.get("text_preview")), 92),
+                        style=THEME.graph_text,
+                    )
                 )
-            )
-            lines.append(
-                Text.assemble(
-                    _label("state"),
-                    _value(
-                        str(selected.get("state") or "available"),
-                        _state_color(selected.get("state")),
-                    ),
-                    _muted("  source "),
-                    _value(str(len(as_list(selected.get("source_refs")))), THEME.graph_text),
+                lines.append(
+                    Text.assemble(
+                        _label("state"),
+                        _value(
+                            str(selected.get("state") or "available"),
+                            _state_color(selected.get("state")),
+                        ),
+                        _muted("  source "),
+                        _value(str(len(as_list(selected.get("source_refs")))), THEME.graph_text),
+                    )
                 )
-            )
     if not cards:
         lines.append(Text("No cards in selected collection.", style=THEME.warning_fg))
     return _panel(
@@ -1460,6 +1476,87 @@ def _hitl_compile_preview_panel(
 
 def _single_line(value: object) -> str:
     return " ".join(str(value or "").split())
+
+
+def _hitl_fact_card_detail_lines(
+    state: TuiState,
+    card: dict[str, Any],
+    panel_height: int | None,
+) -> list[RenderableType]:
+    metadata = as_dict(card.get("metadata"))
+    card_id = str(card.get("card_id") or "")
+    expanded = card_id in state.expanded_context_cards
+    fact_text = str(card.get("text_full") or card.get("text_preview") or card.get("title") or "")
+    wrapped = _wrapped_detail_lines(fact_text, width=54)
+    limit = _fact_detail_line_limit(panel_height, expanded)
+    clipped = len(wrapped) > limit
+    visible = wrapped[:limit] if clipped else wrapped
+    fact_type = str(metadata.get("fact_type") or metadata.get("trust_level") or "fact")
+    confidence = metadata.get("confidence")
+    confidence_text = f"{float(confidence):.2f}" if isinstance(confidence, int | float) else "n/a"
+    detail_state = "expanded" if expanded else "detail"
+    action_hint = "Esc close" if expanded else "e detail" if clipped else ""
+
+    lines: list[RenderableType] = [
+        _rule(24),
+        Text.assemble(
+            _label("fact"),
+            _value(clip(card.get("title") or card_id, 36), THEME.main_fg),
+            _muted("  "),
+            _value(detail_state, THEME.context_box),
+            _muted("  " if action_hint else ""),
+            _value(action_hint, THEME.graph_text) if action_hint else Text(""),
+        ),
+        Text.assemble(
+            _label("type"),
+            _value(fact_type, THEME.proc_misc),
+            _muted("  confidence "),
+            _value(confidence_text, THEME.graph_text),
+            _muted("  source "),
+            _value(str(len(as_list(card.get("source_refs")))), THEME.graph_text),
+        ),
+    ]
+    for line in visible:
+        lines.append(Text(line, style=THEME.graph_text))
+    if clipped:
+        lines.append(
+            _muted(
+                "e opens full fact detail"
+                if not expanded
+                else "fact is longer than the visible terminal area"
+            )
+        )
+    elif expanded:
+        lines.append(_muted("e collapse"))
+    return lines
+
+
+def _fact_detail_line_limit(panel_height: int | None, expanded: bool) -> int:
+    if panel_height is None:
+        return 14 if expanded else 8
+    reserved_lines = 12 if expanded else 17
+    return max(4, panel_height - reserved_lines)
+
+
+def _wrapped_detail_lines(value: object, *, width: int) -> list[str]:
+    raw = str(value or "").strip()
+    if not raw:
+        return ["No fact text available."]
+    lines: list[str] = []
+    for paragraph in raw.splitlines():
+        if not paragraph.strip():
+            lines.append("")
+            continue
+        lines.extend(
+            textwrap.wrap(
+                paragraph.strip(),
+                width=width,
+                break_long_words=True,
+                break_on_hyphens=False,
+            )
+            or [paragraph.strip()]
+        )
+    return lines
 
 
 def _context_kind_label(card: dict[str, Any]) -> str:
@@ -1931,6 +2028,8 @@ def _overlay(state: TuiState) -> Panel | None:
         return _inspector_detail_overlay(state)
     if state.overlay == "hitl_diff" and state.hitl_diff_overlay is not None:
         return _hitl_diff_overlay(state)
+    if state.overlay == "context_card_detail" and state.context_card_overlay is not None:
+        return _context_card_detail_overlay(state)
     if state.overlay == "filter":
         return _panel(
             Text(f"filter: {state.filter_text}"),
@@ -2096,6 +2195,57 @@ def _hitl_diff_overlay(state: TuiState) -> Panel:
         title=f"full block diff {clip(_block_id(block), 32)} {start + 1}-{end}/{total_lines}",
         border_style=THEME.compression_box,
     )
+
+
+def _context_card_detail_overlay(state: TuiState) -> Panel:
+    overlay = state.context_card_overlay
+    card = _context_card_for_overlay(state, overlay.card_id if overlay is not None else "")
+    metadata = as_dict(card.get("metadata"))
+    card_id = str(card.get("card_id") or "")
+    fact_text = str(card.get("text_full") or card.get("text_preview") or card.get("title") or "")
+    fact_lines = [
+        (line, THEME.main_fg)
+        for line in _wrapped_detail_lines(fact_text, width=112)
+        if line or fact_text
+    ]
+    if not fact_lines:
+        fact_lines = [("No fact text available.", THEME.warning_fg)]
+    visible_lines = 10
+    body, start, end = _scrollable_overlay_text(
+        fact_lines,
+        overlay.scroll if overlay is not None else 0,
+        visible_lines=visible_lines,
+    )
+    if overlay is not None:
+        overlay.scroll = start
+    confidence = metadata.get("confidence")
+    confidence_text = f"{float(confidence):.2f}" if isinstance(confidence, int | float) else "n/a"
+    header = Text.assemble(
+        _label("fact"),
+        _value(clip(card.get("title") or card_id, 48), THEME.main_fg),
+        _muted("  type "),
+        _value(
+            str(metadata.get("fact_type") or metadata.get("trust_level") or "fact"), THEME.proc_misc
+        ),
+        _muted("  confidence "),
+        _value(confidence_text, THEME.graph_text),
+        _muted("  refs "),
+        _value(str(len(as_list(card.get("source_refs")))), THEME.graph_text),
+    )
+    body.append("j/k scroll  PgUp/PgDn page  Esc close", style=THEME.graph_text)
+    return _panel(
+        Group(header, body),
+        title=f"full fact {clip(card_id, 36)} {start + 1}-{end}/{max(1, len(fact_lines))}",
+        border_style=THEME.context_box,
+    )
+
+
+def _context_card_for_overlay(state: TuiState, card_id: str) -> dict[str, Any]:
+    for card in state.context_cards():
+        row = as_dict(card)
+        if str(row.get("card_id") or "") == card_id:
+            return row
+    return state.selected_context_card()
 
 
 def _hitl_block_for_overlay(state: TuiState, block_id: str) -> dict[str, Any]:

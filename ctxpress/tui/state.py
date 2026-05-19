@@ -300,6 +300,12 @@ class HitlDiffOverlay:
 
 
 @dataclass
+class ContextCardDetailOverlay:
+    card_id: str
+    scroll: int = 0
+
+
+@dataclass
 class HitlDraftState:
     request_id: str
     base_plan_id: str
@@ -326,6 +332,7 @@ class TuiState:
     summary_edit: SummaryEditState | None = None
     inspector_detail_overlay: InspectorDetailOverlay | None = None
     hitl_diff_overlay: HitlDiffOverlay | None = None
+    context_card_overlay: ContextCardDetailOverlay | None = None
     selected_request_index: int = 0
     selected_turn_index: int = 0
     selected_block_index: int = 0
@@ -334,6 +341,7 @@ class TuiState:
     snapshot_data: Snapshot = field(default_factory=dict)
     hitl_drafts: dict[str, HitlDraftState] = field(default_factory=dict)
     expanded_hitl_blocks: set[str] = field(default_factory=set)
+    expanded_context_cards: set[str] = field(default_factory=set)
     expanded_inspector_blocks: set[str] = field(default_factory=set)
     collapsed_turn_nodes: set[str] = field(default_factory=set)
     status: str = ""
@@ -749,6 +757,9 @@ class TuiState:
         if self.overlay == "hitl_diff":
             self._dispatch_hitl_diff_key(key)
             return
+        if self.overlay == "context_card_detail":
+            self._dispatch_context_card_detail_key(key)
+            return
         if key in {"q", "ctrl-c"}:
             self.should_quit = True
         elif key == "?":
@@ -778,6 +789,8 @@ class TuiState:
             self._move_context_card(HITL_BLOCK_PAGE_SIZE)
         elif self.screen == "hitl" and self.has_context_ide() and key in {"pageup", "ctrl-b"}:
             self._move_context_card(-HITL_BLOCK_PAGE_SIZE)
+        elif self.screen == "hitl" and self.has_context_ide() and key == "e":
+            self.open_context_card_detail_overlay()
         elif self.screen == "hitl" and key in {" ", "space"}:
             self.cycle_selected_depth(source)
         elif self.screen == "hitl" and key in {"f", "s", "v", "m", "t"}:
@@ -1032,6 +1045,39 @@ class TuiState:
         self.status = f"{block_id} {state}"
         return True
 
+    def toggle_selected_context_card_expansion(
+        self, *, force: bool = False, collapse: bool = False
+    ) -> bool:
+        card = self.selected_context_card()
+        card_id = str(card.get("card_id") or "")
+        if not card_id:
+            return False
+        if collapse:
+            self.expanded_context_cards.discard(card_id)
+        elif force:
+            self.expanded_context_cards.add(card_id)
+        elif card_id in self.expanded_context_cards:
+            self.expanded_context_cards.remove(card_id)
+        else:
+            self.expanded_context_cards.add(card_id)
+        state = "expanded" if card_id in self.expanded_context_cards else "collapsed"
+        self.status = f"{card_id} {state}"
+        return True
+
+    def open_context_card_detail_overlay(self) -> bool:
+        card = self.selected_context_card()
+        card_id = str(card.get("card_id") or "")
+        if not card_id:
+            return False
+        if str(card.get("kind") or "") != "fact":
+            self.status = f"{card_id} has no expandable fact detail"
+            return False
+        self.context_card_overlay = ContextCardDetailOverlay(card_id=card_id)
+        self.expanded_context_cards.add(card_id)
+        self.overlay = "context_card_detail"
+        self.status = f"{card_id} full fact"
+        return True
+
     def toggle_selected_inspector_block_expansion(
         self, *, force: bool = False, collapse: bool = False
     ) -> bool:
@@ -1129,6 +1175,28 @@ class TuiState:
             return
         if key == "esc":
             self.hitl_diff_overlay = None
+            self.overlay = None
+        elif key in {"j", "down"}:
+            detail.scroll += 1
+        elif key in {"k", "up"}:
+            detail.scroll = max(0, detail.scroll - 1)
+        elif key in {"pagedown", "ctrl-f"}:
+            detail.scroll += 8
+        elif key in {"pageup", "ctrl-b"}:
+            detail.scroll = max(0, detail.scroll - 8)
+        elif key == "home":
+            detail.scroll = 0
+        elif key == "end":
+            detail.scroll = 10_000
+
+    def _dispatch_context_card_detail_key(self, key: str) -> None:
+        detail = self.context_card_overlay
+        if detail is None:
+            self.overlay = None
+            return
+        if key == "esc":
+            self.expanded_context_cards.discard(detail.card_id)
+            self.context_card_overlay = None
             self.overlay = None
         elif key in {"j", "down"}:
             detail.scroll += 1

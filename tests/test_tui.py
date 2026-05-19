@@ -977,6 +977,102 @@ def test_hitl_context_collection_navigation_uses_letter_keys() -> None:
     assert state.selected_context_collection()["collection_id"] == "facts"
 
 
+def test_hitl_fact_cards_page_by_five_and_show_full_detail() -> None:
+    state = TuiState(demo=True, screen="hitl")
+    state.refresh(DemoDataSource())
+    context = state.snapshot_data["hitl_context"]
+    fact_cards = []
+    for index in range(12):
+        number = index + 1
+        fact_cards.append(
+            {
+                "card_id": f"fact:test-{number:02d}",
+                "collection_id": "facts",
+                "kind": "fact",
+                "title": f"Fact number {number:02d}",
+                "text_preview": (
+                    f"Fact number {number:02d}: The user wants the Fact card interface "
+                    "to show a complete durable memory sentence with enough explanatory "
+                    "tail text visible below the card list."
+                ),
+                "source_refs": [f"source:req_demo_hitl:/messages/{number}"],
+                "backing_atom_ids": [f"atom:fact:{number}"],
+                "tokens_full": 32,
+                "tokens_summary": None,
+                "state": "available",
+                "retrieval": None,
+                "summary_status": None,
+                "representation_options": ["add", "remove"],
+                "metadata": {"fact_type": "preference", "confidence": 0.91},
+            }
+        )
+    context["available_cards"] = fact_cards + [
+        card for card in context["available_cards"] if card.get("collection_id") != "facts"
+    ]
+    context["card_collections"][0].update(
+        {"count": 12, "loaded_count": 0, "issue_count": 0, "total_tokens": 384}
+    )
+    context["draft"]["selections"] = []
+    state.selected_context_collection_index = 0
+    state.selected_block_index = 6
+
+    rendered = _render_text(state, 140, 44)
+
+    assert "page 2/3" in rendered
+    assert "Fact number 06" in rendered
+    assert "Fact number 10" in rendered
+    assert "Fact number 01" not in rendered
+    assert "tail text visible" in rendered
+    assert "below the card list." in rendered
+
+
+def test_hitl_fact_card_expand_key_uses_context_card_not_legacy_block() -> None:
+    state = TuiState(demo=True, screen="hitl")
+    state.refresh(DemoDataSource())
+    context = state.snapshot_data["hitl_context"]
+    long_fact = {
+        "card_id": "fact:test-expand",
+        "collection_id": "facts",
+        "kind": "fact",
+        "title": "Expandable fact",
+        "text_preview": (
+            "Expandable fact: "
+            + " ".join(f"detail-{index:02d}" for index in range(60))
+            + " FINALTAIL"
+        ),
+        "source_refs": ["source:req_demo_hitl:/messages/99"],
+        "backing_atom_ids": ["atom:fact:expand"],
+        "tokens_full": 96,
+        "tokens_summary": None,
+        "state": "available",
+        "retrieval": None,
+        "summary_status": None,
+        "representation_options": ["add", "remove"],
+        "metadata": {"fact_type": "memory"},
+    }
+    context["available_cards"] = [long_fact] + [
+        card for card in context["available_cards"] if card.get("collection_id") != "facts"
+    ]
+    context["card_collections"][0].update(
+        {"count": 1, "loaded_count": 0, "issue_count": 0, "total_tokens": 96}
+    )
+    context["draft"]["selections"] = []
+    state.selected_context_collection_index = 0
+    state.selected_block_index = 0
+
+    collapsed = _render_text(state, 140, 28)
+    assert "e fact detail" in collapsed
+
+    state.dispatch_key("e", DemoDataSource())
+    expanded = _render_text(state, 140, 28)
+
+    assert state.overlay == "context_card_detail"
+    assert "fact:test-expand" in state.expanded_context_cards
+    assert "full fact fact:test-expand" in expanded
+    assert "FINALTAIL" in expanded
+    assert "Esc close" in expanded
+
+
 def test_hitl_draft_sets_depth_and_builds_release_body() -> None:
     state = _lego_state()
     state.selected_block_index = 1
