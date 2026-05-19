@@ -251,6 +251,10 @@ rules/regex/TF-IDF/BM25 must not create user-visible Fact cards
 new fact candidates must run relation/update checks before active inventory
 ```
 
+If an in-process LLM enrichment call is awaited from an interactive terminal,
+wrap the await in a Rich `Status` spinner. Keep the compiler/materializer path
+LLM-free and spinner-free.
+
 Fact records should remain structured:
 
 ```text

@@ -172,3 +172,143 @@ Results:
 - Documentation diff covered the UX plan, implementation guide, virtual-context
   comparison, goal overlay, and goal ledger.
 - New pending checklist rows R15/R16 capture implementation work still needed.
+
+## 2026-05-19 - Structured Fact Implementation
+
+Purpose:
+
+- Implement the agreed LLM-only Fact path.
+- Ensure rule/extractive output no longer creates user-addable Fact Cards.
+- Add basic fact lifecycle handling and provenance-preserving storage.
+
+Commands run:
+
+```bash
+.venv/bin/pytest -q tests/test_semantic_enrichment.py
+.venv/bin/ruff check ctxpress/blocks/semantic_enrichment.py ctxpress/feedback ctxpress/hitl/cards.py ctxpress/store/memory.py ctxpress/store/sqlite.py ctxpress/web/routes.py tests/test_semantic_enrichment.py
+.venv/bin/pytest -q tests/test_hitl_context_ide.py tests/test_hitl_context_ide_routes.py tests/test_sqlite_store.py tests/test_semantic_enrichment.py
+.venv/bin/ruff format ctxpress/blocks/semantic_enrichment.py
+.venv/bin/pytest -q
+.venv/bin/ruff check ctxpress/ tests/
+.venv/bin/ruff format --check ctxpress/blocks/semantic_enrichment.py ctxpress/feedback ctxpress/hitl/cards.py ctxpress/store/memory.py ctxpress/store/sqlite.py ctxpress/web/routes.py tests/test_semantic_enrichment.py
+.venv/bin/ruff format --check ctxpress/ tests/
+.venv/bin/pytest -q tests/test_semantic_enrichment.py tests/test_sqlite_store.py
+.venv/bin/pytest -q
+```
+
+Results:
+
+- Semantic enrichment tests passed: `5 passed in 0.13s`.
+- Focused Ruff check passed: `All checks passed!`.
+- HITL/SQLite/semantic focused regression passed: `54 passed in 1.10s`.
+- Formatted touched `ctxpress/blocks/semantic_enrichment.py`.
+- Additional semantic/SQLite targeted regression passed: `42 passed in 0.96s`.
+- Final full pytest passed: `619 passed, 2 warnings in 54.77s`. The warnings are the
+  existing websocket deprecation warnings from `tests/test_proxy_integration.py`.
+- Full Ruff lint passed: `All checks passed!`.
+- Touched-file Ruff format check passed: `8 files already formatted`.
+- Full Ruff format check still fails only on pre-existing
+  `ctxpress/recipe/apply.py`.
+
+## 2026-05-19 - DeepSeek Compactor Robustness Fix
+
+Purpose:
+
+- Handle observed HITL enrichment failures:
+  `SummaryProviderResponseError: deepseek summary response contained no text`
+  and `JSONDecodeError: Expecting property name enclosed in double quotes`.
+- Keep empty provider responses as quiet fallback cases instead of terminal
+  stack traces.
+- Accept common JSON-ish model output from compactor calls.
+
+Commands run:
+
+```bash
+.venv/bin/pytest -q tests/test_blocks_summarizer.py tests/test_semantic_enrichment.py
+.venv/bin/ruff check ctxpress/blocks/summarizer.py ctxpress/blocks/semantic_enrichment.py tests/test_blocks_summarizer.py tests/test_semantic_enrichment.py
+.venv/bin/ruff check --fix ctxpress/blocks/semantic_enrichment.py
+.venv/bin/ruff check ctxpress/ tests/
+.venv/bin/ruff format --check ctxpress/blocks/summarizer.py ctxpress/blocks/semantic_enrichment.py tests/test_blocks_summarizer.py tests/test_semantic_enrichment.py
+.venv/bin/pytest -q tests/test_blocks_summarizer.py tests/test_semantic_enrichment.py tests/test_hitl_context_ide.py tests/test_hitl_context_ide_routes.py
+.venv/bin/pytest -q
+.venv/bin/ruff format --check ctxpress/ tests/
+```
+
+Results:
+
+- DeepSeek/summarizer plus semantic enrichment tests passed: `30 passed in
+  0.29s`.
+- Focused HITL/summarizer regression passed: `42 passed in 0.49s`.
+- Full pytest passed: `624 passed, 2 warnings in 55.13s`. The warnings are the
+  existing websocket deprecation warnings.
+- Full Ruff lint passed: `All checks passed!`.
+- Touched-file format check passed.
+- Full Ruff format check still fails only on pre-existing
+  `ctxpress/recipe/apply.py`.
+
+## 2026-05-19 - File Logging
+
+Purpose:
+
+- Add a simple file logging path so console application logs can also be
+  inspected after the fact.
+- Default path: `~/.ctxpress/logs/ctxpress.log`.
+
+Commands run:
+
+```bash
+.venv/bin/pytest -q tests/test_logging.py tests/test_config.py tests/test_cli.py
+.venv/bin/ruff check ctxpress/_logging.py ctxpress/config.py ctxpress/cli.py tests/test_logging.py tests/test_config.py
+.venv/bin/ruff format --check ctxpress/_logging.py ctxpress/config.py ctxpress/cli.py tests/test_logging.py tests/test_config.py
+.venv/bin/ruff check ctxpress/ tests/
+.venv/bin/pytest -q
+.venv/bin/ruff format --check ctxpress/ tests/
+```
+
+Results:
+
+- Focused logging/config/CLI tests passed: `41 passed in 0.24s`.
+- Focused Ruff check passed: `All checks passed!`.
+- Focused format check passed: `5 files already formatted`.
+- Full Ruff lint passed: `All checks passed!`.
+- Full pytest passed: `629 passed, 2 warnings in 56.13s`. The warnings are the
+  existing websocket deprecation warnings.
+- Full Ruff format check still fails only on pre-existing
+  `ctxpress/recipe/apply.py`.
+
+## 2026-05-19 - Log-Driven Provider Failure Cleanup
+
+Purpose:
+
+- Inspect `~/.ctxpress/logs/ctxpress.log` after runtime use.
+- Fix noisy fallback behavior observed in the log:
+  DeepSeek empty text, compactor non-strict JSON fallback, and `httpx.ConnectError`
+  stack traces from summary provider calls.
+
+Commands run:
+
+```bash
+tail -n 240 ~/.ctxpress/logs/ctxpress.log
+rg -n "ERROR|WARNING|Traceback|Exception|SummaryProviderResponseError|JSONDecodeError|segment compactor|failed|no text|non-strict|fallback|sqlite|write_|fact|summary" ~/.ctxpress/logs/ctxpress.log
+.venv/bin/pytest -q tests/test_blocks_summarizer.py tests/test_semantic_enrichment.py
+.venv/bin/ruff check ctxpress/blocks/summarizer.py ctxpress/blocks/semantic_enrichment.py tests/test_blocks_summarizer.py tests/test_semantic_enrichment.py
+.venv/bin/ruff check ctxpress/ tests/
+.venv/bin/ruff format --check ctxpress/blocks/summarizer.py ctxpress/blocks/semantic_enrichment.py tests/test_blocks_summarizer.py tests/test_semantic_enrichment.py
+.venv/bin/pytest -q tests/test_blocks_summarizer.py tests/test_semantic_enrichment.py tests/test_hitl_context_ide.py tests/test_hitl_context_ide_routes.py tests/test_logging.py
+.venv/bin/pytest -q
+.venv/bin/ruff format --check ctxpress/ tests/
+```
+
+Results:
+
+- Runtime log showed provider fallback, not main request failure.
+- Summary provider network errors now log one concise line and keep traceback at
+  debug level.
+- Segment compaction records `ctxpress:llm_failed` fallback artifacts and avoids
+  immediate repeated LLM retries for the same segment/content.
+- Focused provider/enrichment tests passed: `32 passed in 0.21s`.
+- Focused HITL/logging regression passed: `45 passed in 0.42s`.
+- Full Ruff lint passed: `All checks passed!`.
+- Full pytest passed: `631 passed, 2 warnings in 53.97s`.
+- Full Ruff format check still fails only on pre-existing
+  `ctxpress/recipe/apply.py`.

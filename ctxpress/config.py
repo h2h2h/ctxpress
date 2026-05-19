@@ -186,6 +186,34 @@ class HitlConfig(BaseModel):
         return v
 
 
+class LoggingConfig(BaseModel):
+    file_enabled: bool = True
+    file_path: str = "~/.ctxpress/logs/ctxpress.log"
+    file_max_bytes: int = 5_000_000
+    file_backup_count: int = 3
+
+    @field_validator("file_path")
+    @classmethod
+    def _non_empty_file_path(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("file_path must not be empty")
+        return v
+
+    @field_validator("file_max_bytes")
+    @classmethod
+    def _positive_file_max_bytes(cls, v: int) -> int:
+        if v <= 0:
+            raise ValueError(f"file_max_bytes must be positive, got {v}")
+        return v
+
+    @field_validator("file_backup_count")
+    @classmethod
+    def _non_negative_backup_count(cls, v: int) -> int:
+        if v < 0:
+            raise ValueError(f"file_backup_count must be non-negative, got {v}")
+        return v
+
+
 class Config(BaseModel):
     model_config = {"extra": "ignore"}
 
@@ -198,6 +226,7 @@ class Config(BaseModel):
     mode: ModeConfig = Field(default_factory=ModeConfig)
     auto: AutoConfig = Field(default_factory=AutoConfig)
     hitl: HitlConfig = Field(default_factory=HitlConfig)
+    logging: LoggingConfig = Field(default_factory=LoggingConfig)
     log_level: str = "INFO"
 
 

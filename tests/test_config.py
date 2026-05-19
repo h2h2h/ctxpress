@@ -11,6 +11,7 @@ from ctxpress.config import (
     Config,
     HitlConfig,
     HitlTriggerConfig,
+    LoggingConfig,
     ModeConfig,
     ObserveConfig,
     PersistConfig,
@@ -204,6 +205,25 @@ class TestHitlConfigValidation:
         assert cfg.ping_interval_seconds == 15
 
 
+class TestLoggingConfigValidation:
+    def test_default_file_logging_path(self) -> None:
+        cfg = Config()
+        assert cfg.logging.file_enabled is True
+        assert cfg.logging.file_path == "~/.ctxpress/logs/ctxpress.log"
+        assert cfg.logging.file_max_bytes > 0
+        assert cfg.logging.file_backup_count >= 0
+
+    def test_logging_file_path_must_not_be_empty(self) -> None:
+        with pytest.raises(ValidationError):
+            LoggingConfig(file_path="")
+
+    def test_logging_rotation_values_are_validated(self) -> None:
+        with pytest.raises(ValidationError):
+            LoggingConfig(file_max_bytes=0)
+        with pytest.raises(ValidationError):
+            LoggingConfig(file_backup_count=-1)
+
+
 class TestConfigFromYaml:
     def test_load_minimal_yaml(self, tmp_path) -> None:
         from ctxpress.config import load_config
@@ -248,3 +268,20 @@ class TestConfigFromYaml:
         cfg = load_config(p)
         assert cfg.auto.allow_l2_summary is True
         assert cfg.auto.l2_timeout_s == 1.5
+
+    def test_load_logging_yaml(self, tmp_path) -> None:
+        from ctxpress.config import load_config
+
+        p = tmp_path / "cfg.yaml"
+        p.write_text(
+            "logging:\n"
+            "  file_enabled: true\n"
+            "  file_path: /tmp/ctxpress-test.log\n"
+            "  file_max_bytes: 1024\n"
+            "  file_backup_count: 2\n"
+        )
+        cfg = load_config(p)
+        assert cfg.logging.file_enabled is True
+        assert cfg.logging.file_path == "/tmp/ctxpress-test.log"
+        assert cfg.logging.file_max_bytes == 1024
+        assert cfg.logging.file_backup_count == 2

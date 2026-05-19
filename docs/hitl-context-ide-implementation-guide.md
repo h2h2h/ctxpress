@@ -420,6 +420,12 @@ fact extractor output -> FactRecord candidates with source refs
 candidate facts -> relation/update pass before becoming active/current inventory
 ```
 
+When ctxpress is running in an interactive terminal and an in-process LLM
+compaction call is awaited, show a Rich `Status` spinner so the user can see that
+summary/fact enrichment is still in progress. Do not add this spinner to the
+compiler/materializer path, because compile preview remains deterministic and
+LLM-free.
+
 Suggested fact types:
 
 ```text

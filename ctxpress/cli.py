@@ -235,7 +235,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     cfg = _apply_overrides(cfg, args)
-    ctx_logging.configure(level=cfg.log_level)
+    ctx_logging.configure(
+        level=cfg.log_level,
+        file_enabled=cfg.logging.file_enabled,
+        file_path=cfg.logging.file_path,
+        file_max_bytes=cfg.logging.file_max_bytes,
+        file_backup_count=cfg.logging.file_backup_count,
+    )
 
     try:
         validate_persistence_gate(cfg)

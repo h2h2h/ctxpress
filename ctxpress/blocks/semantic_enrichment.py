@@ -1,19 +1,23 @@
 """Online semantic segmentation and segment enrichment for HITL Context IDE.
 
-The primary path is deterministic and cheap: build exchange-like semantic
-units, score candidate boundaries, persist contiguous segments, then compact
-committed segments into source-backed summaries and fact candidates.  LLM
-providers are optional slow-path helpers; failure falls back to deterministic
-extractive output.
+The primary segmentation path is deterministic and cheap: build exchange-like
+semantic units, score candidate boundaries, and persist contiguous segments.
+Segment summaries can fall back to deterministic extractive output. Fact
+records are stricter: they are emitted only from LLM compaction or human
+confirmation, never from rule extraction.
 """
 
 from __future__ import annotations
 
+import ast
 import asyncio
+import contextlib
+import dataclasses
 import hashlib
 import json
 import logging
 import re
+import sys
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -21,8 +25,9 @@ from typing import Protocol
 
 from ctxpress.blocks.grouper import group_atoms
 from ctxpress.blocks.model import Atom, AtomKind, Segment, SegmentId
+from ctxpress.blocks.summarizer import SummaryProviderError
 from ctxpress.config import Config
-from ctxpress.feedback.model import SemanticCandidate, SummaryArtifact
+from ctxpress.feedback.model import FactLink, FactRecord, SemanticCandidate, SummaryArtifact
 from ctxpress.hitl.summary_fallback import build_extractive_fallback
 from ctxpress.observe.events import RequestEnd, RequestStart
 from ctxpress.observe.tokens import TokenCounter
@@ -32,6 +37,7 @@ _log = logging.getLogger(__name__)
 
 _ONLINE_MODEL = "online-boundary-v1"
 _COMPACTOR_MODEL = "segment-compactor-v1"
+_LLM_RETRY_COOLDOWN_SECONDS = 300.0
 
 _WORD_RE = re.compile(r"[\w./#:-]{3,}", re.UNICODE)
 _PATH_RE = re.compile(r"\b[\w./-]+\.(?:py|ts|tsx|js|jsx|md|json|yaml|yml|toml|rs|go)\b")
@@ -42,16 +48,6 @@ _EXPLICIT_SHIFT_RE = re.compile(
     r")\b",
     re.IGNORECASE,
 )
-_FACT_CUE_RE = re.compile(
-    r"("
-    r"必须|需要|应该|不能|不要|优先|核心|目标|同意|确定|记住|要求|约束|"
-    r"\bmust\b|\bshould\b|\bneed(?:s|ed)?\b|\brequire(?:s|d|ment)?\b|"
-    r"\bprefer(?:s|red)?\b|\bdo not\b|\bdon't\b|\bnever\b|\balways\b"
-    r")",
-    re.IGNORECASE,
-)
-_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?。！？])\s+|\n+")
-
 _STOPWORDS = {
     "the",
     "and",
@@ -112,6 +108,26 @@ class BoundaryFeatures:
             + 0.05 * self.explicit_cue
             + 0.03 * self.segment_len_pressure,
         )
+
+
+@dataclass(frozen=True)
+class ExtractedFact:
+    subject: str
+    verb: str
+    object: str
+    what: str
+    fact_type: str = "memory"
+    confidence: float | None = None
+    importance: float | None = None
+    rationale: str = ""
+
+
+@dataclass(frozen=True)
+class SegmentCompactionResult:
+    summary: str
+    facts: tuple[ExtractedFact, ...]
+    source: str
+    fallback_reason: str = ""
 
 
 @dataclass(frozen=True)
@@ -329,10 +345,13 @@ class SemanticEnrichmentScheduler:
     ) -> None:
         content_hash = segment_content_hash(atoms)
         existing = _active_summary_artifact(self.store, str(segment.segment_id), content_hash)
-        if existing is not None and (existing.source != "rule" or not allow_llm):
-            return
+        if existing is not None:
+            if existing.source != "rule" or not allow_llm:
+                return
+            if _is_recent_llm_failure(existing, self._clock()):
+                return
 
-        summary_text, facts, source = await self._compact_text(
+        result = await self._compact_text(
             raw_body=raw_body,
             segment=segment,
             atoms=atoms,
@@ -345,12 +364,12 @@ class SemanticEnrichmentScheduler:
             target_block_id=str(segment.segment_id),
             resolved_atom_ids=tuple(str(atom.atom_id) for atom in atoms),
             content_hash=content_hash,
-            summary_text=summary_text,
-            source=source,
+            summary_text=result.summary,
+            source=result.source,
             trust_level="generated",
             status="active",
             freshness="fresh",
-            created_by="ctxpress",
+            created_by=_summary_created_by(result),
             created_at=now if existing is None else existing.created_at,
             updated_at=now,
             source_refs=source_refs,
@@ -360,20 +379,23 @@ class SemanticEnrichmentScheduler:
         )
         self.store.write_summary_artifact(summary)
 
-        for fact in facts:
-            candidate = _fact_candidate(
+        for fact in result.facts:
+            record = _fact_record(
                 fact,
                 segment=segment,
                 atoms=atoms,
                 content_hash=content_hash,
-                source=source,
                 source_refs=source_refs,
                 request_id=request_id,
                 session_id=session_id,
                 conversation_id=conversation_id,
                 now=now,
             )
-            if candidate is not None:
+            if record is None:
+                continue
+            persisted = self._write_fact_with_lifecycle(record, now=now)
+            candidate = _semantic_candidate_from_fact(persisted)
+            if candidate is not None and hasattr(self.store, "write_semantic_candidate"):
                 self.store.write_semantic_candidate(candidate)
 
     async def _compact_text(
@@ -383,18 +405,38 @@ class SemanticEnrichmentScheduler:
         segment: Segment,
         atoms: list[Atom],
         allow_llm: bool,
-    ) -> tuple[str, list[str], str]:
+    ) -> SegmentCompactionResult:
         if allow_llm and self.provider is not None and hasattr(self.provider, "complete"):
             prompt = render_segment_compaction_prompt(segment, atoms, raw_body)
             try:
-                raw = await self.provider.complete(prompt, max_tokens=900)
+                with _llm_status("ctxpress 正在调用 LLM 生成 HITL summary/facts..."):
+                    raw = await self.provider.complete(prompt, max_tokens=900)
                 parsed = _parse_compactor_json(raw)
                 summary = str(parsed.get("summary") or "").strip()
-                facts = _coerce_fact_list(parsed.get("facts"))
+                facts = _coerce_structured_facts(parsed.get("facts"))
                 if summary:
-                    return summary, facts or deterministic_fact_candidates(raw_body, atoms), "llm"
+                    return SegmentCompactionResult(summary, tuple(facts), "llm")
+            except SummaryProviderError as exc:
+                _log.info(
+                    "segment compactor provider failed for %s: %s; using fallback",
+                    segment.segment_id,
+                    exc,
+                )
+                fallback_reason = "llm_failed"
+            except (json.JSONDecodeError, ValueError, SyntaxError) as exc:
+                _log.info(
+                    "segment compactor returned non-strict JSON for %s: %s; using fallback",
+                    segment.segment_id,
+                    exc,
+                )
+                fallback_reason = "llm_failed"
             except Exception:
                 _log.warning("segment compactor failed for %s", segment.segment_id, exc_info=True)
+                fallback_reason = "llm_failed"
+            else:
+                fallback_reason = "llm_failed"
+        else:
+            fallback_reason = "no_llm"
 
         fallback = build_extractive_fallback(
             label=segment.label,
@@ -403,7 +445,54 @@ class SemanticEnrichmentScheduler:
             counter=self.counter,
         )
         summary = f"{fallback.topic_label}\n{fallback.text}".strip()
-        return summary, deterministic_fact_candidates(raw_body, atoms), "rule"
+        return SegmentCompactionResult(summary, (), "rule", fallback_reason)
+
+    def _write_fact_with_lifecycle(self, fact: FactRecord, *, now: float) -> FactRecord:
+        if not _store_supports_fact_records(self.store):
+            return fact
+
+        existing_facts = [
+            existing
+            for existing in self.store.list_fact_records(session_id=fact.session_id)
+            if getattr(existing, "fact_id", "") != fact.fact_id
+            and getattr(existing, "status", "") not in {"superseded", "rejected"}
+        ]
+        current = fact
+        for existing in existing_facts:
+            relation = _fact_relation(current, existing)
+            if relation is None:
+                continue
+            if relation == "same_as":
+                merged = dataclasses.replace(
+                    existing,
+                    confidence=_max_optional(existing.confidence, current.confidence),
+                    importance=_max_optional(existing.importance, current.importance),
+                    source_turn_ids=_merge_tuple(existing.source_turn_ids, current.source_turn_ids),
+                    source_refs=_merge_tuple(existing.source_refs, current.source_refs),
+                    updated_at=now,
+                )
+                self.store.write_fact_record(merged)
+                self.store.write_fact_link(_fact_link(current, merged, relation, now=now))
+                return merged
+            if relation == "supersedes":
+                old = dataclasses.replace(
+                    existing,
+                    status="superseded",
+                    superseded_by=current.fact_id,
+                    updated_at=now,
+                )
+                self.store.write_fact_record(old)
+                self.store.write_fact_link(_fact_link(current, old, relation, now=now))
+                continue
+            if relation == "contradicts":
+                current = dataclasses.replace(current, status="conflict", updated_at=now)
+                self.store.write_fact_link(_fact_link(current, existing, relation, now=now))
+                continue
+            if relation == "related_to":
+                self.store.write_fact_link(_fact_link(current, existing, relation, now=now))
+
+        self.store.write_fact_record(current)
+        return current
 
 
 def build_semantic_units(atoms: Sequence[Atom], raw_body: dict | None) -> list[SemanticUnit]:
@@ -480,27 +569,6 @@ def segment_content_hash(atoms: Sequence[Atom]) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()[:24]
 
 
-def deterministic_fact_candidates(raw_body: dict | None, atoms: Sequence[Atom]) -> list[str]:
-    facts: list[str] = []
-    seen: set[str] = set()
-    for atom in atoms:
-        if atom.kind not in {AtomKind.USER_MSG, AtomKind.ASSISTANT_MSG, AtomKind.OTHER}:
-            continue
-        text = _atom_text(raw_body, atom).strip() or atom.summary_l1
-        for sentence in _sentences(text):
-            clean = _clean_fact(sentence)
-            if not clean or not _FACT_CUE_RE.search(clean):
-                continue
-            key = clean.lower()
-            if key in seen:
-                continue
-            seen.add(key)
-            facts.append(clean)
-            if len(facts) >= 8:
-                return facts
-    return facts
-
-
 def render_segment_compaction_prompt(
     segment: Segment,
     atoms: Sequence[Atom],
@@ -515,11 +583,20 @@ def render_segment_compaction_prompt(
         "Compact this ctxpress semantic segment for a human HITL Context IDE.\n"
         "Return strict JSON with keys: summary, facts.\n"
         "summary: concise segment-level meaning, <= 120 words.\n"
-        "facts: array of durable facts, user constraints, preferences, decisions, "
-        "or requirements worth reusing later. Do not include transient process chatter.\n\n"
+        "facts: array of structured durable facts worth reusing later. "
+        "Only include high-value preferences, decisions, constraints, project state, "
+        "task state, or memory. Do not include transient process chatter. "
+        "Each fact must be an object with subject, verb, object, what, fact_type, "
+        "confidence, importance, and rationale.\n\n"
+        "Allowed fact_type values: preference, decision, constraint, project_state, "
+        "task_state, memory.\n"
+        "Use `what` as the concise user-facing fact sentence.\n\n"
         f"Segment label: {segment.label}\n"
         f"Atoms:\n{atom_lines}\n\n"
-        'Output JSON only: {"summary":"...","facts":["..."]}'
+        'Output JSON only: {"summary":"...","facts":[{"subject":"user",'
+        '"verb":"prefers","object":"HITL facts","what":"...",'
+        '"fact_type":"preference","confidence":0.86,"importance":0.7,'
+        '"rationale":"..."}]}'
     )
 
 
@@ -684,16 +761,6 @@ def _value_text(value: object) -> str:
         return str(value)
 
 
-def _sentences(text: str) -> list[str]:
-    collapsed = re.sub(r"\s+", " ", text).strip()
-    if not collapsed:
-        return []
-    parts = _SENTENCE_SPLIT_RE.split(collapsed)
-    if len(parts) == 1 and len(collapsed) > 240:
-        parts = [collapsed[i : i + 240] for i in range(0, min(len(collapsed), 960), 240)]
-    return [part.strip() for part in parts if part.strip()]
-
-
 def _clean_fact(text: str) -> str:
     text = re.sub(r"\s+", " ", text).strip(" -•\t")
     if len(text) < 12:
@@ -704,29 +771,152 @@ def _clean_fact(text: str) -> str:
 
 
 def _parse_compactor_json(raw: str) -> dict:
-    text = raw.strip()
-    if text.startswith("```"):
-        lines = [line for line in text.splitlines() if not line.strip().startswith("```")]
-        text = "\n".join(lines).strip()
-    data = json.loads(text)
-    if not isinstance(data, dict):
-        raise ValueError("segment compactor response must be a JSON object")
-    return data
+    text = _strip_code_fence(raw.strip())
+    candidates = _json_candidates(text)
+    last_error: Exception | None = None
+    for candidate in candidates:
+        for variant in (candidate, _repair_jsonish(candidate)):
+            try:
+                data = json.loads(variant)
+            except json.JSONDecodeError as exc:
+                last_error = exc
+            else:
+                if not isinstance(data, dict):
+                    raise ValueError("segment compactor response must be a JSON object")
+                return data
+            try:
+                data = ast.literal_eval(variant)
+            except (SyntaxError, ValueError) as exc:
+                last_error = exc
+            else:
+                if not isinstance(data, dict):
+                    raise ValueError("segment compactor response must be a JSON object")
+                return data
+    if last_error is not None:
+        raise ValueError("segment compactor response is not valid JSON") from last_error
+    raise ValueError("segment compactor response is empty")
 
 
-def _coerce_fact_list(raw: object) -> list[str]:
+def _strip_code_fence(text: str) -> str:
+    if not text.startswith("```"):
+        return text
+    lines = [line for line in text.splitlines() if not line.strip().startswith("```")]
+    return "\n".join(lines).strip()
+
+
+def _json_candidates(text: str) -> list[str]:
+    candidates = [text]
+    extracted = _extract_first_json_object(text)
+    if extracted and extracted != text:
+        candidates.insert(0, extracted)
+    result: list[str] = []
+    for candidate in candidates:
+        clean = candidate.strip()
+        if clean and clean not in result:
+            result.append(clean)
+    return result
+
+
+def _extract_first_json_object(text: str) -> str:
+    start = text.find("{")
+    if start < 0:
+        return ""
+    depth = 0
+    in_string = False
+    quote = ""
+    escaped = False
+    for index, char in enumerate(text[start:], start=start):
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                in_string = False
+            continue
+        if char in {"'", '"'}:
+            in_string = True
+            quote = char
+            continue
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start : index + 1].strip()
+    return ""
+
+
+def _repair_jsonish(text: str) -> str:
+    repaired = re.sub(r",\s*([}\]])", r"\1", text.strip())
+    repaired = re.sub(r"([{,]\s*)([A-Za-z_][\w-]*)(\s*:)", r'\1"\2"\3', repaired)
+    return repaired
+
+
+def _coerce_structured_facts(raw: object) -> list[ExtractedFact]:
     if not isinstance(raw, list):
         return []
-    facts: list[str] = []
+    facts: list[ExtractedFact] = []
     for item in raw:
         if isinstance(item, dict):
-            text = str(item.get("text") or item.get("fact") or "").strip()
+            what = _clean_fact(str(item.get("what") or item.get("text") or item.get("fact") or ""))
+            if not what:
+                continue
+            facts.append(
+                ExtractedFact(
+                    subject=_clean_field(item.get("subject"), "conversation"),
+                    verb=_clean_field(item.get("verb"), "states"),
+                    object=_clean_field(item.get("object"), "context"),
+                    what=what,
+                    fact_type=_coerce_fact_type(item.get("fact_type")),
+                    confidence=_coerce_float(item.get("confidence")),
+                    importance=_coerce_float(item.get("importance")),
+                    rationale=str(item.get("rationale") or "").strip(),
+                )
+            )
         else:
-            text = str(item or "").strip()
-        text = _clean_fact(text)
-        if text:
-            facts.append(text)
+            what = _clean_fact(str(item or ""))
+            if what:
+                facts.append(
+                    ExtractedFact(
+                        subject="conversation",
+                        verb="states",
+                        object="context",
+                        what=what,
+                        fact_type="memory",
+                    )
+                )
     return facts[:12]
+
+
+def _coerce_fact_type(raw: object) -> str:
+    value = str(raw or "memory").strip()
+    if value in {
+        "preference",
+        "decision",
+        "constraint",
+        "project_state",
+        "task_state",
+        "memory",
+    }:
+        return value
+    return "memory"
+
+
+def _coerce_float(raw: object) -> float | None:
+    if isinstance(raw, int | float):
+        return max(0.0, min(1.0, float(raw)))
+    try:
+        return max(0.0, min(1.0, float(str(raw))))
+    except (TypeError, ValueError):
+        return None
+
+
+def _clean_field(raw: object, fallback: str) -> str:
+    value = re.sub(r"\s+", " ", str(raw or "")).strip()
+    if not value:
+        return fallback
+    return value[:80]
 
 
 def _source_ref(atom: Atom) -> str:
@@ -739,43 +929,164 @@ def _summary_id(segment: Segment, content_hash: str) -> str:
     return "summary:segment:" + hashlib.sha256(raw.encode()).hexdigest()[:16]
 
 
-def _fact_candidate(
-    text: str,
+def _fact_record(
+    fact: ExtractedFact,
     *,
     segment: Segment,
     atoms: Sequence[Atom],
     content_hash: str,
-    source: str,
     source_refs: tuple[str, ...],
     request_id: str,
     session_id: str,
     conversation_id: str | None,
     now: float,
-) -> SemanticCandidate | None:
-    text = _clean_fact(text)
-    if not text:
+) -> FactRecord | None:
+    what = _clean_fact(fact.what)
+    if not what:
         return None
-    raw = f"{session_id}:{content_hash}:{text.lower()}"
-    candidate_id = "cand:fact:" + hashlib.sha256(raw.encode()).hexdigest()[:16]
-    return SemanticCandidate(
-        candidate_id=candidate_id,
-        kind="fact",
-        text=text,
-        state="candidate",
-        source="llm" if source == "llm" else "rule",
-        confidence=0.78 if source == "llm" else 0.55,
-        target_block_id=str(segment.segment_id),
-        resolved_atom_ids=tuple(str(atom.atom_id) for atom in atoms),
-        content_hash=content_hash,
+    subject = _clean_field(fact.subject, "conversation")
+    verb = _clean_field(fact.verb, "states")
+    obj = _clean_field(fact.object, "context")
+    raw = (
+        f"{session_id}:{content_hash}:{subject.lower()}:{verb.lower()}:{obj.lower()}:{what.lower()}"
+    )
+    fact_id = "fact:" + hashlib.sha256(raw.encode()).hexdigest()[:16]
+    confidence = fact.confidence if fact.confidence is not None else 0.78
+    importance = fact.importance if fact.importance is not None else 0.5
+    return FactRecord(
+        fact_id=fact_id,
+        subject=subject,
+        verb=verb,
+        object=obj,
+        what=what,
+        fact_type=_coerce_fact_type(fact.fact_type),
+        status="candidate",
+        source="llm",
+        confidence=confidence,
+        importance=importance,
+        source_segment_id=str(segment.segment_id),
+        source_turn_ids=tuple(str(atom.atom_id) for atom in atoms),
         source_refs=source_refs,
-        rationale=f"Extracted during {_COMPACTOR_MODEL}.",
+        content_hash=content_hash,
+        rationale=fact.rationale or f"Extracted during {_COMPACTOR_MODEL}.",
         created_at=now,
         updated_at=now,
         request_id=request_id,
         session_id=session_id,
         conversation_id=conversation_id,
-        suppression_key=hashlib.sha256(text.lower().encode()).hexdigest()[:16],
     )
+
+
+def _semantic_candidate_from_fact(fact: FactRecord) -> SemanticCandidate | None:
+    if fact.source != "llm" or fact.status not in {"candidate", "conflict"}:
+        return None
+    candidate_id = "cand:" + fact.fact_id
+    return SemanticCandidate(
+        candidate_id=candidate_id,
+        kind="fact",
+        text=fact.what,
+        state="candidate",
+        source="llm",
+        confidence=fact.confidence,
+        target_block_id=fact.source_segment_id,
+        resolved_atom_ids=fact.source_turn_ids,
+        content_hash=fact.content_hash,
+        source_refs=fact.source_refs,
+        rationale=json.dumps(
+            {"fact": fact.as_dict(), "source": _COMPACTOR_MODEL},
+            ensure_ascii=False,
+            sort_keys=True,
+        ),
+        created_at=fact.created_at,
+        updated_at=fact.updated_at,
+        request_id=fact.request_id,
+        session_id=fact.session_id,
+        conversation_id=fact.conversation_id,
+        suppression_key=hashlib.sha256(fact.what.lower().encode()).hexdigest()[:16],
+    )
+
+
+def _fact_relation(new: FactRecord, existing: FactRecord) -> str | None:
+    if (
+        new.source_segment_id == existing.source_segment_id
+        and new.content_hash == existing.content_hash
+    ):
+        return None
+    new_key = _fact_key(new)
+    existing_key = _fact_key(existing)
+    if new_key == existing_key:
+        if _norm(new.what) == _norm(existing.what):
+            return "same_as"
+        if existing.source == "human" and _has_negation_conflict(new.what, existing.what):
+            return "contradicts"
+        if _specificity(new.what) >= _specificity(existing.what):
+            return "supersedes"
+        if _has_negation_conflict(new.what, existing.what):
+            return "contradicts"
+        return "related_to"
+    if new.fact_type == existing.fact_type and _norm(new.object) == _norm(existing.object):
+        if _has_negation_conflict(new.what, existing.what):
+            return "contradicts"
+        return "related_to"
+    return None
+
+
+def _fact_key(fact: FactRecord) -> tuple[str, str, str, str]:
+    return (_norm(fact.subject), _norm(fact.verb), _norm(fact.object), fact.fact_type)
+
+
+def _norm(value: str) -> str:
+    return re.sub(r"\W+", " ", value.lower()).strip()
+
+
+def _specificity(value: str) -> int:
+    return len(_term_set(value)) + len(_entity_set(value)) * 2
+
+
+def _has_negation_conflict(left: str, right: str) -> bool:
+    return _negated(left) != _negated(right) and bool(_term_set(left) & _term_set(right))
+
+
+def _negated(value: str) -> bool:
+    lowered = value.lower()
+    return any(
+        cue in lowered for cue in (" not ", " never ", "don't", "do not", "不能", "不要", "不应")
+    )
+
+
+def _fact_link(
+    source: FactRecord,
+    target: FactRecord,
+    relation: str,
+    *,
+    now: float,
+) -> FactLink:
+    raw = f"{source.fact_id}:{relation}:{target.fact_id}"
+    return FactLink(
+        link_id="fact_link:" + hashlib.sha256(raw.encode()).hexdigest()[:16],
+        source_fact_id=source.fact_id,
+        target_fact_id=target.fact_id,
+        relation=relation,  # type: ignore[arg-type]
+        rationale=f"Detected by {_COMPACTOR_MODEL} lifecycle update.",
+        confidence=0.72,
+        created_at=now,
+    )
+
+
+def _merge_tuple(left: tuple[str, ...], right: tuple[str, ...]) -> tuple[str, ...]:
+    result: list[str] = []
+    for value in (*left, *right):
+        if value not in result:
+            result.append(value)
+    return tuple(result)
+
+
+def _max_optional(left: float | None, right: float | None) -> float | None:
+    if left is None:
+        return right
+    if right is None:
+        return left
+    return max(left, right)
 
 
 def _active_summary_artifact(store, target_block_id: str, content_hash: str):
@@ -791,6 +1102,21 @@ def _active_summary_artifact(store, target_block_id: str, content_hash: str):
     return rows[0]
 
 
+def _summary_created_by(result: SegmentCompactionResult) -> str:
+    if result.source == "llm":
+        return "ctxpress:llm"
+    if result.fallback_reason == "llm_failed":
+        return "ctxpress:llm_failed"
+    return "ctxpress:extractive"
+
+
+def _is_recent_llm_failure(artifact, now: float) -> bool:
+    if str(getattr(artifact, "created_by", "")) != "ctxpress:llm_failed":
+        return False
+    updated_at = float(getattr(artifact, "updated_at", 0.0) or 0.0)
+    return now - updated_at < _LLM_RETRY_COOLDOWN_SECONDS
+
+
 def _store_supports_segments(store) -> bool:
     return store is not None and hasattr(store, "get_segments") and hasattr(store, "write_segments")
 
@@ -802,3 +1128,29 @@ def _store_supports_enrichment(store) -> bool:
         and hasattr(store, "list_summary_artifacts")
         and hasattr(store, "write_semantic_candidate")
     )
+
+
+def _store_supports_fact_records(store) -> bool:
+    return (
+        store is not None
+        and hasattr(store, "write_fact_record")
+        and hasattr(store, "list_fact_records")
+        and hasattr(store, "write_fact_link")
+    )
+
+
+@contextlib.contextmanager
+def _llm_status(message: str):
+    if not sys.stderr.isatty():
+        yield
+        return
+    try:
+        from rich.console import Console
+
+        console = Console(stderr=True)
+    except Exception:
+        status = contextlib.nullcontext()
+    else:
+        status = console.status(message, spinner="dots")
+    with status:
+        yield

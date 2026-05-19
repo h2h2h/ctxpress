@@ -40,10 +40,18 @@ def build_context_cards(
     draft: LogicalContextDraft | None = None,
     segment_summary_artifacts: dict[str, object] | None = None,
     semantic_candidates: list[object] | None = None,
+    fact_records: list[object] | None = None,
 ) -> ContextCards:
     selected = {selection.card_id for selection in (draft.selections if draft else ())}
     cards: list[ContextCardDto] = []
-    cards.extend(_fact_cards(semantic_blocks, semantic_candidates or [], selected))
+    cards.extend(
+        _fact_cards(
+            semantic_blocks,
+            semantic_candidates or [],
+            fact_records or [],
+            selected,
+        )
+    )
     cards.extend(
         _segment_cards(
             atoms=atoms,
@@ -66,17 +74,69 @@ def build_context_cards(
 def _fact_cards(
     semantic_blocks: list[object],
     semantic_candidates: list[object],
+    fact_records: list[object],
     selected: set[str],
 ) -> list[ContextCardDto]:
     cards: list[ContextCardDto] = []
+    emitted_texts: set[str] = set()
+    for fact in fact_records:
+        status = str(getattr(fact, "status", ""))
+        source = str(getattr(fact, "source", ""))
+        if status not in {"candidate", "active", "conflict"}:
+            continue
+        if source not in {"llm", "human"}:
+            continue
+        text = str(getattr(fact, "what", "")).strip()
+        if not text:
+            continue
+        emitted_texts.add(text.lower())
+        fact_id = str(getattr(fact, "fact_id", _stable_id(text)))
+        card_id = f"fact:{fact_id}"
+        source_refs = tuple(str(ref) for ref in getattr(fact, "source_refs", ()) or ())
+        atom_ids = tuple(str(atom_id) for atom_id in getattr(fact, "source_turn_ids", ()) or ())
+        warning = "fact_conflict" if status == "conflict" else None
+        cards.append(
+            ContextCardDto(
+                card_id=card_id,
+                collection_id="facts",
+                kind="fact",
+                title=_clip(text, 80),
+                text_preview=text,
+                text_full=text,
+                source_refs=source_refs,
+                backing_atom_ids=atom_ids,
+                tokens_full=max(1, len(text) // 4),
+                state="loaded" if card_id in selected else "available",
+                representation_options=("add", "remove"),
+                metadata={
+                    "fact_id": fact_id,
+                    "fact_status": status,
+                    "fact_type": str(getattr(fact, "fact_type", "")),
+                    "subject": str(getattr(fact, "subject", "")),
+                    "verb": str(getattr(fact, "verb", "")),
+                    "object": str(getattr(fact, "object", "")),
+                    "source": source,
+                    "source_segment_id": str(getattr(fact, "source_segment_id", "")),
+                    "confidence": getattr(fact, "confidence", None),
+                    "importance": getattr(fact, "importance", None),
+                    "warning": warning,
+                },
+            )
+        )
     for block in semantic_blocks:
         block_type = str(getattr(block, "block_type", ""))
         if block_type != "fact":
+            continue
+        trust_level = str(getattr(block, "trust_level", ""))
+        if trust_level == "system_rule":
             continue
         card_id = f"fact:{getattr(block, 'block_id', _stable_id(getattr(block, 'text', '')))}"
         text = str(getattr(block, "text", "")).strip()
         if not text:
             continue
+        if text.lower() in emitted_texts:
+            continue
+        emitted_texts.add(text.lower())
         source_refs = tuple(str(ref) for ref in getattr(block, "source_refs", ()) or ())
         atom_ids = tuple(str(atom_id) for atom_id in getattr(block, "resolved_atom_ids", ()) or ())
         cards.append(
@@ -104,9 +164,14 @@ def _fact_cards(
             continue
         if str(getattr(candidate, "state", "")) != "candidate":
             continue
+        if str(getattr(candidate, "source", "")) not in {"llm", "human"}:
+            continue
         text = str(getattr(candidate, "text", "")).strip()
         if not text:
             continue
+        if text.lower() in emitted_texts:
+            continue
+        emitted_texts.add(text.lower())
         candidate_id = str(getattr(candidate, "candidate_id", _stable_id(text)))
         card_id = f"fact_candidate:{candidate_id}"
         source_refs = tuple(str(ref) for ref in getattr(candidate, "source_refs", ()) or ())
@@ -129,6 +194,7 @@ def _fact_cards(
                 metadata={
                     "semantic_candidate_id": candidate_id,
                     "trust_level": "candidate",
+                    "source": str(getattr(candidate, "source", "")),
                     "confidence": getattr(candidate, "confidence", None),
                     "conversation_id": str(getattr(candidate, "conversation_id", "")),
                 },

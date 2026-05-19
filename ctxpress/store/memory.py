@@ -63,6 +63,8 @@ class MemoryStore:
         self._summary_artifacts: dict[str, object] = {}
         self._semantic_candidates: dict[str, object] = {}
         self._semantic_blocks: dict[str, object] = {}
+        self._fact_records: dict[str, object] = {}
+        self._fact_links: dict[str, object] = {}
         self._saved_recipes: dict[str, object] = {}
         self._staged_plans: dict[str, object] = {}
         self._segments_by_session: dict[str, list[object]] = {}
@@ -188,6 +190,19 @@ class MemoryStore:
         self._summary_artifacts = _drop_by_session(self._summary_artifacts, session_set)
         self._semantic_candidates = _drop_by_session(self._semantic_candidates, session_set)
         self._semantic_blocks = _drop_by_session(self._semantic_blocks, session_set)
+        dropped_fact_ids = {
+            str(getattr(fact, "fact_id", ""))
+            for fact in self._fact_records.values()
+            if getattr(fact, "session_id", None) in session_set
+        }
+        self._fact_records = _drop_by_session(self._fact_records, session_set)
+        if dropped_fact_ids:
+            self._fact_links = {
+                key: link
+                for key, link in self._fact_links.items()
+                if getattr(link, "source_fact_id", None) not in dropped_fact_ids
+                and getattr(link, "target_fact_id", None) not in dropped_fact_ids
+            }
         self._saved_recipes = _drop_by_session(self._saved_recipes, session_set)
         self._staged_plans = _drop_by_session(self._staged_plans, session_set)
         for session_id in session_ids:
@@ -322,6 +337,53 @@ class MemoryStore:
             session_id=session_id,
             status=status,
             sort_field="updated_at",
+        )
+
+    def write_fact_record(self, fact) -> None:
+        fact_id = getattr(fact, "fact_id", "")
+        if fact_id:
+            self._fact_records[str(fact_id)] = fact
+
+    def get_fact_record(self, fact_id: str):
+        return self._fact_records.get(fact_id)
+
+    def list_fact_records(
+        self,
+        *,
+        request_id: str | None = None,
+        session_id: str | None = None,
+        conversation_id: str | None = None,
+        status: str | None = None,
+        source_segment_id: str | None = None,
+    ) -> list:
+        return _filter_artifacts(
+            self._fact_records.values(),
+            request_id=request_id,
+            session_id=session_id,
+            conversation_id=conversation_id,
+            status=status,
+            source_segment_id=source_segment_id,
+            sort_field="updated_at",
+        )
+
+    def write_fact_link(self, link) -> None:
+        link_id = getattr(link, "link_id", "")
+        if link_id:
+            self._fact_links[str(link_id)] = link
+
+    def list_fact_links(
+        self,
+        *,
+        source_fact_id: str | None = None,
+        target_fact_id: str | None = None,
+        relation: str | None = None,
+    ) -> list:
+        return _filter_artifacts(
+            self._fact_links.values(),
+            source_fact_id=source_fact_id,
+            target_fact_id=target_fact_id,
+            relation=relation,
+            sort_field="created_at",
         )
 
     def write_saved_recipe(self, recipe) -> None:

@@ -368,6 +368,52 @@ CREATE INDEX IF NOT EXISTS idx_semantic_blocks_session
 CREATE INDEX IF NOT EXISTS idx_semantic_blocks_conversation
     ON semantic_blocks(conversation_id, status);
 
+CREATE TABLE IF NOT EXISTS fact_records (
+    fact_id              TEXT PRIMARY KEY,
+    subject              TEXT NOT NULL,
+    verb                 TEXT NOT NULL,
+    object               TEXT NOT NULL,
+    what                 TEXT NOT NULL,
+    fact_type            TEXT NOT NULL,
+    status               TEXT NOT NULL,
+    source               TEXT NOT NULL,
+    confidence           REAL,
+    importance           REAL,
+    source_segment_id    TEXT,
+    source_turn_ids_json TEXT NOT NULL,
+    source_refs_json     TEXT NOT NULL,
+    content_hash         TEXT NOT NULL,
+    rationale            TEXT NOT NULL,
+    superseded_by        TEXT,
+    created_at           REAL NOT NULL,
+    updated_at           REAL NOT NULL,
+    request_id           TEXT,
+    session_id           TEXT,
+    conversation_id      TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_fact_records_session
+    ON fact_records(session_id, status);
+CREATE INDEX IF NOT EXISTS idx_fact_records_conversation
+    ON fact_records(conversation_id, status);
+CREATE INDEX IF NOT EXISTS idx_fact_records_segment
+    ON fact_records(source_segment_id, status);
+
+CREATE TABLE IF NOT EXISTS fact_links (
+    link_id        TEXT PRIMARY KEY,
+    source_fact_id TEXT NOT NULL,
+    target_fact_id TEXT NOT NULL,
+    relation       TEXT NOT NULL,
+    rationale      TEXT NOT NULL,
+    confidence     REAL,
+    created_at     REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_fact_links_source
+    ON fact_links(source_fact_id, relation);
+CREATE INDEX IF NOT EXISTS idx_fact_links_target
+    ON fact_links(target_fact_id, relation);
+
 CREATE TABLE IF NOT EXISTS saved_recipes (
     saved_recipe_id   TEXT PRIMARY KEY,
     name              TEXT NOT NULL,
@@ -482,6 +528,17 @@ class SqliteStore:
             )
             self._conn.execute(
                 f"DELETE FROM semantic_blocks WHERE session_id IN ({placeholders})",
+                session_ids,
+            )
+            self._conn.execute(
+                "DELETE FROM fact_links WHERE source_fact_id IN "
+                f"(SELECT fact_id FROM fact_records WHERE session_id IN ({placeholders})) "
+                "OR target_fact_id IN "
+                f"(SELECT fact_id FROM fact_records WHERE session_id IN ({placeholders}))",
+                [*session_ids, *session_ids],
+            )
+            self._conn.execute(
+                f"DELETE FROM fact_records WHERE session_id IN ({placeholders})",
                 session_ids,
             )
             self._conn.execute(
@@ -1243,6 +1300,148 @@ class SqliteStore:
             rows = self._conn.execute(query, params).fetchall()
         return [_semantic_block_from_row(row) for row in rows]
 
+    def write_fact_record(self, fact) -> None:
+        from ctxpress.feedback.model import FactRecord
+
+        if not isinstance(fact, FactRecord):
+            return
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO fact_records "
+                "(fact_id, subject, verb, object, what, fact_type, status, source, "
+                "confidence, importance, source_segment_id, source_turn_ids_json, "
+                "source_refs_json, content_hash, rationale, superseded_by, created_at, "
+                "updated_at, request_id, session_id, conversation_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    fact.fact_id,
+                    fact.subject,
+                    fact.verb,
+                    fact.object,
+                    fact.what,
+                    fact.fact_type,
+                    fact.status,
+                    fact.source,
+                    fact.confidence,
+                    fact.importance,
+                    fact.source_segment_id,
+                    json.dumps(list(fact.source_turn_ids)),
+                    json.dumps(list(fact.source_refs)),
+                    fact.content_hash,
+                    fact.rationale,
+                    fact.superseded_by,
+                    fact.created_at,
+                    fact.updated_at,
+                    fact.request_id,
+                    fact.session_id,
+                    fact.conversation_id,
+                ),
+            )
+            self._conn.commit()
+
+    def get_fact_record(self, fact_id: str):
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT fact_id, subject, verb, object, what, fact_type, status, source, "
+                "confidence, importance, source_segment_id, source_turn_ids_json, "
+                "source_refs_json, content_hash, rationale, superseded_by, created_at, "
+                "updated_at, request_id, session_id, conversation_id "
+                "FROM fact_records WHERE fact_id = ?",
+                (fact_id,),
+            ).fetchone()
+        return _fact_record_from_row(row) if row else None
+
+    def list_fact_records(
+        self,
+        *,
+        request_id: str | None = None,
+        session_id: str | None = None,
+        conversation_id: str | None = None,
+        status: str | None = None,
+        source_segment_id: str | None = None,
+    ) -> list:
+        query = (
+            "SELECT fact_id, subject, verb, object, what, fact_type, status, source, "
+            "confidence, importance, source_segment_id, source_turn_ids_json, "
+            "source_refs_json, content_hash, rationale, superseded_by, created_at, "
+            "updated_at, request_id, session_id, conversation_id "
+            "FROM fact_records"
+        )
+        clauses = []
+        params: list[object] = []
+        if request_id is not None:
+            clauses.append("request_id = ?")
+            params.append(request_id)
+        if session_id is not None:
+            clauses.append("session_id = ?")
+            params.append(session_id)
+        if conversation_id is not None:
+            clauses.append("conversation_id = ?")
+            params.append(conversation_id)
+        if status is not None:
+            clauses.append("status = ?")
+            params.append(status)
+        if source_segment_id is not None:
+            clauses.append("source_segment_id = ?")
+            params.append(source_segment_id)
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
+        query += " ORDER BY updated_at DESC, created_at DESC"
+        with self._lock:
+            rows = self._conn.execute(query, params).fetchall()
+        return [_fact_record_from_row(row) for row in rows]
+
+    def write_fact_link(self, link) -> None:
+        from ctxpress.feedback.model import FactLink
+
+        if not isinstance(link, FactLink):
+            return
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO fact_links "
+                "(link_id, source_fact_id, target_fact_id, relation, rationale, "
+                "confidence, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    link.link_id,
+                    link.source_fact_id,
+                    link.target_fact_id,
+                    link.relation,
+                    link.rationale,
+                    link.confidence,
+                    link.created_at,
+                ),
+            )
+            self._conn.commit()
+
+    def list_fact_links(
+        self,
+        *,
+        source_fact_id: str | None = None,
+        target_fact_id: str | None = None,
+        relation: str | None = None,
+    ) -> list:
+        query = (
+            "SELECT link_id, source_fact_id, target_fact_id, relation, rationale, "
+            "confidence, created_at FROM fact_links"
+        )
+        clauses = []
+        params: list[object] = []
+        if source_fact_id is not None:
+            clauses.append("source_fact_id = ?")
+            params.append(source_fact_id)
+        if target_fact_id is not None:
+            clauses.append("target_fact_id = ?")
+            params.append(target_fact_id)
+        if relation is not None:
+            clauses.append("relation = ?")
+            params.append(relation)
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
+        query += " ORDER BY created_at DESC"
+        with self._lock:
+            rows = self._conn.execute(query, params).fetchall()
+        return [_fact_link_from_row(row) for row in rows]
+
     def write_saved_recipe(self, recipe) -> None:
         from ctxpress.feedback.model import SavedRecipe
 
@@ -1875,6 +2074,57 @@ class WriteAheadStore:
             status=status,
         )
 
+    def write_fact_record(self, fact) -> None:
+        try:
+            self._sqlite.write_fact_record(fact)
+        except Exception:
+            _log.exception(
+                "sqlite write_fact_record failed for %s",
+                getattr(fact, "fact_id", "?"),
+            )
+
+    def get_fact_record(self, fact_id: str):
+        return self._sqlite.get_fact_record(fact_id)
+
+    def list_fact_records(
+        self,
+        *,
+        request_id: str | None = None,
+        session_id: str | None = None,
+        conversation_id: str | None = None,
+        status: str | None = None,
+        source_segment_id: str | None = None,
+    ) -> list:
+        return self._sqlite.list_fact_records(
+            request_id=request_id,
+            session_id=session_id,
+            conversation_id=conversation_id,
+            status=status,
+            source_segment_id=source_segment_id,
+        )
+
+    def write_fact_link(self, link) -> None:
+        try:
+            self._sqlite.write_fact_link(link)
+        except Exception:
+            _log.exception(
+                "sqlite write_fact_link failed for %s",
+                getattr(link, "link_id", "?"),
+            )
+
+    def list_fact_links(
+        self,
+        *,
+        source_fact_id: str | None = None,
+        target_fact_id: str | None = None,
+        relation: str | None = None,
+    ) -> list:
+        return self._sqlite.list_fact_links(
+            source_fact_id=source_fact_id,
+            target_fact_id=target_fact_id,
+            relation=relation,
+        )
+
     def write_saved_recipe(self, recipe) -> None:
         try:
             self._sqlite.write_saved_recipe(recipe)
@@ -2180,6 +2430,48 @@ def _semantic_block_from_row(row):
         request_id=row[13],
         session_id=row[14],
         conversation_id=row[15],
+    )
+
+
+def _fact_record_from_row(row):
+    from ctxpress.feedback.model import FactRecord
+
+    return FactRecord(
+        fact_id=row[0],
+        subject=row[1],
+        verb=row[2],
+        object=row[3],
+        what=row[4],
+        fact_type=row[5],
+        status=row[6],
+        source=row[7],
+        confidence=row[8],
+        importance=row[9],
+        source_segment_id=row[10],
+        source_turn_ids=_json_list(row[11]),
+        source_refs=_json_list(row[12]),
+        content_hash=row[13],
+        rationale=row[14],
+        superseded_by=row[15],
+        created_at=row[16],
+        updated_at=row[17],
+        request_id=row[18],
+        session_id=row[19],
+        conversation_id=row[20],
+    )
+
+
+def _fact_link_from_row(row):
+    from ctxpress.feedback.model import FactLink
+
+    return FactLink(
+        link_id=row[0],
+        source_fact_id=row[1],
+        target_fact_id=row[2],
+        relation=row[3],
+        rationale=row[4],
+        confidence=row[5],
+        created_at=row[6],
     )
 
 

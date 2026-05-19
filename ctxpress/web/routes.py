@@ -3666,6 +3666,13 @@ def _hitl_context_cards(app, store, config: Config, review, draft, counter):
             session_id=review.session_id,
             state="candidate",
         )
+    fact_records = []
+    if hasattr(store, "list_fact_records"):
+        fact_records = [
+            fact
+            for status in ("active", "candidate", "conflict")
+            for fact in store.list_fact_records(session_id=review.session_id, status=status)
+        ]
     return build_context_cards(
         request_id=review.request_id,
         session_id=review.session_id,
@@ -3680,6 +3687,7 @@ def _hitl_context_cards(app, store, config: Config, review, draft, counter):
         segment_summary_artifacts=segment_summary_artifacts,
         semantic_blocks=semantic_blocks,
         semantic_candidates=semantic_candidates,
+        fact_records=fact_records,
         counter=counter,
         draft=draft,
     )

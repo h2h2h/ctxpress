@@ -42,17 +42,25 @@
 - Updated HITL Context IDE docs and goal overlay to make Fact Cards LLM/human
   structured facts only, with explicit supersession/conflict lifecycle
   requirements.
+- Implemented structured `FactRecord` / `FactLink` models, memory/SQLite
+  persistence, LLM-only fact extraction, fact lifecycle relation handling, and
+  HITL Fact Card filtering.
+- Added Rich `Status` feedback around in-process LLM segment compaction calls
+  when stderr is interactive.
+- Updated semantic enrichment tests for no-rule-facts, LLM structured facts, and
+  supersession.
+- Hardened DeepSeek/OpenAI-compatible summary text extraction and HITL compactor
+  JSON-ish parsing after observed runtime failures.
+- Downgraded empty provider responses and non-strict compactor JSON to quiet
+  fallback paths instead of terminal stack traces.
 
 ## In Progress
 
-- Fact extraction/lifecycle refinement is designed but not yet implemented.
+- None.
 
 ## Remaining
 
-- Implement R15: remove rule/extractive facts from user-addable Fact Card
-  inventory and expose pending/unavailable when LLM fact extraction is missing.
-- Implement R16: add structured FactRecord/FactLink or equivalent payload support
-  for same_as, supersedes, contradicts, and related_to updates.
+- None.
 
 ## Blockers
 

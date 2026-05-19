@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import json
 import logging
 import os
 import time
@@ -20,6 +21,7 @@ from ctxpress.recipe.model import AtomId
 _log = logging.getLogger(__name__)
 
 MAX_SUMMARY_INPUT_CHARS = 12_000
+MAX_LOGGED_LLM_RESPONSE_CHARS = 20_000
 
 SummaryJobKind = Literal["eager", "on_demand"]
 
@@ -224,12 +226,20 @@ class AnthropicSummaryProvider:
             ) as client,
         ):
             response = await _post_json(client, "/v1/messages", payload, headers)
-        data = _json_response(response)
+        data = _json_response(response, provider=self.provider, model=self.model)
         content = data.get("content")
+        summary = ""
+        if isinstance(content, list):
+            texts = [part.get("text", "") for part in content if isinstance(part, dict)]
+            summary = "\n".join(t.strip() for t in texts if t.strip())
+        _log_llm_api_response(
+            provider=self.provider,
+            model=self.model,
+            response=response,
+            extracted_text=summary,
+        )
         if not isinstance(content, list):
             raise SummaryProviderResponseError("Anthropic summary response missing content")
-        texts = [part.get("text", "") for part in content if isinstance(part, dict)]
-        summary = "\n".join(t.strip() for t in texts if t.strip())
         if not summary:
             raise SummaryProviderResponseError("Anthropic summary response contained no text")
         return summary
@@ -301,17 +311,24 @@ class OpenAICompatibleSummaryProvider:
             ) as client,
         ):
             response = await _post_json(client, "/chat/completions", payload, headers)
-        data = _json_response(response)
+        data = _json_response(response, provider=self.provider, model=self.model)
         choices = data.get("choices")
+        content = ""
+        if isinstance(choices, list) and choices:
+            content = _openai_choice_text(choices[0])
+        _log_llm_api_response(
+            provider=self.provider,
+            model=self.model,
+            response=response,
+            extracted_text=content,
+        )
         if not isinstance(choices, list) or not choices:
             raise SummaryProviderResponseError(f"{self.provider} summary response missing choices")
-        message = choices[0].get("message") if isinstance(choices[0], dict) else None
-        content = message.get("content") if isinstance(message, dict) else None
-        if not isinstance(content, str) or not content.strip():
+        if not content:
             raise SummaryProviderResponseError(
                 f"{self.provider} summary response contained no text"
             )
-        return content.strip()
+        return content
 
 
 class DeepSeekSummaryProvider(OpenAICompatibleSummaryProvider):
@@ -427,15 +444,101 @@ async def _post_json(
             raise SummaryProviderError(message) from exc
         return response
     except httpx.HTTPError as exc:
-        _log.warning("summary provider request failed", exc_info=True)
-        raise SummaryProviderError(str(exc)) from exc
+        message = _http_error_message(exc)
+        _log.info("summary provider request failed: %s", message)
+        _log.debug("summary provider request failed with traceback", exc_info=True)
+        raise SummaryProviderError(message) from exc
 
 
-def _json_response(response: httpx.Response) -> dict:
+def _json_response(
+    response: httpx.Response,
+    *,
+    provider: str = "unknown",
+    model: str = "unknown",
+) -> dict:
     try:
         data = response.json()
     except ValueError as exc:
+        _log_llm_api_response(
+            provider=provider,
+            model=model,
+            response=response,
+            extracted_text="",
+        )
         raise SummaryProviderResponseError("summary provider returned invalid JSON") from exc
     if not isinstance(data, dict):
+        _log_llm_api_response(
+            provider=provider,
+            model=model,
+            response=response,
+            extracted_text="",
+        )
         raise SummaryProviderResponseError("summary provider returned non-object JSON")
     return data
+
+
+def _http_error_message(exc: httpx.HTTPError) -> str:
+    detail = str(exc).strip()
+    if detail:
+        return f"{type(exc).__name__}: {detail}"
+    return type(exc).__name__
+
+
+def _openai_choice_text(choice: object) -> str:
+    if not isinstance(choice, dict):
+        return ""
+    message = choice.get("message")
+    if isinstance(message, dict):
+        content = _content_text(message.get("content"))
+        if content:
+            return content
+    return _content_text(choice.get("text"))
+
+
+def _content_text(content: object) -> str:
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict):
+                text = item.get("text")
+                if isinstance(text, str):
+                    parts.append(text)
+                elif item.get("type") == "text" and isinstance(item.get("content"), str):
+                    parts.append(str(item.get("content")))
+        return "\n".join(part.strip() for part in parts if part.strip())
+    return ""
+
+
+def _log_llm_api_response(
+    *,
+    provider: str,
+    model: str,
+    response: httpx.Response,
+    extracted_text: str,
+) -> None:
+    _log.info(
+        "summary provider raw response provider=%s model=%s status=%s extracted_text=%s body=%s",
+        provider,
+        model,
+        response.status_code,
+        _log_literal(extracted_text),
+        _log_literal(response.text),
+    )
+
+
+def _log_literal(text: str) -> str:
+    return json.dumps(_truncate_logged_response(text), ensure_ascii=False)
+
+
+def _truncate_logged_response(text: str) -> str:
+    if len(text) <= MAX_LOGGED_LLM_RESPONSE_CHARS:
+        return text
+    omitted = len(text) - MAX_LOGGED_LLM_RESPONSE_CHARS
+    return (
+        text[:MAX_LOGGED_LLM_RESPONSE_CHARS]
+        + f"\n[ctxpress: truncated logged LLM response; {omitted} characters omitted]"
+    )

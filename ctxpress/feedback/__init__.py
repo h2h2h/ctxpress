@@ -2,6 +2,8 @@
 
 from ctxpress.feedback.model import (
     CacheImpact,
+    FactLink,
+    FactRecord,
     FeedbackEvent,
     SavedRecipe,
     SemanticBlock,
@@ -12,6 +14,8 @@ from ctxpress.feedback.model import (
 
 __all__ = [
     "CacheImpact",
+    "FactLink",
+    "FactRecord",
     "FeedbackEvent",
     "SavedRecipe",
     "SemanticBlock",

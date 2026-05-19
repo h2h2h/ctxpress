@@ -173,6 +173,85 @@ class SemanticBlock:
 
 
 @dataclass(frozen=True)
+class FactRecord:
+    fact_id: str
+    subject: str
+    verb: str
+    object: str
+    what: str
+    fact_type: Literal[
+        "preference",
+        "decision",
+        "constraint",
+        "project_state",
+        "task_state",
+        "memory",
+    ]
+    status: Literal["candidate", "active", "superseded", "conflict", "rejected"]
+    source: Literal["llm", "human"]
+    confidence: float | None
+    importance: float | None
+    source_segment_id: str | None
+    source_turn_ids: tuple[str, ...]
+    source_refs: tuple[str, ...]
+    content_hash: str
+    rationale: str = ""
+    superseded_by: str | None = None
+    created_at: float = 0.0
+    updated_at: float = 0.0
+    request_id: str | None = None
+    session_id: str | None = None
+    conversation_id: str | None = None
+
+    def as_dict(self) -> JsonDict:
+        return {
+            "fact_id": self.fact_id,
+            "subject": self.subject,
+            "verb": self.verb,
+            "object": self.object,
+            "what": self.what,
+            "fact_type": self.fact_type,
+            "status": self.status,
+            "source": self.source,
+            "confidence": self.confidence,
+            "importance": self.importance,
+            "source_segment_id": self.source_segment_id,
+            "source_turn_ids": list(self.source_turn_ids),
+            "source_refs": list(self.source_refs),
+            "content_hash": self.content_hash,
+            "rationale": self.rationale,
+            "superseded_by": self.superseded_by,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+            "request_id": self.request_id,
+            "session_id": self.session_id,
+            "conversation_id": self.conversation_id,
+        }
+
+
+@dataclass(frozen=True)
+class FactLink:
+    link_id: str
+    source_fact_id: str
+    target_fact_id: str
+    relation: Literal["same_as", "supersedes", "contradicts", "related_to"]
+    rationale: str = ""
+    confidence: float | None = None
+    created_at: float = 0.0
+
+    def as_dict(self) -> JsonDict:
+        return {
+            "link_id": self.link_id,
+            "source_fact_id": self.source_fact_id,
+            "target_fact_id": self.target_fact_id,
+            "relation": self.relation,
+            "rationale": self.rationale,
+            "confidence": self.confidence,
+            "created_at": self.created_at,
+        }
+
+
+@dataclass(frozen=True)
 class SavedRecipe:
     saved_recipe_id: str
     name: str

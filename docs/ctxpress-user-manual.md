@@ -211,6 +211,22 @@ blocks:
 L2 summary 是可选能力。未开启 summarizer 时，TUI 仍能使用 full、preview、
 metadata、stub 和 omit 等 depth，只是不能把缺失摘要的 block 安全降到 summary。
 
+### 3.5 日志配置
+
+ctxpress 默认把控制台应用日志同时写入本地文件，方便排查 provider 响应、
+HITL enrichment、JSON parse fallback 等问题：
+
+```yaml
+logging:
+  file_enabled: true
+  file_path: ~/.ctxpress/logs/ctxpress.log
+  file_max_bytes: 5000000
+  file_backup_count: 3
+```
+
+`file_max_bytes` 和 `file_backup_count` 使用 Python rotating file handler 语义。
+如果只想看控制台日志，可以设置 `file_enabled: false`。
+
 ## 4. 核心概念
 
 ### 4.1 Layer 0

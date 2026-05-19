@@ -14,6 +14,7 @@ from ctxpress.blocks.summarizer import (
     OpenAICompatibleSummaryProvider,
     StaticSummaryProvider,
     SummaryProviderError,
+    SummaryProviderResponseError,
     SummaryProviderUnavailable,
     SummaryRequest,
     build_summary_provider,
@@ -234,6 +235,32 @@ async def test_openai_compatible_provider_complete_uses_prompt_and_max_tokens() 
     assert body["messages"][1]["content"] == "Segment these atoms."
 
 
+async def test_openai_compatible_provider_logs_raw_llm_api_response(caplog) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "Logged response text."}}]},
+        )
+
+    provider = OpenAICompatibleSummaryProvider(
+        api_key="openai-key",
+        model="gpt-4.1-mini",
+        base_url="https://openai-compatible.test/v1",
+        transport=httpx.MockTransport(handler),
+    )
+
+    caplog.set_level("INFO", logger="ctxpress.blocks.summarizer")
+    result = await provider.complete("Summarize this.", max_tokens=64)
+
+    assert result == "Logged response text."
+    assert (
+        "summary provider raw response provider=openai-compatible model=gpt-4.1-mini status=200"
+    ) in caplog.text
+    assert 'extracted_text="Logged response text."' in caplog.text
+    assert "Logged response text." in caplog.text
+    assert "openai-key" not in caplog.text
+
+
 async def test_deepseek_provider_is_openai_compatible_with_distinct_model_key() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/v1/chat/completions"
@@ -253,6 +280,51 @@ async def test_deepseek_provider_is_openai_compatible_with_distinct_model_key() 
     assert summary == "Summarized DeepSeek atom."
     assert provider.provider == "deepseek"
     assert provider.model_key == "deepseek:deepseek-chat"
+
+
+async def test_deepseek_provider_accepts_openai_content_parts() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/chat/completions"
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": [
+                                {"type": "text", "text": "Part one."},
+                                {"type": "text", "text": "Part two."},
+                            ]
+                        }
+                    }
+                ]
+            },
+        )
+
+    provider = DeepSeekSummaryProvider(
+        api_key="deepseek-key",
+        model="deepseek-chat",
+        transport=httpx.MockTransport(handler),
+    )
+
+    summary = await provider.complete("Summarize this.", max_tokens=64)
+
+    assert summary == "Part one.\nPart two."
+
+
+async def test_openai_compatible_provider_accepts_legacy_choice_text() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"choices": [{"text": "Legacy text completion."}]})
+
+    provider = OpenAICompatibleSummaryProvider(
+        api_key="openai-key",
+        model="openai-compatible-model",
+        transport=httpx.MockTransport(handler),
+    )
+
+    summary = await provider.complete("Summarize this.", max_tokens=64)
+
+    assert summary == "Legacy text completion."
 
 
 async def test_provider_missing_key_raises_unavailable_without_network() -> None:
@@ -278,6 +350,44 @@ async def test_provider_http_error_is_wrapped() -> None:
     message = str(exc.value)
     assert "HTTP 429" in message
     assert "rate limited" in message
+
+
+async def test_provider_connect_error_is_wrapped_without_warning_stack(caplog) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("tls failed")
+
+    provider = OpenAICompatibleSummaryProvider(
+        api_key="key",
+        model="gpt-4.1-mini",
+        transport=httpx.MockTransport(handler),
+    )
+
+    caplog.set_level("INFO", logger="ctxpress.blocks.summarizer")
+    with pytest.raises(SummaryProviderError) as exc:
+        await provider.complete("Summarize this.", max_tokens=64)
+
+    assert "ConnectError: tls failed" in str(exc.value)
+    assert "summary provider request failed: ConnectError: tls failed" in caplog.text
+
+
+async def test_provider_logs_raw_llm_api_response_when_json_invalid(caplog) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text="{bad json")
+
+    provider = OpenAICompatibleSummaryProvider(
+        api_key="key",
+        model="gpt-4.1-mini",
+        transport=httpx.MockTransport(handler),
+    )
+
+    caplog.set_level("INFO", logger="ctxpress.blocks.summarizer")
+    with pytest.raises(SummaryProviderResponseError):
+        await provider.complete("Summarize this.", max_tokens=64)
+
+    assert (
+        "summary provider raw response provider=openai-compatible model=gpt-4.1-mini status=200"
+    ) in caplog.text
+    assert 'body="{bad json"' in caplog.text
 
 
 async def test_http_provider_respects_max_concurrent_with_mock_transport() -> None:

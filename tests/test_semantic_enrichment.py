@@ -1,18 +1,49 @@
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from ctxpress.blocks.grouper import group_atoms
 from ctxpress.blocks.semantic_enrichment import (
     OnlineSemanticSegmenter,
     SemanticEnrichmentScheduler,
+    _parse_compactor_json,
     build_semantic_units,
     segment_content_hash,
 )
+from ctxpress.blocks.summarizer import SummaryProviderResponseError
 from ctxpress.config import Config
 from ctxpress.hitl.cards import build_context_cards
 from ctxpress.observe.tokens import EstimateCounter
 from ctxpress.store.memory import MemoryStore
+
+
+class FakeCompactor:
+    provider = "test"
+    model = "fake-compactor"
+
+    def __init__(self, responses: list[dict]) -> None:
+        self.responses = list(responses)
+        self.calls = 0
+
+    async def complete(self, prompt: str, *, max_tokens: int = 512) -> str:
+        self.calls += 1
+        if not self.responses:
+            return json.dumps({"summary": "LLM summary", "facts": []})
+        return json.dumps(self.responses.pop(0), ensure_ascii=False)
+
+
+class EmptyTextCompactor:
+    provider = "deepseek"
+    model = "deepseek-chat"
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def complete(self, prompt: str, *, max_tokens: int = 512) -> str:
+        self.calls += 1
+        raise SummaryProviderResponseError("deepseek summary response contained no text")
 
 
 def _body() -> dict:
@@ -61,8 +92,27 @@ def test_online_segmenter_builds_exchange_units_and_current_request_segment() ->
     assert all(segment.provider == "rule" for segment in segments)
 
 
+def test_compactor_json_parser_accepts_fenced_jsonish_object() -> None:
+    parsed = _parse_compactor_json(
+        """```json
+        {summary: 'HITL facts should be structured', facts: [{what: 'Fact A', fact_type: 'decision',},],}
+        ```"""
+    )
+
+    assert parsed["summary"] == "HITL facts should be structured"
+    assert parsed["facts"][0]["what"] == "Fact A"
+
+
+def test_compactor_json_parser_extracts_json_from_surrounding_text() -> None:
+    parsed = _parse_compactor_json(
+        'Here is the JSON:\n{"summary":"ok","facts":[]}\nHope this helps.'
+    )
+
+    assert parsed == {"summary": "ok", "facts": []}
+
+
 @pytest.mark.asyncio
-async def test_semantic_enrichment_writes_segments_summaries_and_fact_candidates() -> None:
+async def test_semantic_enrichment_without_llm_writes_summaries_but_no_fact_cards() -> None:
     body = _body()
     store = MemoryStore()
     scheduler = SemanticEnrichmentScheduler(
@@ -88,12 +138,79 @@ async def test_semantic_enrichment_writes_segments_summaries_and_fact_candidates
     assert all(summary.source == "rule" for summary in summaries)
 
     candidates = store.list_semantic_candidates(session_id="sess_sem", state="candidate")
-    assert any(candidate.kind == "fact" for candidate in candidates)
-    assert any("Fact" in candidate.text or "必须" in candidate.text for candidate in candidates)
+    assert [candidate for candidate in candidates if candidate.kind == "fact"] == []
+    assert store.list_fact_records(session_id="sess_sem") == []
 
 
 @pytest.mark.asyncio
-async def test_context_cards_use_segment_summary_artifact_and_candidate_fact_cards() -> None:
+async def test_empty_deepseek_compactor_response_falls_back_without_fact_cards() -> None:
+    body = _body()
+    store = MemoryStore()
+    provider = EmptyTextCompactor()
+    scheduler = SemanticEnrichmentScheduler(
+        Config(),
+        provider=provider,
+        store=store,
+        counter=EstimateCounter(),
+        clock=lambda: 25.0,
+    )
+
+    segments = await scheduler.enrich_payload(
+        raw_body=body,
+        fmt_name="anthropic",
+        request_id="req_sem",
+        session_id="sess_sem",
+        conversation_id=None,
+        allow_llm=True,
+    )
+
+    summaries = store.list_summary_artifacts(session_id="sess_sem", status="active")
+    assert len(summaries) == len(segments)
+    assert all(summary.source == "rule" for summary in summaries)
+    assert all(summary.created_by == "ctxpress:llm_failed" for summary in summaries)
+    assert store.list_fact_records(session_id="sess_sem") == []
+    assert provider.calls == len(segments)
+
+
+@pytest.mark.asyncio
+async def test_recent_compactor_failure_is_not_retried_immediately() -> None:
+    body = _body()
+    store = MemoryStore()
+    provider = EmptyTextCompactor()
+    now = 100.0
+    scheduler = SemanticEnrichmentScheduler(
+        Config(),
+        provider=provider,
+        store=store,
+        counter=EstimateCounter(),
+        clock=lambda: now,
+    )
+
+    segments = await scheduler.enrich_payload(
+        raw_body=body,
+        fmt_name="anthropic",
+        request_id="req_sem",
+        session_id="sess_sem",
+        conversation_id=None,
+        allow_llm=True,
+    )
+    first_calls = provider.calls
+
+    await scheduler.enrich_payload(
+        raw_body=body,
+        fmt_name="anthropic",
+        request_id="req_sem_2",
+        session_id="sess_sem",
+        conversation_id=None,
+        allow_llm=True,
+    )
+
+    assert first_calls == len(segments)
+    assert provider.calls == first_calls
+
+
+@pytest.mark.asyncio
+async def test_context_cards_use_segment_summary_artifact_and_no_rule_fact_cards() -> None:
     body = _body()
     atoms = _atoms(body)
     store = MemoryStore()
@@ -140,17 +257,164 @@ async def test_context_cards_use_segment_summary_artifact_and_candidate_fact_car
         semantic_candidates=store.list_semantic_candidates(
             session_id="sess_sem", state="candidate"
         ),
+        fact_records=store.list_fact_records(session_id="sess_sem"),
         segment_summary_artifacts=artifacts,
         counter=EstimateCounter(),
     )
 
     by_collection = {collection.collection_id: collection for collection in cards.collections}
-    assert by_collection["facts"].count >= 1
+    assert by_collection["facts"].count == 0
     assert by_collection["summaries"].count == len(segments)
     summary_card = next(card for card in cards.cards if card.kind == "segment")
     assert summary_card.summary_status == "extractive_fallback"
     assert summary_card.text_full == artifacts[summary_card.metadata["segment_id"]].summary_text
-    assert (
-        next(card for card in cards.cards if card.kind == "fact").metadata["trust_level"]
-        == "candidate"
+
+
+@pytest.mark.asyncio
+async def test_llm_structured_facts_become_fact_records_and_cards() -> None:
+    body = _body()
+    atoms = _atoms(body)
+    store = MemoryStore()
+    provider = FakeCompactor(
+        [
+            {
+                "summary": "HITL facts should be LLM generated.",
+                "facts": [
+                    {
+                        "subject": "user",
+                        "verb": "requires",
+                        "object": "HITL facts",
+                        "what": "Fact Cards should come from structured LLM extraction.",
+                        "fact_type": "constraint",
+                        "confidence": 0.91,
+                        "importance": 0.82,
+                        "rationale": "The user explicitly rejected rule facts.",
+                    }
+                ],
+            }
+        ]
     )
+    scheduler = SemanticEnrichmentScheduler(
+        Config(),
+        provider=provider,
+        store=store,
+        counter=EstimateCounter(),
+        clock=lambda: 40.0,
+    )
+    segments = await scheduler.enrich_payload(
+        raw_body=body,
+        fmt_name="anthropic",
+        request_id="req_sem",
+        session_id="sess_sem",
+        conversation_id=None,
+        allow_llm=True,
+    )
+
+    facts = store.list_fact_records(session_id="sess_sem", status="candidate")
+    assert provider.calls == len(segments)
+    assert len(facts) == 1
+    assert facts[0].source == "llm"
+    assert facts[0].subject == "user"
+    assert facts[0].fact_type == "constraint"
+
+    candidates = store.list_semantic_candidates(session_id="sess_sem", state="candidate")
+    assert len([candidate for candidate in candidates if candidate.kind == "fact"]) == 1
+
+    cards = build_context_cards(
+        request_id="req_sem",
+        session_id="sess_sem",
+        conversation_id=None,
+        provider_format="anthropic",
+        raw_body=body,
+        atoms=atoms,
+        compact_groups=[],
+        segments=segments,
+        summaries={},
+        summary_statuses={},
+        semantic_blocks=[],
+        semantic_candidates=candidates,
+        fact_records=facts,
+        counter=EstimateCounter(),
+    )
+
+    fact_card = next(card for card in cards.cards if card.kind == "fact")
+    assert fact_card.text_full == "Fact Cards should come from structured LLM extraction."
+    assert fact_card.metadata["fact_status"] == "candidate"
+    assert fact_card.metadata["source"] == "llm"
+
+
+@pytest.mark.asyncio
+async def test_llm_fact_lifecycle_supersedes_older_same_key_fact() -> None:
+    first_body = {
+        "model": "claude-sonnet-4",
+        "messages": [{"role": "user", "content": "Fact 策略：先允许 rule fallback。"}],
+    }
+    second_body = {
+        "model": "claude-sonnet-4",
+        "messages": [{"role": "user", "content": "Fact 策略更新：不允许 rule fallback。"}],
+    }
+    store = MemoryStore()
+    provider = FakeCompactor(
+        [
+            {
+                "summary": "Old fact policy.",
+                "facts": [
+                    {
+                        "subject": "ctxpress",
+                        "verb": "uses",
+                        "object": "fact fallback",
+                        "what": "ctxpress may use rule fallback for Fact Cards.",
+                        "fact_type": "decision",
+                        "confidence": 0.8,
+                        "importance": 0.6,
+                    }
+                ],
+            },
+            {
+                "summary": "New fact policy.",
+                "facts": [
+                    {
+                        "subject": "ctxpress",
+                        "verb": "uses",
+                        "object": "fact fallback",
+                        "what": "ctxpress must not use rule fallback for Fact Cards.",
+                        "fact_type": "decision",
+                        "confidence": 0.92,
+                        "importance": 0.9,
+                    }
+                ],
+            },
+        ]
+    )
+    scheduler = SemanticEnrichmentScheduler(
+        Config(),
+        provider=provider,
+        store=store,
+        counter=EstimateCounter(),
+        clock=lambda: 50.0,
+    )
+
+    await scheduler.enrich_payload(
+        raw_body=first_body,
+        fmt_name="anthropic",
+        request_id="req_old",
+        session_id="sess_sem",
+        conversation_id=None,
+        allow_llm=True,
+    )
+    await scheduler.enrich_payload(
+        raw_body=second_body,
+        fmt_name="anthropic",
+        request_id="req_new",
+        session_id="sess_sem",
+        conversation_id=None,
+        allow_llm=True,
+    )
+
+    superseded = store.list_fact_records(session_id="sess_sem", status="superseded")
+    candidates = store.list_fact_records(session_id="sess_sem", status="candidate")
+    links = store.list_fact_links(relation="supersedes")
+    assert len(superseded) == 1
+    assert len(candidates) == 1
+    assert superseded[0].superseded_by == candidates[0].fact_id
+    assert len(links) == 1
