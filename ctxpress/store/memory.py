@@ -65,6 +65,7 @@ class MemoryStore:
         self._semantic_blocks: dict[str, object] = {}
         self._saved_recipes: dict[str, object] = {}
         self._staged_plans: dict[str, object] = {}
+        self._segments_by_session: dict[str, list[object]] = {}
 
     # ------------------------------------------------------------ ingestion
 
@@ -189,6 +190,8 @@ class MemoryStore:
         self._semantic_blocks = _drop_by_session(self._semantic_blocks, session_set)
         self._saved_recipes = _drop_by_session(self._saved_recipes, session_set)
         self._staged_plans = _drop_by_session(self._staged_plans, session_set)
+        for session_id in session_ids:
+            self._segments_by_session.pop(session_id, None)
 
     # ---------------------------------------------------- feedback artifacts
 
@@ -261,6 +264,18 @@ class MemoryStore:
             ) == (atom_id,):
                 return artifact
         return None
+
+    def get_segments(self, session_id: str):
+        return list(self._segments_by_session.get(session_id, ()))
+
+    def write_segments(self, session_id: str, segments) -> None:
+        self._segments_by_session[session_id] = list(segments)
+
+    def put_segments(self, segments) -> None:
+        segment_list = list(segments)
+        if not segment_list:
+            return
+        self.write_segments(getattr(segment_list[0], "session_id", ""), segment_list)
 
     def write_semantic_candidate(self, candidate) -> None:
         candidate_id = getattr(candidate, "candidate_id", "")

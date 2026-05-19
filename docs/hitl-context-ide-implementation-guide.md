@@ -130,6 +130,7 @@ Main gaps:
 LogicalContextDraft and DraftSelection DTOs
 Context Card collection builder
 Segment/tool/source/fact card resolution
+Structured LLM Fact extraction and fact lifecycle updates
 Segment-level enrichment and extractive summary fallback
 ProviderGraph and safe manifest insertion
 materialize_logical_draft_payload()
@@ -168,6 +169,8 @@ The compiler/materializer does not call an LLM.
 The proxy request hot path does not wait on LLM enrichment.
 Missing summaries, stale summaries, raw-unavailable, and fallback states are explicit.
 Facts selected by the user are hard includes; if they do not fit, compile errors.
+Rules or extractive fallbacks must not create user-visible Fact cards.
+Fact cards come only from structured LLM extraction or human-confirmed artifacts.
 The compiler does not silently drop selected cards.
 The compiler does not silently switch cache_safe to balanced/freeform.
 Tool clusters are provider-safe groups, not arbitrary tool_result snippets.
@@ -322,6 +325,8 @@ R9 Context IDE TUI panels/actions
 R10 release path for compiled draft
 R11 compatibility with existing block HITL
 R12 tests and smoke evidence
+R13 LLM-only structured Fact Card generation
+R14 Fact lifecycle updates: same_as, supersedes, contradicts, related_to
 ```
 
 Record current baseline test results in `.codex-goal/evidence.md`.
@@ -344,6 +349,9 @@ ManifestSection
 ManifestPlan
 ProviderGraph
 ToolCluster
+FactRecord
+FactLink
+FactRelationResult
 ```
 
 Suggested locations:
@@ -365,7 +373,8 @@ Build cards from current persisted and derived data:
 
 ```text
 Fact cards
-  SemanticBlock facts and selected/generated SemanticCandidate facts.
+  active/candidate structured Fact records from LLM extraction or human confirmation.
+  Do not surface rule-derived facts as user-addable Fact cards.
 
 Summary cards
   semantic segments with LLM summary or extractive fallback.
@@ -380,7 +389,7 @@ Source cards
 Start with deterministic card generation. Retrieval ranking can be basic at
 first, but card identity and source refs must be stable.
 
-### Phase 3: Segment Enrichment and Summary Fallback
+### Phase 3: Segment Enrichment, Fact Extraction, and Summary Fallback
 
 Implement enough enrichment to make Summary cards understandable:
 
@@ -401,6 +410,60 @@ assistant process chatter and raw long tool output down-ranked
 ```
 
 Do not make embeddings or external vector models required for V1.
+
+Implement enough fact enrichment to make Fact cards trustworthy:
+
+```text
+committed/frozen segment -> LLM structured fact extraction when provider is configured and budget allows
+LLM unavailable/error/timeout -> Fact collection shows pending/unavailable, not rule-generated facts
+fact extractor output -> FactRecord candidates with source refs
+candidate facts -> relation/update pass before becoming active/current inventory
+```
+
+Suggested fact types:
+
+```text
+preference
+decision
+constraint
+project_state
+task_state
+memory
+```
+
+Suggested fact statuses:
+
+```text
+candidate
+active
+superseded
+conflict
+rejected
+```
+
+Fact update should be explicit and provenance-preserving:
+
+```text
+same_as       merge provenance; keep one current fact
+supersedes    mark old fact superseded_by new fact
+contradicts   keep both and expose a HITL conflict hint
+related_to    link only
+unrelated     activate as a new fact
+```
+
+Use a small related-fact candidate set before asking an LLM relation checker:
+
+```text
+structured key overlap: subject / verb / object / fact_type
+SQLite FTS or BM25 over `what` and source summaries
+optional embedding similarity if an external embedding provider is configured
+```
+
+The first implementation may store structured payloads in the existing
+semantic-artifact tables if that keeps migration small, but the schema must not
+collapse facts to opaque text. If existing tables cannot cleanly represent
+status, provenance, and fact links, add a small `FactRecord` / `FactLink` storage
+layer.
 
 ### Phase 4: Budget and Compile Preview
 
@@ -527,6 +590,10 @@ tests/test_hitl_context_ide.py
   draft parsing, cards, provider graph, manifest materialization, compiler,
   overflow, extractive fallback, provider safety, proxy compiled-payload path
 
+tests/test_semantic_enrichment.py or dedicated fact tests
+  LLM-only fact surfacing, no rule facts in Fact Card inventory,
+  structured fact parsing, supersession/conflict lifecycle, provenance retention
+
 tests/test_hitl_context_ide_routes.py
   GET context, POST draft, POST compile, POST release, error bodies
 
@@ -571,15 +638,19 @@ The goal is complete only when all are true:
 1. HITL Context IDE read model exists and is served by backend API.
 2. LogicalContextDraft selections replace atom-depth editing as the primary new flow.
 3. Available Context uses Facts, Summaries, Tools, and Sources collections.
-4. Summary cards have LLM summaries or extractive fallback with explicit status.
-5. ToolCluster is the Tool Card unit and provider-safe grouping is validated.
-6. The compiler supports cache_safe mode with live budget estimates.
-7. Context Manifest materialization works in provider-safe slots or current-user fallback.
-8. Overflow and provider/schema conflicts return structured errors and hints.
-9. TUI can add/remove V1 card types, compile, inspect hints, and release.
-10. Existing transparent proxy behavior and legacy HITL compatibility tests pass.
-11. Docs and user guide reflect the new Context IDE flow.
-12. `.codex-goal/checklist.md` maps every requirement to artifact and verification.
+4. Fact cards are LLM/human structured facts only; rule-derived facts are not
+   user-addable.
+5. Fact lifecycle handles same_as, supersedes, contradicts, and related_to with
+   provenance.
+6. Summary cards have LLM summaries or extractive fallback with explicit status.
+7. ToolCluster is the Tool Card unit and provider-safe grouping is validated.
+8. The compiler supports cache_safe mode with live budget estimates.
+9. Context Manifest materialization works in provider-safe slots or current-user fallback.
+10. Overflow and provider/schema conflicts return structured errors and hints.
+11. TUI can add/remove V1 card types, compile, inspect hints, and release.
+12. Existing transparent proxy behavior and legacy HITL compatibility tests pass.
+13. Docs and user guide reflect the new Context IDE flow.
+14. `.codex-goal/checklist.md` maps every requirement to artifact and verification.
 ```
 
 Do not mark the `/goal` complete because only the backend model, only the TUI
@@ -590,7 +661,7 @@ screen, or only manifest insertion works. Completion is end-to-end.
 Start with the smallest end-to-end vertical slice:
 
 ```text
-one Fact card + one Segment summary card
+one LLM/human Fact card + one Segment summary card
 LogicalContextDraft with selections
 cache_safe BudgetEstimate
 manifest insertion before current user

@@ -61,3 +61,18 @@ Record design/product/implementation decisions that future turns must preserve.
   divergent materialization step on the hot path.
 - Impact: SQLite recipe round-trip now preserves `materialized_payload`; legacy
   recipes without it still use existing recipe/materializer code.
+
+## 2026-05-19 - Fact Cards Require LLM/Human Structured Facts
+
+- Decision: Fact Cards must come from structured LLM extraction or
+  human-confirmed artifacts. Rule, regex, TF-IDF, BM25, or extractive fallback
+  output may support search and summaries, but must not surface as user-addable
+  facts.
+- Source: user discussion on Fact semantics and virtual-context comparison.
+- Reason: A Fact represents durable, condensed, high-value conversation
+  knowledge. Rule extraction creates noisy statements and cannot support
+  reliable update/supersession semantics.
+- Impact: Fact enrichment needs a structured lifecycle: candidate, active,
+  superseded, conflict, rejected. New facts should be checked against related
+  old facts for same_as, supersedes, contradicts, or related_to, while preserving
+  provenance.

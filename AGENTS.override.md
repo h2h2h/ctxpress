@@ -79,6 +79,8 @@ The checklist must include requirements for:
 context card read model
 LogicalContextDraft and DraftSelection
 BudgetEstimate and overflow handling
+LLM-only structured Fact generation
+Fact lifecycle updates and provenance
 segment summary readiness and extractive fallback
 ToolCluster grouping and segment association
 ProviderGraph and safe manifest slots
@@ -120,6 +122,12 @@ Treat these as accepted decisions unless the user explicitly reopens them:
 13. Compiler never silently drops selected cards or switches modes.
 14. Overflow returns context_window_exceeded plus suggested user choices.
 15. LLM enrichment is async/on-demand and never part of compiler/materializer.
+16. Fact cards are produced only by structured LLM extraction or human
+    confirmation; rule/extractive fallbacks must not surface as user-addable
+    facts.
+17. Fact updates preserve lifecycle and provenance: same_as merges,
+    supersedes marks old facts stale, contradicts creates a conflict, and
+    related_to links without replacement.
 ```
 
 ## Architecture Rules
@@ -234,6 +242,31 @@ compiler warning when used
 
 Do not add mandatory embedding/vector-model dependencies for V1.
 
+Fact enrichment has a stricter rule than summary enrichment:
+
+```text
+committed/frozen segment may queue LLM structured fact extraction
+LLM unavailable/error/timeout -> Fact collection shows pending/unavailable
+rules/regex/TF-IDF/BM25 must not create user-visible Fact cards
+new fact candidates must run relation/update checks before active inventory
+```
+
+Fact records should remain structured:
+
+```text
+subject, verb, object, what, fact_type, status, confidence, importance,
+source_segment_id, source_turn_ids, source_refs, created_at, updated_at
+```
+
+Fact relation/update handling:
+
+```text
+same_as       merge provenance
+supersedes    mark old fact superseded_by new fact
+contradicts   keep both and return a HITL conflict hint
+related_to    link without replacement
+```
+
 ## API Rules
 
 Add Context IDE endpoints without breaking existing block-level routes:
@@ -333,15 +366,18 @@ The goal is complete only when:
 1. Backend serves HITL Context IDE DTOs.
 2. LogicalContextDraft is the primary new HITL draft model.
 3. Context cards exist for Facts, Summaries, Tools, and Sources.
-4. Summary cards are understandable via LLM summary or extractive fallback.
-5. Compiler supports cache_safe mode with live budget and overflow hints.
-6. Context Manifest materializes safely or errors with hints.
-7. ToolCluster safety is validated.
-8. TUI can edit a logical draft and show compile preview.
-9. Release forwards the compiled logical draft payload.
-10. Existing transparent behavior and compatibility HITL tests pass.
-11. Docs/user guide are current.
-12. `.codex-goal/checklist.md` is complete with evidence.
+4. Fact cards are structured LLM/human facts only; no rule-derived fact cards.
+5. Fact lifecycle handles merge, supersession, conflict, and related links with
+   provenance.
+6. Summary cards are understandable via LLM summary or extractive fallback.
+7. Compiler supports cache_safe mode with live budget and overflow hints.
+8. Context Manifest materializes safely or errors with hints.
+9. ToolCluster safety is validated.
+10. TUI can edit a logical draft and show compile preview.
+11. Release forwards the compiled logical draft payload.
+12. Existing transparent behavior and compatibility HITL tests pass.
+13. Docs/user guide are current.
+14. `.codex-goal/checklist.md` is complete with evidence.
 ```
 
 Do not call `update_goal(status="complete")` until every item is complete or the

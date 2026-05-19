@@ -148,3 +148,27 @@ Results:
   `56 passed in 0.67s`.
 - Full pytest passed: `611 passed, 2 warnings in 52.40s`. The warnings are the
   existing websocket deprecation warnings from `tests/test_proxy_integration.py`.
+
+## 2026-05-19 - Fact Design Documentation Update
+
+Purpose:
+
+- Record the agreed Fact direction before implementation: Fact Cards are
+  LLM/human structured facts only, and rules/extractive fallbacks must not
+  surface user-addable facts.
+- Add fact lifecycle requirements for same_as, supersedes, contradicts, and
+  related_to updates.
+
+Commands run:
+
+```bash
+git diff --check -- docs/hitl-assembly-ux-plan.md docs/hitl-context-ide-implementation-guide.md AGENTS.override.md docs/research/virtual-context-comparison.md .codex-goal/checklist.md .codex-goal/decisions.md .codex-goal/memory.md .codex-goal/objective.md
+git diff --stat -- docs/hitl-assembly-ux-plan.md docs/hitl-context-ide-implementation-guide.md AGENTS.override.md docs/research/virtual-context-comparison.md .codex-goal/checklist.md .codex-goal/decisions.md .codex-goal/memory.md .codex-goal/objective.md
+```
+
+Results:
+
+- Whitespace check passed with no output.
+- Documentation diff covered the UX plan, implementation guide, virtual-context
+  comparison, goal overlay, and goal ledger.
+- New pending checklist rows R15/R16 capture implementation work still needed.

@@ -39,14 +39,20 @@
   pre-existing `ctxpress/recipe/apply.py`, CLI TUI demo smoke rendered, and full
   pytest passed with 611 tests.
 - Completed checklist and evidence audit.
+- Updated HITL Context IDE docs and goal overlay to make Fact Cards LLM/human
+  structured facts only, with explicit supersession/conflict lifecycle
+  requirements.
 
 ## In Progress
 
-- None.
+- Fact extraction/lifecycle refinement is designed but not yet implemented.
 
 ## Remaining
 
-- None.
+- Implement R15: remove rule/extractive facts from user-addable Fact Card
+  inventory and expose pending/unavailable when LLM fact extraction is missing.
+- Implement R16: add structured FactRecord/FactLink or equivalent payload support
+  for same_as, supersedes, contradicts, and related_to updates.
 
 ## Blockers
 

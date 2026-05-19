@@ -11,6 +11,12 @@ Facts, constraints, and context that must survive compaction or new sessions.
 - The compiler/materializer is deterministic and never calls an LLM, provider,
   or network service.
 - The proxy request hot path must not wait on LLM summary/fact generation.
+- Fact Cards must not be generated from rules, regexes, TF-IDF, or BM25. They
+  come only from structured LLM extraction or human-confirmed artifacts.
+- If LLM fact extraction is unavailable, Fact collection should show
+  pending/unavailable rather than fabricated facts.
+- Fact updates must preserve provenance and relation state: same_as, supersedes,
+  contradicts, and related_to.
 - User-selected cards are never silently dropped, truncated, or mode-switched.
 - `cache_safe` is the default compile mode and preserves chronology/cache first.
 - Tool Cluster is the provider-safe tool card unit; never keep orphan

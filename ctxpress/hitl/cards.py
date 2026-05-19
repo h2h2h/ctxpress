@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass
 
-from ctxpress.blocks.model import Atom, CompactGroup, Segment
+from ctxpress.blocks.model import Atom, AtomKind, CompactGroup, Segment
 from ctxpress.hitl.model import CardCollectionDto, ContextCardDto, LogicalContextDraft
 from ctxpress.hitl.provider_graph import ToolCluster, tool_clusters_from_atoms
 from ctxpress.hitl.summary_fallback import build_extractive_fallback
@@ -38,10 +38,12 @@ def build_context_cards(
     semantic_blocks: list[object],
     counter: TokenCounter,
     draft: LogicalContextDraft | None = None,
+    segment_summary_artifacts: dict[str, object] | None = None,
+    semantic_candidates: list[object] | None = None,
 ) -> ContextCards:
     selected = {selection.card_id for selection in (draft.selections if draft else ())}
     cards: list[ContextCardDto] = []
-    cards.extend(_fact_cards(semantic_blocks, selected))
+    cards.extend(_fact_cards(semantic_blocks, semantic_candidates or [], selected))
     cards.extend(
         _segment_cards(
             atoms=atoms,
@@ -49,6 +51,7 @@ def build_context_cards(
             raw_body=raw_body,
             summaries=summaries,
             summary_statuses=summary_statuses,
+            segment_summary_artifacts=segment_summary_artifacts or {},
             counter=counter,
             selected=selected,
         )
@@ -60,7 +63,11 @@ def build_context_cards(
     return ContextCards(collections=collections, cards=tuple(cards), tool_clusters=tool_clusters)
 
 
-def _fact_cards(semantic_blocks: list[object], selected: set[str]) -> list[ContextCardDto]:
+def _fact_cards(
+    semantic_blocks: list[object],
+    semantic_candidates: list[object],
+    selected: set[str],
+) -> list[ContextCardDto]:
     cards: list[ContextCardDto] = []
     for block in semantic_blocks:
         block_type = str(getattr(block, "block_type", ""))
@@ -92,6 +99,41 @@ def _fact_cards(semantic_blocks: list[object], selected: set[str]) -> list[Conte
                 },
             )
         )
+    for candidate in semantic_candidates:
+        if str(getattr(candidate, "kind", "")) != "fact":
+            continue
+        if str(getattr(candidate, "state", "")) != "candidate":
+            continue
+        text = str(getattr(candidate, "text", "")).strip()
+        if not text:
+            continue
+        candidate_id = str(getattr(candidate, "candidate_id", _stable_id(text)))
+        card_id = f"fact_candidate:{candidate_id}"
+        source_refs = tuple(str(ref) for ref in getattr(candidate, "source_refs", ()) or ())
+        atom_ids = tuple(
+            str(atom_id) for atom_id in getattr(candidate, "resolved_atom_ids", ()) or ()
+        )
+        cards.append(
+            ContextCardDto(
+                card_id=card_id,
+                collection_id="facts",
+                kind="fact",
+                title=_clip(text, 80),
+                text_preview=text,
+                text_full=text,
+                source_refs=source_refs,
+                backing_atom_ids=atom_ids,
+                tokens_full=max(1, len(text) // 4),
+                state="loaded" if card_id in selected else "available",
+                representation_options=("add", "remove"),
+                metadata={
+                    "semantic_candidate_id": candidate_id,
+                    "trust_level": "candidate",
+                    "confidence": getattr(candidate, "confidence", None),
+                    "conversation_id": str(getattr(candidate, "conversation_id", "")),
+                },
+            )
+        )
     return cards
 
 
@@ -102,6 +144,7 @@ def _segment_cards(
     raw_body: dict | None,
     summaries: dict[AtomId, str],
     summary_statuses: dict[str, dict],
+    segment_summary_artifacts: dict[str, object],
     counter: TokenCounter,
     selected: set[str],
 ) -> list[ContextCardDto]:
@@ -113,13 +156,25 @@ def _segment_cards(
         ]
         if not segment_atoms:
             continue
+        if all(atom.kind in {AtomKind.SYSTEM_PROMPT, AtomKind.TOOLS_DEF} for atom in segment_atoms):
+            continue
         summary_texts = [
             summaries[atom.atom_id] for atom in segment_atoms if atom.atom_id in summaries
         ]
         full_tokens = sum(atom.tokens for atom in segment_atoms)
         source_refs = tuple(_source_ref(atom) for atom in segment_atoms)
         card_id = f"segment:{segment.segment_id}"
-        if summary_texts and len(summary_texts) == len(segment_atoms):
+        segment_artifact = segment_summary_artifacts.get(str(segment.segment_id))
+        if segment_artifact is not None and getattr(segment_artifact, "summary_text", ""):
+            text = str(getattr(segment_artifact, "summary_text", "")).strip()
+            status = (
+                "llm_ready"
+                if str(getattr(segment_artifact, "source", "")) == "llm"
+                else "extractive_fallback"
+            )
+            summary_tokens = counter.count_text(text)
+            warning = "extractive_fallback" if status == "extractive_fallback" else None
+        elif summary_texts and len(summary_texts) == len(segment_atoms):
             text = "\n".join(summary_texts)
             status = "llm_ready"
             summary_tokens = counter.count_text(text)

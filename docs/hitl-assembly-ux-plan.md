@@ -257,7 +257,7 @@ The first screen uses four collection types:
 
 | Collection | Contains | Primary User Question |
 |---|---|---|
-| Facts | Extracted facts, decisions, constraints, confirmed semantic artifacts | What stable knowledge can I include? |
+| Facts | LLM-extracted or human-confirmed structured facts, decisions, constraints | What stable knowledge can I include? |
 | Summaries | Semantic segments with summaries, topic/episode summaries | What compressed context is available? |
 | Tools | Tool calls, tool results, terminal output, search results, test output | Which tool evidence should stay loaded? |
 | Sources | Files, paths, source spans, raw message/source references | Which source material can I inspect or load? |
@@ -280,7 +280,7 @@ First version card types:
 
 | Card | User Meaning | Backing Data | Typical Action |
 |---|---|---|---|
-| Fact Card | Stable fact or decision | semantic block, semantic candidate, human summary, confirmed artifact | add / remove |
+| Fact Card | Stable fact or decision | structured LLM fact record, fact relation state, human-confirmed artifact | add / remove |
 | Summary Card | Semantic segment with a summary | segment state, summary artifact, compact fallback | add as summary / add as full / remove |
 | Tool Card | Tool cluster evidence | tool_use/tool_result atoms, terminal/test/search output | add / remove |
 | Source Card | File/path/source-span context | source refs, file mentions, path tags | inspect / add span / remove |
@@ -394,6 +394,84 @@ Source card is span-scoped to avoid accidentally loading a large file.
 Facts are treated as hard includes because the interaction is intentionally
 simple. If selected facts exceed the target budget, the compiler should fail
 with an actionable error rather than silently dropping facts.
+
+Fact cards have a stricter generation contract than Summary cards:
+
+```text
+No LLM fact extraction -> no user-visible Fact card.
+```
+
+Rules, regexes, keywords, TF-IDF, or BM25 may help search, candidate retrieval,
+or summary fallback, but they must not create facts that the user can add to the
+logical draft. A rule-derived sentence is too noisy to represent durable
+conversation knowledge. If LLM extraction is unavailable, the Fact collection
+should show an explicit pending/unavailable state instead of fabricating facts.
+
+Fact generation is segment-oriented:
+
+```text
+segment committed/frozen
+  -> queue LLM fact extractor
+  -> emit structured fact candidates with source refs
+  -> run fact update / relation check
+  -> expose active/current facts in Fact Card collection
+```
+
+The extractor output should be structured rather than plain strings:
+
+```text
+FactRecord
+  fact_id
+  subject
+  verb
+  object
+  what
+  fact_type: preference | decision | constraint | project_state | task_state | memory
+  status: candidate | active | superseded | conflict | rejected
+  confidence
+  importance
+  source_segment_id
+  source_turn_ids
+  source_refs
+  created_at
+  updated_at
+```
+
+The `what` field is the user-facing statement. The structured fields make
+deduplication, supersession, retrieval, and HITL conflict hints possible. The UI
+does not need to expose every field; it should expose enough provenance for the
+user to trust the fact.
+
+Fact update is part of the write/manage/read memory loop. New facts should not
+be appended blindly. After a segment extractor emits candidate facts, ctxpress
+should retrieve related existing facts and decide their relationship:
+
+```text
+same_as       same fact; merge provenance and refresh timestamp/confidence
+supersedes    new fact replaces an older fact
+contradicts   both facts remain, but HITL shows a conflict/hint
+related_to    related context, no lifecycle change
+unrelated     new active fact
+```
+
+The relation check should follow the virtual-context pattern:
+
+```text
+1. Retrieve possible old facts using structured keys, BM25/FTS, and optional embeddings.
+2. Ask an LLM relation checker only on the small retrieved candidate set.
+3. Never supersede a more specific old fact with a vague new fact.
+4. Keep provenance for both sides of every merge, supersession, or conflict.
+```
+
+Fact Card inventory should default to current, useful facts:
+
+```text
+show active facts for this conversation/thread
+show candidate facts that passed LLM extraction but still need user trust
+show conflicts separately
+hide superseded/rejected facts unless the user inspects history
+exclude setup/system/tool-definition segments from user-facing facts
+```
 
 Summary cards need usable text before the user can make a good decision. The
 background enrichment pipeline should therefore try to generate segment

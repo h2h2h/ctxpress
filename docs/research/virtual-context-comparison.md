@@ -60,6 +60,44 @@ Chat / OpenAI Responses / Gemini，**不归一化**（避免信息丢失 + 字�
 "不同信号的分数不可比，只看排名共识"。ctxpress Phase 4 用 2-signal
 （IDF tag overlap + BM25），不引入 embedding。
 
+### 2.6 结构化事实与 supersession（HITL Context IDE 用，简化版）
+
+virtual-context 把 facts 当作 memory write/manage/read 的结构化结果，而不是
+规则抽取出来的关键词句子。ctxpress 在 HITL Context IDE 中应借鉴这点：
+
+- fact 由 LLM compactor/extractor 从 committed/frozen segment 中生成；
+- fact 输出保留 `subject`、`verb`、`object`、`what`、`fact_type`、`status`
+  和 provenance；
+- 新 fact 进入时先检索相关旧 fact，再判断 `same_as`、`supersedes`、
+  `contradicts`、`related_to`；
+- 被 supersede 的旧 fact 不直接删除，而是保留来源和关系；
+- 冲突 fact 不由编译器擅自裁决，应该以 HITL hint 暴露给用户。
+
+ctxpress 不需要照搬 virtual-context 的多后端 FactStore / FactLinkStore 架构。
+一个 SQLite 存储层即可，但不能把 fact 降级成不可更新的纯文本。最小可行结构是：
+
+```text
+FactRecord
+  fact_id
+  conversation_id
+  subject / verb / object / what
+  fact_type
+  status
+  confidence / importance
+  source_segment_id
+  source_turn_ids
+  created_at / updated_at
+
+FactLink
+  source_fact_id
+  target_fact_id
+  relation: same_as | supersedes | contradicts | related_to
+  rationale
+```
+
+规则、TF-IDF、BM25 可以用于查找相关旧 fact 或生成 summary fallback，但不应作为
+用户可添加的 Fact Card 来源。
+
 ---
 
 ## 三、ctxpress 明确不借鉴的部分

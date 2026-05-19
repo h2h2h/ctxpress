@@ -416,6 +416,7 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
         if review is None:
             return JSONResponse({"error": "request not pending", "code": "not_pending"}, 404)
         _queue_tui_on_demand_summaries_once(app, review)
+        await _ensure_tui_semantic_enrichment(app, review)
         draft = _hitl_context_saved_draft(app, request_id, config)
         return _hitl_context_ide_dto(app, store, config, review, draft)
 
@@ -428,6 +429,7 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
             draft = _hitl_context_draft_from_body(app, request_id, body, config)
         except ValueError as exc:
             return JSONResponse({"error": str(exc), "code": "invalid_draft"}, 400)
+        await _ensure_tui_semantic_enrichment(app, review)
         _hitl_context_save_draft(app, draft)
         return _hitl_context_ide_dto(app, store, config, review, draft)
 
@@ -440,6 +442,7 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
             draft = _hitl_context_draft_from_body(app, request_id, body, config)
         except ValueError as exc:
             return JSONResponse({"error": str(exc), "code": "invalid_draft"}, 400)
+        await _ensure_tui_semantic_enrichment(app, review)
         compile_result = _compile_hitl_context(app, store, config, review, draft)
         return compile_result.as_dict()
 
@@ -457,6 +460,7 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
             draft = _hitl_context_draft_from_body(app, request_id, body, config)
         except ValueError as exc:
             return JSONResponse({"error": str(exc), "code": "invalid_draft"}, 400)
+        await _ensure_tui_semantic_enrichment(app, review)
         compile_result = _compile_hitl_context(app, store, config, review, draft)
         if compile_result.status == "error" or compile_result.preview_payload is None:
             return JSONResponse(
@@ -3446,6 +3450,16 @@ def _queue_tui_on_demand_summaries_once(app, review) -> None:
     )
 
 
+async def _ensure_tui_semantic_enrichment(app, review) -> None:
+    semantic_enricher = getattr(app.state, "semantic_enricher", None)
+    if semantic_enricher is None or not hasattr(semantic_enricher, "enrich_review"):
+        return
+    try:
+        await semantic_enricher.enrich_review(review, allow_llm=False)
+    except Exception:
+        _log.warning("failed to enrich HITL context for %s", review.request_id, exc_info=True)
+
+
 def _recent_error_count(store, *, within_seconds: int) -> int:
     cutoff = time.time() - within_seconds
     count = 0
@@ -3640,9 +3654,18 @@ def _hitl_context_cards(app, store, config: Config, review, draft, counter):
         if stored_segments and _segments_cover_atoms(stored_segments, review.atoms)
         else fallback_segments_from_compact_groups(review.session_id, review.compact_groups)
     )
+    segment_summary_artifacts = _segment_summary_artifacts_for_segments(
+        store, segments, review.atoms
+    )
     semantic_blocks = []
     if hasattr(store, "list_semantic_blocks"):
         semantic_blocks = store.list_semantic_blocks(session_id=review.session_id, status="active")
+    semantic_candidates = []
+    if hasattr(store, "list_semantic_candidates"):
+        semantic_candidates = store.list_semantic_candidates(
+            session_id=review.session_id,
+            state="candidate",
+        )
     return build_context_cards(
         request_id=review.request_id,
         session_id=review.session_id,
@@ -3654,10 +3677,34 @@ def _hitl_context_cards(app, store, config: Config, review, draft, counter):
         segments=segments,
         summaries=summaries,
         summary_statuses=summary_statuses,
+        segment_summary_artifacts=segment_summary_artifacts,
         semantic_blocks=semantic_blocks,
+        semantic_candidates=semantic_candidates,
         counter=counter,
         draft=draft,
     )
+
+
+def _segment_summary_artifacts_for_segments(store, segments, atoms) -> dict[str, object]:
+    if store is None or not hasattr(store, "list_summary_artifacts"):
+        return {}
+    from ctxpress.blocks.semantic_enrichment import segment_content_hash
+
+    atom_by_id = {atom.atom_id: atom for atom in atoms}
+    artifacts: dict[str, object] = {}
+    for segment in segments:
+        segment_atoms = [atom_by_id[aid] for aid in segment.atom_ids if aid in atom_by_id]
+        if not segment_atoms:
+            continue
+        content_hash = segment_content_hash(segment_atoms)
+        rows = store.list_summary_artifacts(
+            target_block_id=str(segment.segment_id),
+            content_hash=content_hash,
+            status="active",
+        )
+        if rows:
+            artifacts[str(segment.segment_id)] = rows[0]
+    return artifacts
 
 
 def _hitl_context_global_map(review, compile_result) -> dict:

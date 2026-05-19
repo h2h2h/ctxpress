@@ -23,6 +23,8 @@ using `cache_safe` mode by default.
 - `LogicalContextDraft`, `DraftSelection`, budget, compile result, manifest,
   provider graph, and tool-cluster domain models.
 - Context card collections for Facts, Summaries, Tools, and Sources.
+- Fact Cards backed only by structured LLM extraction or human-confirmed
+  artifacts, with provenance-preserving lifecycle updates.
 - Deterministic compiler/materializer path that emits a Context Manifest or
   structured compiler errors with hints.
 - Extractive segment fallback when LLM summaries are unavailable.

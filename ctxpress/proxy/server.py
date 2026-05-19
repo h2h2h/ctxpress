@@ -59,22 +59,37 @@ def create_app(config: Config, bus: EventBus, store=None) -> FastAPI:
     latch = HoldNextLatch()
     summary_scheduler = None
     segmenter = None
+    semantic_enricher = None
+    summary_provider = None
+    from ctxpress.blocks.summarizer import build_summary_provider
+
+    summary_provider = build_summary_provider(config.blocks.summarizer)
     if store is not None and hasattr(store, "get_summary") and hasattr(store, "write_summary"):
-        from ctxpress.blocks.summarizer import build_summary_provider
         from ctxpress.blocks.summary_scheduler import SummaryScheduler
 
-        provider = build_summary_provider(config.blocks.summarizer)
-        summary_scheduler = SummaryScheduler(config, provider, store, counter, bus)
+        summary_scheduler = SummaryScheduler(config, summary_provider, store, counter, bus)
         bus.add_callback(summary_scheduler.handle_event)
         if (
-            provider is not None
-            and hasattr(provider, "complete")
+            summary_provider is not None
+            and hasattr(summary_provider, "complete")
             and hasattr(store, "get_segments")
             and hasattr(store, "write_segments")
         ):
             from ctxpress.blocks.segmenter import Segmenter
 
-            segmenter = Segmenter(provider, store)
+            segmenter = Segmenter(summary_provider, store)
+    if (
+        store is not None
+        and hasattr(store, "get_segments")
+        and hasattr(store, "write_segments")
+        and hasattr(store, "write_summary_artifact")
+        and hasattr(store, "list_summary_artifacts")
+        and hasattr(store, "write_semantic_candidate")
+    ):
+        from ctxpress.blocks.semantic_enrichment import SemanticEnrichmentScheduler
+
+        semantic_enricher = SemanticEnrichmentScheduler(config, summary_provider, store, counter)
+        bus.add_callback(semantic_enricher.handle_event)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -89,6 +104,9 @@ def create_app(config: Config, bus: EventBus, store=None) -> FastAPI:
             if summary_scheduler is not None:
                 bus.remove_callback(summary_scheduler.handle_event)
                 await summary_scheduler.aclose()
+            if semantic_enricher is not None:
+                bus.remove_callback(semantic_enricher.handle_event)
+                await semantic_enricher.aclose()
 
     app = FastAPI(
         title="ctxpress",
@@ -109,6 +127,7 @@ def create_app(config: Config, bus: EventBus, store=None) -> FastAPI:
     app.state.latch = latch
     app.state.summary_scheduler = summary_scheduler
     app.state.segmenter = segmenter
+    app.state.semantic_enricher = semantic_enricher
 
     # 1. Health check (first, for systemd probes)
     from ctxpress.web.routes import register_health_routes
