@@ -1061,7 +1061,7 @@ def test_hitl_fact_card_expand_key_uses_context_card_not_legacy_block() -> None:
     state.selected_block_index = 0
 
     collapsed = _render_text(state, 140, 28)
-    assert "e fact detail" in collapsed
+    assert "e detail" in collapsed
 
     state.dispatch_key("e", DemoDataSource())
     expanded = _render_text(state, 140, 28)
@@ -1071,6 +1071,69 @@ def test_hitl_fact_card_expand_key_uses_context_card_not_legacy_block() -> None:
     assert "full fact fact:test-expand" in expanded
     assert "FINALTAIL" in expanded
     assert "Esc close" in expanded
+
+
+def test_hitl_non_fact_context_cards_page_and_expand_detail() -> None:
+    cases = [
+        (1, "summaries", "segment", "Summary", "full summary"),
+        (2, "tools", "tool_cluster", "Tool", "full tool"),
+        (3, "sources", "source_span", "Source", "full source"),
+    ]
+    for collection_index, collection_id, kind, title_prefix, overlay_title in cases:
+        state = TuiState(demo=True, screen="hitl")
+        state.refresh(DemoDataSource())
+        context = state.snapshot_data["hitl_context"]
+        cards = []
+        for index in range(7):
+            number = index + 1
+            cards.append(
+                {
+                    "card_id": f"{kind}:test-{number:02d}",
+                    "collection_id": collection_id,
+                    "kind": kind,
+                    "title": f"{title_prefix} card {number:02d}",
+                    "text_preview": f"{title_prefix} preview {number:02d}",
+                    "text_full": (
+                        f"{title_prefix} card {number:02d} full detail body. "
+                        f"FULLTAIL-{collection_id}"
+                    ),
+                    "source_refs": [f"source:req_demo_hitl:/messages/{number}"],
+                    "backing_atom_ids": [f"atom:{collection_id}:{number}"],
+                    "tokens_full": 44,
+                    "tokens_summary": 12 if kind == "segment" else None,
+                    "state": "available",
+                    "retrieval": None,
+                    "summary_status": "llm_ready" if kind == "segment" else None,
+                    "representation_options": ["summary", "full", "remove"]
+                    if kind == "segment"
+                    else ["add", "remove"],
+                    "metadata": {"json_path": f"/messages/{number}"},
+                }
+            )
+        context["available_cards"] = cards + [
+            card
+            for card in context["available_cards"]
+            if card.get("collection_id") != collection_id
+        ]
+        context["card_collections"][collection_index].update(
+            {"count": 7, "loaded_count": 0, "issue_count": 0, "total_tokens": 308}
+        )
+        state.selected_context_collection_index = collection_index
+        state.selected_block_index = 5
+
+        rendered = _render_text(state, 140, 44)
+
+        assert "page 2/2" in rendered
+        assert f"{title_prefix} card 06" in rendered
+        assert f"{title_prefix} card 01" not in rendered
+
+        state.dispatch_key("e", DemoDataSource())
+        expanded = _render_text(state, 140, 32)
+
+        assert state.overlay == "context_card_detail"
+        assert overlay_title in expanded
+        assert f"FULLTAIL-{collection_id}" in expanded
+        assert "Esc close" in expanded
 
 
 def test_hitl_draft_sets_depth_and_builds_release_body() -> None:

@@ -157,6 +157,7 @@ def test_context_cards_include_fact_segment_tool_source_and_fallback_status() ->
     segment = cards.card_by_id()["segment:seg-auth"]
     assert segment.summary_status == "extractive_fallback"
     assert segment.metadata["warning"] == "extractive_fallback"
+    assert segment.as_dict()["text_full"] == segment.text_full
 
     graph = build_provider_graph(body, "anthropic", atoms, "claude-sonnet-4")
     assert graph.preferred_manifest_slot().kind == "before_current_user"

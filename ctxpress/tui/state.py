@@ -1069,13 +1069,13 @@ class TuiState:
         card_id = str(card.get("card_id") or "")
         if not card_id:
             return False
-        if str(card.get("kind") or "") != "fact":
-            self.status = f"{card_id} has no expandable fact detail"
+        if not str(card.get("text_full") or card.get("text_preview") or card.get("title") or ""):
+            self.status = f"{card_id} has no expandable detail"
             return False
         self.context_card_overlay = ContextCardDetailOverlay(card_id=card_id)
         self.expanded_context_cards.add(card_id)
         self.overlay = "context_card_detail"
-        self.status = f"{card_id} full fact"
+        self.status = f"{card_id} full detail"
         return True
 
     def toggle_selected_inspector_block_expansion(

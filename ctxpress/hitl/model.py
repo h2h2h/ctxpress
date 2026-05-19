@@ -63,6 +63,7 @@ class ContextCardDto:
             "kind": self.kind,
             "title": self.title,
             "text_preview": self.text_preview,
+            "text_full": self.text_full,
             "text_full_available": bool(self.text_full and self.text_full != self.text_preview),
             "source_refs": list(self.source_refs),
             "backing_atom_ids": list(self.backing_atom_ids),
