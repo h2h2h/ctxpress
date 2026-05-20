@@ -1,0 +1,223 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from ctxpress.assembly.projection import CardProjectionService, projected_card_to_context_card
+from ctxpress.feedback.model import FactRecord
+from ctxpress.memory.models import (
+    CanonicalTurn,
+    EventSummary,
+    MemoryEvent,
+    RawEventContextRef,
+)
+from ctxpress.retrieval.models import CandidateSet, RetrievedMemoryEvent
+from ctxpress.store.sqlite import SqliteStore
+
+
+@pytest.fixture
+def store(tmp_path: Path):
+    sqlite = SqliteStore(tmp_path / "cards.db")
+    yield sqlite
+    sqlite.close()
+
+
+def test_memory_event_projects_event_fact_tool_and_source_cards(store: SqliteStore) -> None:
+    _write_memory_event_assets(store)
+    retrieved = RetrievedMemoryEvent(
+        event_id="event-1",
+        rank=1,
+        event_score=0.91,
+        score_boundary=0.8,
+        score_summary=0.95,
+        generating_anchor_ids=("anchor-1",),
+    )
+    cards = CardProjectionService(store).project_retrieved_events((retrieved,))
+    by_id = {card.card_id: card for card in cards}
+
+    assert {
+        "event:event-1",
+        "fact:fact-1",
+        "tool_cluster:event-1",
+    } <= set(by_id)
+    source_cards = [card for card in cards if card.card_kind == "source_span"]
+    assert len(source_cards) == 1
+
+    event = by_id["event:event-1"]
+    assert event.card_kind == "event"
+    assert event.available_depths == ("full", "summary", "preview", "stub", "omit")
+    assert event.full_text_ref == "rawctx-1"
+    assert event.backing_turn_ids == ("turn-1", "turn-2")
+    assert event.retrieval_score == pytest.approx(0.91)
+    assert event.score_breakdown["score_summary"] == pytest.approx(0.95)
+
+    fact = by_id["fact:fact-1"]
+    assert fact.card_kind == "fact"
+    assert fact.available_depths == ("full", "stub", "omit")
+    assert fact.provenance["fact_type"] == "decision"
+
+    tool = by_id["tool_cluster:event-1"]
+    assert tool.card_kind == "tool_cluster"
+    assert tool.available_depths == ("full", "stub", "omit")
+    assert "summary" not in tool.available_depths
+    assert tool.provenance["summary_depth_available"] is False
+
+    source = source_cards[0]
+    assert source.card_kind == "source_span"
+    assert source.available_depths == ("full", "preview", "stub", "omit")
+    assert source.full_text_ref == "source:turn-1:/messages/0"
+
+
+def test_projection_updates_candidate_set_with_ranked_card_dicts(store: SqliteStore) -> None:
+    _write_memory_event_assets(store)
+    retrieved = RetrievedMemoryEvent(
+        event_id="event-1",
+        rank=1,
+        event_score=0.91,
+        score_boundary=0.8,
+        score_summary=0.95,
+    )
+    candidate_set = CandidateSet(
+        request_id="req-1",
+        query_text_hash="hash-query",
+        query_embedding_model="test:embed",
+        retrieved_events=(retrieved,),
+        metadata={"source": "es_mem_coarse_to_fine"},
+    )
+
+    projected = CardProjectionService(store).project_candidate_set(candidate_set)
+
+    assert projected.metadata["card_projection"] == "memory_event_assets_v1"
+    assert projected.candidate_cards[0]["card_id"] == "event:event-1"
+    assert projected.candidate_cards[0]["retrieval_score"] == pytest.approx(0.91)
+    assert projected.candidate_cards[0]["available_depths"] == [
+        "full",
+        "summary",
+        "preview",
+        "stub",
+        "omit",
+    ]
+
+
+def test_projected_card_adapter_is_compatible_with_hitl_context_card(store: SqliteStore) -> None:
+    _write_memory_event_assets(store)
+    card = CardProjectionService(store).project_retrieved_events(
+        (
+            RetrievedMemoryEvent(
+                event_id="event-1",
+                rank=1,
+                event_score=0.91,
+                score_boundary=0.8,
+                score_summary=0.95,
+            ),
+        )
+    )[0]
+
+    dto = projected_card_to_context_card(card)
+
+    assert dto.kind == "segment"
+    assert dto.collection_id == "summaries"
+    assert dto.representation_options == ("summary", "full", "remove")
+    assert dto.metadata["origin_event_id"] == "event-1"
+    assert dto.metadata["available_depths"] == ["full", "summary", "preview", "stub", "omit"]
+    assert dto.retrieval["score"] == pytest.approx(0.91)
+
+
+def test_source_span_cards_require_recoverable_source_refs(store: SqliteStore) -> None:
+    _write_memory_event_assets(store, source_refs=())
+    cards = CardProjectionService(store).project_retrieved_events(
+        (
+            RetrievedMemoryEvent(
+                event_id="event-1",
+                rank=1,
+                event_score=0.91,
+                score_boundary=0.8,
+                score_summary=0.95,
+            ),
+        )
+    )
+
+    assert all(card.card_kind != "source_span" for card in cards)
+
+
+def _write_memory_event_assets(
+    store: SqliteStore,
+    *,
+    source_refs: tuple[str, ...] = ("source:turn-1:/messages/0",),
+) -> None:
+    turn1 = CanonicalTurn(
+        turn_id="turn-1",
+        session_id="sess",
+        conversation_id="conv",
+        turn_index=0,
+        timestamp=1.0,
+        request_id="req-1",
+        user_text="讨论 retrieval cards",
+        assistant_text="需要 event/fact/tool/source cards。",
+        tool_outline="tool_use Read -> tool_result ctxpress/retrieval/service.py",
+        source_refs=source_refs,
+        content_hash="hash-turn-1",
+    )
+    turn2 = CanonicalTurn(
+        turn_id="turn-2",
+        session_id="sess",
+        conversation_id="conv",
+        turn_index=1,
+        timestamp=2.0,
+        request_id="req-2",
+        user_text="继续实现 phase 5",
+        assistant_text="投影 candidate cards。",
+        source_refs=source_refs,
+        content_hash="hash-turn-2",
+    )
+    raw_ref = RawEventContextRef(
+        raw_context_ref_id="rawctx-1",
+        event_id="event-1",
+        canonical_turn_ids=("turn-1", "turn-2"),
+        source_refs=source_refs,
+        payload_refs=("payload:req-1", "payload:req-2"),
+    )
+    summary = EventSummary(
+        summary_id="summary-1",
+        event_id="event-1",
+        text="Phase 5 projects retrieved MemoryEvents into cards.",
+        keywords=("phase5", "cards"),
+        summary_status="ready",
+    )
+    fact = FactRecord(
+        fact_id="fact-1",
+        subject="ctxpress",
+        verb="uses",
+        object="projected cards",
+        what="ctxpress uses projected cards as the shared Auto/HITL assembly unit.",
+        fact_type="decision",
+        status="active",
+        source="llm",
+        confidence=0.8,
+        importance=0.9,
+        source_segment_id=None,
+        source_turn_ids=("turn-1",),
+        source_refs=source_refs,
+        content_hash="hash-fact-1",
+        session_id="sess",
+        conversation_id="conv",
+    )
+    event = MemoryEvent(
+        event_id="event-1",
+        session_id="sess",
+        conversation_id="conv",
+        event_index=0,
+        start_turn_id="turn-1",
+        end_turn_id="turn-2",
+        start_ts=1.0,
+        end_ts=2.0,
+        summary_id="summary-1",
+        raw_context_ref_id="rawctx-1",
+    )
+    store.write_canonical_turn(turn1)
+    store.write_canonical_turn(turn2)
+    store.write_raw_event_context_ref(raw_ref)
+    store.write_event_summary(summary)
+    store.write_fact_record(fact)
+    store.write_memory_event(event, turn_ids=("turn-1", "turn-2"))

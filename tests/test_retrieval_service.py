@@ -65,8 +65,13 @@ async def test_retrieval_expands_anchor_interval_and_reranks_by_summary(
     assert candidates.retrieved_events[0].score_boundary == pytest.approx(1.0)
     assert candidates.retrieved_events[0].expansion_distance == 1
     assert candidates.retrieved_events[0].generating_anchor_ids == ("anchor-1",)
-    assert candidates.candidate_cards == ()
-    assert candidates.metadata["card_projection"] == "deferred_to_phase_5"
+    assert [card["origin_event_id"] for card in candidates.candidate_cards] == [
+        "event-2",
+        "event-1",
+        "event-0",
+    ]
+    assert candidates.candidate_cards[0]["card_kind"] == "event"
+    assert candidates.metadata["card_projection"] == "memory_event_assets_v1"
 
     trace = candidates.retrieval_trace
     assert trace is not None
@@ -101,6 +106,7 @@ async def test_retrieval_falls_back_to_summary_scan_when_anchors_missing(
     assert candidates.retrieval_trace is not None
     assert candidates.retrieval_trace.anchor_hits == ()
     assert candidates.retrieval_trace.fallback_reason == "anchor_index_missing_summary_scan"
+    assert len(candidates.candidate_cards) == 2
 
 
 @pytest.mark.asyncio

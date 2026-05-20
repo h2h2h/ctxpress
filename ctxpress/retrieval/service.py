@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
+from ctxpress.assembly.projection import CardProjectionService
 from ctxpress.config import MemoryRetrievalConfig
 from ctxpress.memory.embeddings import (
     EmbeddingProvider,
@@ -45,6 +46,7 @@ class MemoryRetrievalService:
         self.store = store
         self.embedding_provider = embedding_provider
         self.config = config or MemoryRetrievalConfig()
+        self.card_projector = CardProjectionService(store)
         self._clock = clock
 
     async def retrieve(
@@ -90,7 +92,7 @@ class MemoryRetrievalService:
             event_scores=tuple(retrieved),
             fallback_reason=fallback_reason,
         )
-        return CandidateSet(
+        candidate_set = CandidateSet(
             request_id=request_id,
             query_text_hash=query_hash,
             query_embedding_model=self.embedding_provider.model_key,
@@ -101,9 +103,9 @@ class MemoryRetrievalService:
                 "source": "es_mem_coarse_to_fine",
                 "session_id": session_id,
                 "conversation_id": conversation_id,
-                "card_projection": "deferred_to_phase_5",
             },
         )
+        return self.card_projector.project_candidate_set(candidate_set)
 
     async def _embed_query(self, query_text: str) -> EmbeddingRecord:
         vector = (await self.embedding_provider.embed([query_text]))[0]
