@@ -74,6 +74,13 @@ class Segment:
     provider: str = "fallback"
     model: str = "compact-v1"
     manual_locked: bool = False
+    status: str = "committed"
+    boundary_confidence: float = 1.0
+    thread_id: str | None = None
+    start_unit_id: str = ""
+    end_unit_id: str = ""
+    tokens: int = 0
+    metadata: dict[str, object] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

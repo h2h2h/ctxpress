@@ -279,8 +279,13 @@ def _segment_cards(
                     "segment_id": str(segment.segment_id),
                     "provider": segment.provider,
                     "model": segment.model,
+                    "segment_status": segment.status,
+                    "boundary_confidence": segment.boundary_confidence,
+                    "thread_id": segment.thread_id,
+                    "tokens": segment.tokens,
                     "source_summary_statuses": source_statuses,
                     "warning": warning,
+                    **dict(getattr(segment, "metadata", {}) or {}),
                 },
             )
         )

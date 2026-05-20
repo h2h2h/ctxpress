@@ -36,7 +36,7 @@ from ctxpress.store.memory import MemoryStore
 
 _log = logging.getLogger(__name__)
 
-_CURRENT_VERSION = 5
+_CURRENT_VERSION = 6
 
 _SCHEMA_V1 = """\
 CREATE TABLE IF NOT EXISTS _schema_version (
@@ -458,6 +458,25 @@ CREATE INDEX IF NOT EXISTS idx_staged_plans_conversation
     ON staged_plans(conversation_id, status);
 """
 
+_SCHEMA_V6_MIGRATION = """\
+CREATE TABLE IF NOT EXISTS semantic_units (
+    unit_id       TEXT PRIMARY KEY,
+    session_id    TEXT NOT NULL,
+    seq_index     INTEGER NOT NULL,
+    atom_ids_json TEXT NOT NULL,
+    role_mix      TEXT NOT NULL,
+    text_hash     TEXT NOT NULL,
+    tokens        INTEGER NOT NULL,
+    embedding_ref TEXT,
+    metadata_json TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_semantic_units_session
+    ON semantic_units(session_id, seq_index);
+CREATE INDEX IF NOT EXISTS idx_semantic_units_text_hash
+    ON semantic_units(text_hash);
+"""
+
 _SECRET_HEADERS = frozenset({"authorization", "x-api-key", "anthropic-api-key", "api-key"})
 
 _KEY_PATTERNS = (
@@ -465,6 +484,26 @@ _KEY_PATTERNS = (
     re.compile(r"\bsk-proj-[A-Za-z0-9_\-]{10,}"),
     re.compile(r"\bsk-[A-Za-z0-9_\-]{10,}"),
 )
+
+
+def _ensure_segment_schema_v6(conn: sqlite3.Connection) -> None:
+    """Add online segmentation metadata columns to older segment tables."""
+
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(segments)").fetchall()}
+    additions = {
+        "status": "ALTER TABLE segments ADD COLUMN status TEXT NOT NULL DEFAULT 'committed'",
+        "boundary_confidence": (
+            "ALTER TABLE segments ADD COLUMN boundary_confidence REAL NOT NULL DEFAULT 1.0"
+        ),
+        "thread_id": "ALTER TABLE segments ADD COLUMN thread_id TEXT",
+        "start_unit_id": "ALTER TABLE segments ADD COLUMN start_unit_id TEXT NOT NULL DEFAULT ''",
+        "end_unit_id": "ALTER TABLE segments ADD COLUMN end_unit_id TEXT NOT NULL DEFAULT ''",
+        "tokens": "ALTER TABLE segments ADD COLUMN tokens INTEGER NOT NULL DEFAULT 0",
+        "metadata_json": "ALTER TABLE segments ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}'",
+    }
+    for column, ddl in additions.items():
+        if column not in existing:
+            conn.execute(ddl)
 
 
 class SqliteStore:
@@ -516,6 +555,10 @@ class SqliteStore:
         with self._lock:
             self._conn.execute(
                 f"DELETE FROM feedback_events WHERE session_id IN ({placeholders})",
+                session_ids,
+            )
+            self._conn.execute(
+                f"DELETE FROM semantic_units WHERE session_id IN ({placeholders})",
                 session_ids,
             )
             self._conn.execute(
@@ -1592,7 +1635,8 @@ class SqliteStore:
         with self._lock:
             segment_rows = self._conn.execute(
                 "SELECT segment_id, session_id, label, seq_index, generated_at, "
-                "provider, model, manual_locked "
+                "provider, model, manual_locked, status, boundary_confidence, thread_id, "
+                "start_unit_id, end_unit_id, tokens, metadata_json "
                 "FROM segments WHERE session_id = ? ORDER BY seq_index ASC",
                 (session_id,),
             ).fetchall()
@@ -1618,6 +1662,13 @@ class SqliteStore:
                 provider=row[5],
                 model=row[6],
                 manual_locked=bool(row[7]),
+                status=row[8],
+                boundary_confidence=float(row[9]),
+                thread_id=row[10],
+                start_unit_id=row[11] or "",
+                end_unit_id=row[12] or "",
+                tokens=int(row[13] or 0),
+                metadata=_json_obj(row[14]),
             )
             for row in segment_rows
         ]
@@ -1647,8 +1698,9 @@ class SqliteStore:
                 self._conn.execute(
                     "INSERT INTO segments "
                     "(segment_id, session_id, label, seq_index, generated_at, "
-                    "provider, model, manual_locked) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    "provider, model, manual_locked, status, boundary_confidence, thread_id, "
+                    "start_unit_id, end_unit_id, tokens, metadata_json) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         segment.segment_id,
                         segment.session_id,
@@ -1658,6 +1710,13 @@ class SqliteStore:
                         segment.provider,
                         segment.model,
                         1 if segment.manual_locked else 0,
+                        segment.status,
+                        segment.boundary_confidence,
+                        segment.thread_id,
+                        segment.start_unit_id,
+                        segment.end_unit_id,
+                        segment.tokens,
+                        json.dumps(dict(segment.metadata), ensure_ascii=False, default=str),
                     ),
                 )
                 for index, atom_id in enumerate(segment.atom_ids):
@@ -1673,6 +1732,60 @@ class SqliteStore:
         if not segment_list:
             return
         self.write_segments(segment_list[0].session_id, segment_list)
+
+    def get_semantic_units(self, session_id: str):
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT unit_id, session_id, seq_index, atom_ids_json, role_mix, text_hash, "
+                "tokens, embedding_ref, metadata_json FROM semantic_units "
+                "WHERE session_id = ? ORDER BY seq_index ASC",
+                (session_id,),
+            ).fetchall()
+        return [
+            {
+                "unit_id": row[0],
+                "session_id": row[1],
+                "position": row[2],
+                "atom_ids": list(_json_list(row[3])),
+                "role_mix": row[4],
+                "text_hash": row[5],
+                "tokens": row[6],
+                "embedding_ref": row[7],
+                "metadata": _json_obj(row[8]),
+            }
+            for row in rows
+        ]
+
+    def write_semantic_units(self, session_id: str, units) -> None:
+        unit_list = list(units)
+        with self._lock:
+            self._conn.execute("DELETE FROM semantic_units WHERE session_id = ?", (session_id,))
+            for unit in unit_list:
+                self._conn.execute(
+                    "INSERT OR REPLACE INTO semantic_units "
+                    "(unit_id, session_id, seq_index, atom_ids_json, role_mix, text_hash, "
+                    "tokens, embedding_ref, metadata_json) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        str(getattr(unit, "unit_id", "")),
+                        session_id,
+                        int(getattr(unit, "position", 0)),
+                        json.dumps(
+                            [str(atom_id) for atom_id in getattr(unit, "atom_ids", ())],
+                            ensure_ascii=False,
+                        ),
+                        str(getattr(unit, "role_mix", "")),
+                        str(getattr(unit, "text_hash", "")),
+                        int(getattr(unit, "tokens", 0) or 0),
+                        getattr(unit, "embedding_ref", None),
+                        json.dumps(
+                            dict(getattr(unit, "metadata", {}) or {}),
+                            ensure_ascii=False,
+                            default=str,
+                        ),
+                    ),
+                )
+            self._conn.commit()
 
     def journal_mode(self) -> str:
         with self._lock:
@@ -1699,6 +1812,8 @@ class SqliteStore:
             conn.executescript(_SCHEMA_V3_MIGRATION)
             conn.executescript(_SCHEMA_V4_MIGRATION)
             conn.executescript(_SCHEMA_V5_MIGRATION)
+            conn.executescript(_SCHEMA_V6_MIGRATION)
+            _ensure_segment_schema_v6(conn)
             conn.execute(
                 "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
                 (_CURRENT_VERSION, _now()),
@@ -1710,24 +1825,29 @@ class SqliteStore:
             conn.executescript(_SCHEMA_V3_MIGRATION)
             conn.executescript(_SCHEMA_V4_MIGRATION)
             conn.executescript(_SCHEMA_V5_MIGRATION)
+            conn.executescript(_SCHEMA_V6_MIGRATION)
+            _ensure_segment_schema_v6(conn)
             conn.execute(
                 "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
                 (_CURRENT_VERSION, _now()),
             )
             conn.execute(f"PRAGMA user_version = {_CURRENT_VERSION}")
             conn.commit()
-        elif version in (2, 3):
+        elif version in (2, 3, 4):
             conn.executescript(_SCHEMA_V3_MIGRATION)
             conn.executescript(_SCHEMA_V4_MIGRATION)
             conn.executescript(_SCHEMA_V5_MIGRATION)
+            conn.executescript(_SCHEMA_V6_MIGRATION)
+            _ensure_segment_schema_v6(conn)
             conn.execute(
                 "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
                 (_CURRENT_VERSION, _now()),
             )
             conn.execute(f"PRAGMA user_version = {_CURRENT_VERSION}")
             conn.commit()
-        elif version == 4:
-            conn.executescript(_SCHEMA_V5_MIGRATION)
+        elif version == 5:
+            conn.executescript(_SCHEMA_V6_MIGRATION)
+            _ensure_segment_schema_v6(conn)
             conn.execute(
                 "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
                 (_CURRENT_VERSION, _now()),
@@ -1738,6 +1858,8 @@ class SqliteStore:
             conn.executescript(_SCHEMA_V3_MIGRATION)
             conn.executescript(_SCHEMA_V4_MIGRATION)
             conn.executescript(_SCHEMA_V5_MIGRATION)
+            conn.executescript(_SCHEMA_V6_MIGRATION)
+            _ensure_segment_schema_v6(conn)
             conn.commit()
         elif version < _CURRENT_VERSION:
             raise RuntimeError(
@@ -1919,6 +2041,15 @@ class WriteAheadStore:
         if not segment_list:
             return
         self.write_segments(segment_list[0].session_id, segment_list)
+
+    def get_semantic_units(self, session_id: str):
+        return self._sqlite.get_semantic_units(session_id)
+
+    def write_semantic_units(self, session_id: str, units) -> None:
+        try:
+            self._sqlite.write_semantic_units(session_id, units)
+        except Exception:
+            _log.exception("sqlite write_semantic_units failed for %s", session_id)
 
     def write_source_refs(self, source_refs, source_spans=(), *, session_id: str | None = None):
         try:

@@ -77,12 +77,17 @@ class SegmentCompactionProvider(Protocol):
 @dataclass(frozen=True)
 class SemanticUnit:
     unit_id: str
+    session_id: str
     position: int
     atom_ids: tuple[AtomId, ...]
     kinds: tuple[AtomKind, ...]
     text: str
     tokens: int
+    role_mix: str
+    text_hash: str
+    embedding_ref: str | None = None
     protected: bool = False
+    metadata: dict[str, object] = dataclasses.field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -137,6 +142,17 @@ class SegmenterPolicy:
     min_segment_tokens: int = 80
     target_segment_tokens: int = 900
     hard_max_segment_tokens: int = 2400
+    editable_horizon_units: int = 8
+    freeze_delay_units: int = 4
+
+
+@dataclass(frozen=True)
+class BoundaryDecision:
+    split: bool
+    score: float
+    reason: str
+    provisional: bool = False
+    features: BoundaryFeatures | None = None
 
 
 class OnlineSemanticSegmenter:
@@ -150,48 +166,111 @@ class OnlineSemanticSegmenter:
         session_id: str,
         atoms: Sequence[Atom],
         raw_body: dict | None,
+        existing_segments: Sequence[Segment] | None = None,
     ) -> list[Segment]:
         units = build_semantic_units(atoms, raw_body)
         if not units:
             return []
+        return self.segment_units(
+            session_id=session_id,
+            units=units,
+            existing_segments=existing_segments,
+        )
 
-        segments: list[list[SemanticUnit]] = []
+    def segment_units(
+        self,
+        *,
+        session_id: str,
+        units: Sequence[SemanticUnit],
+        existing_segments: Sequence[Segment] | None = None,
+    ) -> list[Segment]:
+        kept = _stable_segment_prefix(existing_segments or (), units, self.policy)
+        covered = {atom_id for segment in kept for atom_id in segment.atom_ids}
+        tail_units = [unit for unit in units if not set(unit.atom_ids) <= covered]
+        if not tail_units:
+            return _refresh_segment_lifecycle(kept, units, self.policy)
+
+        tail_unit_ids = {unit.unit_id for unit in tail_units}
+        segments: list[tuple[list[SemanticUnit], BoundaryDecision]] = []
         active: list[SemanticUnit] = []
+        active_boundary = BoundaryDecision(True, 1.0, "session_start")
         for unit in units:
+            if unit.unit_id not in tail_unit_ids:
+                continue
             if not active:
                 active = [unit]
+                active_boundary = BoundaryDecision(True, 1.0, "tail_start")
                 continue
-            if self._should_split(active, unit):
-                segments.append(active)
+            decision = self._boundary_decision(active, unit)
+            if decision.split:
+                segments.append((active, active_boundary))
                 active = [unit]
+                active_boundary = decision
             else:
                 active.append(unit)
         if active:
-            segments.append(active)
+            segments.append((active, active_boundary))
 
         generated_at = self._clock()
-        return [
-            _segment_from_units(session_id, index, segment_units, generated_at)
-            for index, segment_units in enumerate(segments)
+        computed = [
+            _segment_from_units(
+                session_id,
+                len(kept) + index,
+                segment_units,
+                generated_at,
+                status=_segment_status(segment_units, units, boundary, self.policy),
+                boundary=boundary,
+            )
+            for index, (segment_units, boundary) in enumerate(segments)
         ]
+        return _refresh_segment_lifecycle([*kept, *computed], units, self.policy)
 
     def _should_split(self, active: list[SemanticUnit], unit: SemanticUnit) -> bool:
+        return self._boundary_decision(active, unit).split
+
+    def _boundary_decision(
+        self, active: list[SemanticUnit], unit: SemanticUnit
+    ) -> BoundaryDecision:
         active_tokens = sum(item.tokens for item in active)
         if _contains_setup_unit(active) or _is_setup_unit(unit):
-            return True
+            return BoundaryDecision(True, 1.0, "setup_boundary")
         if _starts_current_request(unit):
-            return True
+            return BoundaryDecision(True, 1.0, "current_request_boundary")
         if active_tokens >= self.policy.hard_max_segment_tokens:
-            return True
-        if _starts_user_exchange(unit) and active_tokens >= self.policy.min_segment_tokens:
-            return True
+            return BoundaryDecision(True, 1.0, "hard_max_tokens")
 
         previous = active[-1]
         features = boundary_features(active, previous, unit, self.policy)
-        return (
-            features.score >= self.policy.theta_high
-            and active_tokens >= self.policy.min_segment_tokens
-        )
+        if active_tokens < self.policy.min_segment_tokens:
+            return BoundaryDecision(False, features.score, "below_min_segment", features=features)
+        if features.score >= self.policy.theta_high:
+            return BoundaryDecision(
+                True,
+                features.score,
+                "high_confidence_shift",
+                features=features,
+            )
+        if features.score >= self.policy.theta_low and (
+            _starts_user_exchange(unit)
+            or features.explicit_cue > 0
+            or features.segment_len_pressure >= 0.8
+        ):
+            return BoundaryDecision(
+                True,
+                features.score,
+                "provisional_shift",
+                provisional=True,
+                features=features,
+            )
+        if _starts_user_exchange(unit) and active_tokens >= self.policy.target_segment_tokens:
+            return BoundaryDecision(
+                True,
+                features.score,
+                "length_pressure_user_boundary",
+                provisional=True,
+                features=features,
+            )
+        return BoundaryDecision(False, features.score, "continue_segment", features=features)
 
 
 class SemanticEnrichmentScheduler:
@@ -300,7 +379,17 @@ class SemanticEnrichmentScheduler:
     ) -> list[Segment]:
         if not atoms or not _store_supports_segments(self.store):
             return []
-        segments = self.segmenter.segment(session_id=session_id, atoms=atoms, raw_body=raw_body)
+        units = build_semantic_units(atoms, raw_body)
+        if hasattr(self.store, "write_semantic_units"):
+            self.store.write_semantic_units(session_id, units)
+        existing = []
+        if hasattr(self.store, "get_segments"):
+            existing = list(self.store.get_segments(session_id) or [])
+        segments = self.segmenter.segment_units(
+            session_id=session_id,
+            units=units,
+            existing_segments=existing,
+        )
         self.store.write_segments(session_id, segments)
         return segments
 
@@ -504,18 +593,29 @@ def build_semantic_units(atoms: Sequence[Atom], raw_body: dict | None) -> list[S
             return
         position = len(units)
         text = "\n\n".join(_atom_text(raw_body, atom).strip() or atom.summary_l1 for atom in active)
-        unit_hash = hashlib.sha256(
-            ":".join(atom.content_hash for atom in active).encode()
-        ).hexdigest()[:12]
+        content_key = ":".join(atom.content_hash for atom in active)
+        unit_hash = hashlib.sha256(content_key.encode()).hexdigest()[:12]
+        text_hash = hashlib.sha256(text.encode()).hexdigest()[:16]
+        kinds = tuple(atom.kind for atom in active)
         units.append(
             SemanticUnit(
                 unit_id=f"unit:{unit_hash}",
+                session_id=active[0].session_id,
                 position=position,
                 atom_ids=tuple(atom.atom_id for atom in active),
-                kinds=tuple(atom.kind for atom in active),
+                kinds=kinds,
                 text=text,
                 tokens=sum(atom.tokens for atom in active),
+                role_mix="+".join(kind.value for kind in kinds),
+                text_hash=text_hash,
                 protected=any(atom.protected for atom in active),
+                metadata={
+                    "source": "atom_exchange_builder",
+                    "atom_count": len(active),
+                    "json_paths": [
+                        path for atom in active for path in getattr(atom, "json_paths", ())
+                    ],
+                },
             )
         )
         active.clear()
@@ -605,9 +705,13 @@ def _segment_from_units(
     position: int,
     units: Sequence[SemanticUnit],
     generated_at: float,
+    *,
+    status: str,
+    boundary: BoundaryDecision,
 ) -> Segment:
     atom_ids = tuple(atom_id for unit in units for atom_id in unit.atom_ids)
     content_key = ":".join(unit.unit_id for unit in units)
+    label = _segment_label(units)
     segment_id = SegmentId(
         "seg:online:"
         + hashlib.sha256(f"{session_id}:{position}:{content_key}".encode()).hexdigest()[:16]
@@ -615,14 +719,136 @@ def _segment_from_units(
     return Segment(
         segment_id=segment_id,
         session_id=session_id,
-        label=_segment_label(units),
+        label=label,
         position=position,
         atom_ids=atom_ids,
         generated_at=generated_at,
         provider="rule",
         model=_ONLINE_MODEL,
         manual_locked=False,
+        status=status,
+        boundary_confidence=boundary.score,
+        thread_id=_thread_id(units, label),
+        start_unit_id=units[0].unit_id if units else "",
+        end_unit_id=units[-1].unit_id if units else "",
+        tokens=sum(unit.tokens for unit in units),
+        metadata={
+            "boundary_reason": boundary.reason,
+            "boundary_provisional": boundary.provisional,
+            "boundary_features": _features_dict(boundary.features),
+            "unit_ids": [unit.unit_id for unit in units],
+            "start_unit_position": units[0].position if units else 0,
+            "end_unit_position": units[-1].position if units else 0,
+            "index_terms": _top_terms(" ".join(unit.text for unit in units))[:12],
+        },
     )
+
+
+def _stable_segment_prefix(
+    existing: Sequence[Segment],
+    units: Sequence[SemanticUnit],
+    policy: SegmenterPolicy,
+) -> list[Segment]:
+    if not existing or not units:
+        return []
+    unit_pos_by_atom = {atom_id: unit.position for unit in units for atom_id in unit.atom_ids}
+    freeze_before = max(0, len(units) - policy.editable_horizon_units)
+    kept: list[Segment] = []
+    expected_atom_prefix: list[AtomId] = []
+    for segment in sorted(existing, key=lambda item: item.position):
+        if segment.status == "provisional":
+            break
+        positions = [unit_pos_by_atom.get(atom_id) for atom_id in segment.atom_ids]
+        if not positions or any(position is None for position in positions):
+            break
+        if max(position for position in positions if position is not None) >= freeze_before:
+            break
+        if any(_starts_current_request(unit) for unit in units if unit.position in positions):
+            break
+        expected_atom_prefix.extend(segment.atom_ids)
+        kept.append(
+            dataclasses.replace(
+                segment,
+                position=len(kept),
+                status="frozen",
+                metadata={**dict(segment.metadata), "lifecycle_reason": "stable_prefix"},
+            )
+        )
+
+    chronological_atoms = [atom_id for unit in units for atom_id in unit.atom_ids]
+    if chronological_atoms[: len(expected_atom_prefix)] != expected_atom_prefix:
+        return []
+    return kept
+
+
+def _refresh_segment_lifecycle(
+    segments: Sequence[Segment],
+    units: Sequence[SemanticUnit],
+    policy: SegmenterPolicy,
+) -> list[Segment]:
+    unit_pos_by_atom = {atom_id: unit.position for unit in units for atom_id in unit.atom_ids}
+    refreshed: list[Segment] = []
+    for index, segment in enumerate(sorted(segments, key=lambda item: item.position)):
+        positions = [
+            unit_pos_by_atom.get(atom_id)
+            for atom_id in segment.atom_ids
+            if unit_pos_by_atom.get(atom_id) is not None
+        ]
+        status = segment.status
+        if positions:
+            end_position = max(positions)
+            if any(_starts_current_request(unit) for unit in units if unit.position in positions):
+                status = "provisional"
+            elif end_position < max(0, len(units) - policy.freeze_delay_units):
+                status = "frozen"
+            elif segment.status == "provisional":
+                status = "provisional"
+            else:
+                status = "committed"
+        refreshed.append(dataclasses.replace(segment, position=index, status=status))
+    return refreshed
+
+
+def _segment_status(
+    segment_units: Sequence[SemanticUnit],
+    all_units: Sequence[SemanticUnit],
+    boundary: BoundaryDecision,
+    policy: SegmenterPolicy,
+) -> str:
+    if boundary.provisional:
+        return "provisional"
+    if any(_starts_current_request(unit) for unit in segment_units):
+        return "provisional"
+    end_position = segment_units[-1].position if segment_units else 0
+    if end_position < max(0, len(all_units) - policy.freeze_delay_units):
+        return "frozen"
+    return "committed"
+
+
+def _thread_id(units: Sequence[SemanticUnit], label: str) -> str | None:
+    if any(_is_setup_unit(unit) or _starts_current_request(unit) for unit in units):
+        return None
+    terms = _top_terms(" ".join(unit.text for unit in units))
+    key = " ".join(terms[:6]) or label
+    if not key.strip():
+        return None
+    return "thread:" + hashlib.sha256(key.lower().encode()).hexdigest()[:12]
+
+
+def _features_dict(features: BoundaryFeatures | None) -> dict[str, float]:
+    if features is None:
+        return {}
+    return {
+        "semantic_shift_adj": features.semantic_shift_adj,
+        "semantic_shift_segment": features.semantic_shift_segment,
+        "semantic_shift_tail": features.semantic_shift_tail,
+        "intent_change": features.intent_change,
+        "entity_shift": features.entity_shift,
+        "explicit_cue": features.explicit_cue,
+        "role_prior": features.role_prior,
+        "segment_len_pressure": features.segment_len_pressure,
+        "score": features.score,
+    }
 
 
 def _segment_label(units: Sequence[SemanticUnit]) -> str:

@@ -2136,6 +2136,12 @@ def _serialize_segment(segment, atom_map: dict) -> dict:
         "provider": segment.provider,
         "model": segment.model,
         "manual_locked": segment.manual_locked,
+        "status": getattr(segment, "status", "committed"),
+        "boundary_confidence": getattr(segment, "boundary_confidence", 1.0),
+        "thread_id": getattr(segment, "thread_id", None),
+        "start_unit_id": getattr(segment, "start_unit_id", ""),
+        "end_unit_id": getattr(segment, "end_unit_id", ""),
+        "metadata": dict(getattr(segment, "metadata", {}) or {}),
     }
 
 

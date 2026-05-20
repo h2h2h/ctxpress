@@ -2312,6 +2312,12 @@ def test_workspace_returns_stored_segment_view_when_current():
             "provider": "anthropic",
             "model": "claude-haiku",
             "manual_locked": False,
+            "status": "committed",
+            "boundary_confidence": 1.0,
+            "thread_id": None,
+            "start_unit_id": "",
+            "end_unit_id": "",
+            "metadata": {},
         }
     ]
 

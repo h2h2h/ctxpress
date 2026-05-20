@@ -68,6 +68,7 @@ class MemoryStore:
         self._saved_recipes: dict[str, object] = {}
         self._staged_plans: dict[str, object] = {}
         self._segments_by_session: dict[str, list[object]] = {}
+        self._semantic_units_by_session: dict[str, list[object]] = {}
 
     # ------------------------------------------------------------ ingestion
 
@@ -291,6 +292,12 @@ class MemoryStore:
         if not segment_list:
             return
         self.write_segments(getattr(segment_list[0], "session_id", ""), segment_list)
+
+    def get_semantic_units(self, session_id: str):
+        return list(self._semantic_units_by_session.get(session_id, ()))
+
+    def write_semantic_units(self, session_id: str, units) -> None:
+        self._semantic_units_by_session[session_id] = list(units)
 
     def write_semantic_candidate(self, candidate) -> None:
         candidate_id = getattr(candidate, "candidate_id", "")

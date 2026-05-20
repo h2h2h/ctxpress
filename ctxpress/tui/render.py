@@ -1487,6 +1487,23 @@ def _hitl_context_card_detail_lines(
             _value(str(len(as_list(card.get("source_refs")))), THEME.graph_text),
         ),
     ]
+    if str(card.get("kind") or "") == "segment":
+        boundary_confidence = metadata.get("boundary_confidence")
+        boundary_text = (
+            f"{float(boundary_confidence):.2f}"
+            if isinstance(boundary_confidence, int | float)
+            else "n/a"
+        )
+        lines.append(
+            Text.assemble(
+                _label("segment"),
+                _value(str(metadata.get("segment_status") or "committed"), THEME.context_box),
+                _muted("  boundary "),
+                _value(boundary_text, THEME.graph_text),
+                _muted("  thread "),
+                _value(str(metadata.get("thread_id") or "none"), THEME.graph_text),
+            )
+        )
     for line in visible:
         lines.append(Text(line, style=THEME.graph_text))
     if clipped:
@@ -1514,7 +1531,9 @@ def _context_card_type_value(card: dict[str, Any], metadata: dict[str, Any]) -> 
     if kind == "fact":
         return str(metadata.get("fact_type") or metadata.get("trust_level") or "fact")
     if kind == "segment":
-        return str(card.get("summary_status") or "summary")
+        summary_status = str(card.get("summary_status") or "summary")
+        segment_status = str(metadata.get("segment_status") or "")
+        return f"{summary_status}/{segment_status}" if segment_status else summary_status
     if kind == "tool_cluster":
         tool_cluster = as_dict(metadata.get("tool_cluster"))
         return str(tool_cluster.get("tool_name") or "tool_cluster")

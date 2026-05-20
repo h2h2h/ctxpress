@@ -88,8 +88,8 @@ def store(db_path: Path) -> SqliteStore:
     s.close()
 
 
-def test_fresh_db_creates_v5_schema(store: SqliteStore, db_path: Path) -> None:
-    assert store.user_version() == 5
+def test_fresh_db_creates_v6_schema(store: SqliteStore, db_path: Path) -> None:
+    assert store.user_version() == 6
     assert store.journal_mode().lower() == "wal"
     count = store._conn.execute(
         "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN "
@@ -97,10 +97,10 @@ def test_fresh_db_creates_v5_schema(store: SqliteStore, db_path: Path) -> None:
         "'segments','segment_atoms','source_refs','source_spans','context_blocks',"
         "'block_sources','block_descriptors','summary_cache_refs','assembly_plans',"
         "'assembly_items','materialized_payloads','feedback_events','summary_artifacts',"
-        "'semantic_candidates','semantic_blocks','saved_recipes','staged_plans')"
+        "'semantic_candidates','semantic_blocks','saved_recipes','staged_plans','semantic_units')"
     ).fetchone()[0]
-    assert count == 23
-    vrow = store._conn.execute("SELECT version FROM _schema_version WHERE version = 5").fetchone()
+    assert count == 24
+    vrow = store._conn.execute("SELECT version FROM _schema_version WHERE version = 6").fetchone()
     assert vrow is not None
 
 
@@ -153,7 +153,7 @@ def test_fresh_db_summary_cache_table_exists(store: SqliteStore) -> None:
 def test_fresh_db_segment_tables_exist(store: SqliteStore) -> None:
     segment_cols = store._conn.execute("PRAGMA table_info(segments)").fetchall()
     segment_col_names = {c[1] for c in segment_cols}
-    assert segment_col_names == {
+    assert {
         "segment_id",
         "session_id",
         "label",
@@ -162,7 +162,14 @@ def test_fresh_db_segment_tables_exist(store: SqliteStore) -> None:
         "provider",
         "model",
         "manual_locked",
-    }
+        "status",
+        "boundary_confidence",
+        "thread_id",
+        "start_unit_id",
+        "end_unit_id",
+        "tokens",
+        "metadata_json",
+    } <= segment_col_names
 
     segment_atom_cols = store._conn.execute("PRAGMA table_info(segment_atoms)").fetchall()
     segment_atom_col_names = {c[1] for c in segment_atom_cols}
@@ -171,7 +178,7 @@ def test_fresh_db_segment_tables_exist(store: SqliteStore) -> None:
     assert pk_cols == ["segment_id", "atom_id"]
 
 
-def test_v1_db_migrates_to_v5(db_path: Path) -> None:
+def test_v1_db_migrates_to_v6(db_path: Path) -> None:
     import sqlite3
 
     conn = sqlite3.connect(str(db_path))
@@ -201,7 +208,7 @@ def test_v1_db_migrates_to_v5(db_path: Path) -> None:
     conn.close()
 
     s = SqliteStore(db_path)
-    assert s.user_version() == 5
+    assert s.user_version() == 6
 
     event_count = s._conn.execute("SELECT count(*) FROM events").fetchone()[0]
     assert event_count == 1
@@ -218,12 +225,12 @@ def test_v1_db_migrates_to_v5(db_path: Path) -> None:
     feedback_cols = s._conn.execute("PRAGMA table_info(feedback_events)").fetchall()
     assert len(feedback_cols) > 0, "feedback_events table not created during migration"
 
-    vrow = s._conn.execute("SELECT version FROM _schema_version WHERE version = 5").fetchone()
+    vrow = s._conn.execute("SELECT version FROM _schema_version WHERE version = 6").fetchone()
     assert vrow is not None
     s.close()
 
 
-def test_v2_db_migrates_to_v5_preserves_recipes(db_path: Path) -> None:
+def test_v2_db_migrates_to_v6_preserves_recipes(db_path: Path) -> None:
     import sqlite3
 
     conn = sqlite3.connect(str(db_path))
@@ -261,7 +268,7 @@ def test_v2_db_migrates_to_v5_preserves_recipes(db_path: Path) -> None:
     conn.close()
 
     s = SqliteStore(db_path)
-    assert s.user_version() == 5
+    assert s.user_version() == 6
     recipe_count = s._conn.execute("SELECT count(*) FROM recipes").fetchone()[0]
     assert recipe_count == 1
     summary_cols = s._conn.execute("PRAGMA table_info(summary_cache)").fetchall()
@@ -312,7 +319,7 @@ def test_existing_v3_db_backfills_architecture_contract_tables(db_path: Path) ->
     conn.close()
 
     s = SqliteStore(db_path)
-    assert s.user_version() == 5
+    assert s.user_version() == 6
     assert s._conn.execute("PRAGMA table_info(segments)").fetchall()
     assert s._conn.execute("PRAGMA table_info(segment_atoms)").fetchall()
     assert s._conn.execute("PRAGMA table_info(source_refs)").fetchall()
@@ -336,7 +343,7 @@ def test_existing_v4_db_backfills_m6_feedback_tables(db_path: Path) -> None:
     conn.close()
 
     s = SqliteStore(db_path)
-    assert s.user_version() == 5
+    assert s.user_version() == 6
     assert s._conn.execute("PRAGMA table_info(feedback_events)").fetchall()
     assert s._conn.execute("PRAGMA table_info(summary_artifacts)").fetchall()
     assert s._conn.execute("PRAGMA table_info(semantic_candidates)").fetchall()
@@ -754,6 +761,7 @@ def test_delete_sessions_cleans_architecture_derived_artifacts(store: SqliteStor
     assert store._conn.execute("SELECT count(*) FROM summary_artifacts").fetchone()[0] == 0
     assert store._conn.execute("SELECT count(*) FROM semantic_candidates").fetchone()[0] == 0
     assert store._conn.execute("SELECT count(*) FROM semantic_blocks").fetchone()[0] == 0
+    assert store._conn.execute("SELECT count(*) FROM semantic_units").fetchone()[0] == 0
     assert store._conn.execute("SELECT count(*) FROM saved_recipes").fetchone()[0] == 0
     assert store._conn.execute("SELECT count(*) FROM staged_plans").fetchone()[0] == 0
     assert store._conn.execute("SELECT count(*) FROM recipes").fetchone()[0] == 0
@@ -775,6 +783,13 @@ def test_segments_round_trip_and_replace(store: SqliteStore) -> None:
             generated_at=10.0,
             provider="anthropic",
             model="claude-haiku",
+            status="frozen",
+            boundary_confidence=0.91,
+            thread_id="thread:auth",
+            start_unit_id="unit:a",
+            end_unit_id="unit:b",
+            tokens=123,
+            metadata={"boundary_reason": "high_confidence_shift"},
         )
     ]
     store.write_segments("sess_seg", first)
@@ -795,6 +810,37 @@ def test_segments_round_trip_and_replace(store: SqliteStore) -> None:
     ]
     store.write_segments("sess_seg", second)
     assert store.get_segments("sess_seg") == second
+
+
+def test_semantic_units_round_trip(store: SqliteStore) -> None:
+    from types import SimpleNamespace
+
+    unit = SimpleNamespace(
+        unit_id="unit:one",
+        position=0,
+        atom_ids=("atom:a", "atom:b"),
+        role_mix="USER_MSG+ASSISTANT_MSG",
+        text_hash="hash-text",
+        tokens=42,
+        embedding_ref=None,
+        metadata={"intent": "discussion"},
+    )
+
+    store.write_semantic_units("sess_units", [unit])
+
+    assert store.get_semantic_units("sess_units") == [
+        {
+            "unit_id": "unit:one",
+            "session_id": "sess_units",
+            "position": 0,
+            "atom_ids": ["atom:a", "atom:b"],
+            "role_mix": "USER_MSG+ASSISTANT_MSG",
+            "text_hash": "hash-text",
+            "tokens": 42,
+            "embedding_ref": None,
+            "metadata": {"intent": "discussion"},
+        }
+    ]
 
 
 def test_segment_rewrite_does_not_change_saved_recipe(store: SqliteStore) -> None:

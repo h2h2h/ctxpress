@@ -90,6 +90,53 @@ def test_online_segmenter_builds_exchange_units_and_current_request_segment() ->
     assert segments[-1].label == "Current request"
     assert segments[-1].atom_ids == (atoms[-1].atom_id,)
     assert all(segment.provider == "rule" for segment in segments)
+    assert segments[-1].status == "provisional"
+    assert all(segment.boundary_confidence >= 0 for segment in segments)
+    assert all(segment.start_unit_id and segment.end_unit_id for segment in segments)
+
+
+def test_online_segmenter_preserves_frozen_prefix_and_recomputes_tail() -> None:
+    def body_with(count: int) -> dict:
+        return {
+            "model": "claude-sonnet-4",
+            "messages": [
+                {
+                    "role": "user",
+                    "content": (
+                        f"换个问题 topic-{idx}: "
+                        + " ".join([f"topic{idx}", "ctxpress", "HITL", "segment"] * 35)
+                    ),
+                }
+                for idx in range(count)
+            ],
+        }
+
+    first_body = body_with(12)
+    first_atoms = _atoms(first_body)
+    segmenter = OnlineSemanticSegmenter(clock=lambda: 50.0)
+    first_segments = segmenter.segment(
+        session_id="sess_sem",
+        atoms=first_atoms,
+        raw_body=first_body,
+    )
+
+    second_body = body_with(14)
+    second_segments = segmenter.segment(
+        session_id="sess_sem",
+        atoms=_atoms(second_body),
+        raw_body=second_body,
+        existing_segments=first_segments,
+    )
+
+    assert second_segments[0].segment_id == first_segments[0].segment_id
+    assert second_segments[0].status == "frozen"
+    assert second_segments[-1].status == "provisional"
+    assert len(second_segments) >= len(first_segments)
+    assert {segment.status for segment in second_segments} <= {
+        "frozen",
+        "committed",
+        "provisional",
+    }
 
 
 def test_compactor_json_parser_accepts_fenced_jsonish_object() -> None:
