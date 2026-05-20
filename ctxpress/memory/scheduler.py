@@ -43,6 +43,22 @@ class MemoryEventScheduler:
         self._tasks.clear()
         self._pending.clear()
 
+    async def wait_idle(self, session_id: str, *, timeout_s: float) -> bool:
+        deadline = asyncio.get_running_loop().time() + timeout_s
+        while True:
+            task = self._tasks.get(session_id)
+            if (task is None or task.done()) and session_id not in self._pending:
+                return True
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                return False
+            if task is None or task.done():
+                await asyncio.sleep(min(0.05, remaining))
+                continue
+            done, _pending = await asyncio.wait({task}, timeout=min(0.05, remaining))
+            if done:
+                await asyncio.gather(*done, return_exceptions=True)
+
     def _schedule(self, loop: asyncio.AbstractEventLoop, session_id: str) -> None:
         task = self._tasks.get(session_id)
         if task is not None and not task.done():

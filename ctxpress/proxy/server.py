@@ -211,6 +211,8 @@ def create_app(config: Config, bus: EventBus, store=None) -> FastAPI:
             counter=counter,
             store=store,
             summary_scheduler=summary_scheduler,
+            memory_scheduler=memory_scheduler,
+            memory_retrieval=memory_retrieval,
         )
 
     return app
@@ -234,6 +236,8 @@ async def _dispatch(
     counter: object | None = None,
     store: object | None = None,
     summary_scheduler: object | None = None,
+    memory_scheduler: object | None = None,
+    memory_retrieval: object | None = None,
 ) -> Response:
     request_id = uuid.uuid4().hex[:12]
     start_time = time.monotonic()
@@ -364,6 +368,31 @@ async def _dispatch(
         auto_context_window = context_window or context_window_for_model(
             model, config.context_window
         )
+        memory_response = await _auto_memory_assemble_and_forward(
+            request_id=request_id,
+            session_id=session_id,
+            parsed=parsed,
+            fmt_name=fmt_name,
+            body_bytes=body_bytes,
+            method=method,
+            url=target_url,
+            headers=fwd_headers,
+            params=query,
+            model=model,
+            is_streaming=is_streaming,
+            upstream=upstream,
+            bus=bus,
+            start_time=start_time,
+            counter=counter,
+            config=config,
+            store=store,
+            memory_scheduler=memory_scheduler,
+            memory_retrieval=memory_retrieval,
+            context_window=auto_context_window,
+            analysis=analysis,
+        )
+        if memory_response is not None:
+            return memory_response
         if auto_context_window > 0:
             usage_ratio = analysis.total_tokens / auto_context_window
             if _auto_allow_l2_summary(config) and usage_ratio >= config.auto.threshold_soft:
@@ -602,6 +631,510 @@ def _queue_auto_l2_summaries(
     return None
 
 
+async def _auto_memory_assemble_and_forward(
+    *,
+    request_id: str,
+    session_id: str,
+    parsed: dict,
+    fmt_name: str,
+    body_bytes: bytes,
+    method: str,
+    url: str,
+    headers: list[tuple[str, str]],
+    params: dict[str, str],
+    model: str,
+    is_streaming: bool,
+    upstream: UpstreamClient,
+    bus: EventBus,
+    start_time: float,
+    counter: object,
+    config: Config,
+    store: object | None,
+    memory_scheduler: object | None,
+    memory_retrieval: object | None,
+    context_window: int,
+    analysis: PayloadAnalysis,
+) -> Response | None:
+    if not _auto_memory_available(config, store, memory_retrieval):
+        return None
+    completed_turns = _completed_memory_turn_count(store, session_id, request_id)
+    if completed_turns < config.memory.run_after_turns:
+        return None
+
+    trace: dict[str, object] = {
+        "source": "auto_memory_request_path",
+        "completed_turn_count": completed_turns,
+        "run_after_turns": config.memory.run_after_turns,
+        "context_window": context_window,
+    }
+    if hasattr(store, "flush"):
+        await asyncio.to_thread(store.flush)
+    if memory_scheduler is not None and hasattr(memory_scheduler, "wait_idle"):
+        idle = await memory_scheduler.wait_idle(
+            session_id,
+            timeout_s=config.auto.memory_retrieval_timeout_s,
+        )
+        trace["memory_scheduler_idle"] = idle
+        if not idle:
+            return await _auto_memory_fallback_and_forward(
+                request_id=request_id,
+                session_id=session_id,
+                parsed=parsed,
+                fmt_name=fmt_name,
+                body_bytes=body_bytes,
+                method=method,
+                url=url,
+                headers=headers,
+                params=params,
+                is_streaming=is_streaming,
+                upstream=upstream,
+                bus=bus,
+                start_time=start_time,
+                counter=counter,
+                store=store,
+                reason="memory_index_wait_timeout",
+                trace=trace,
+            )
+
+    if not _memory_minimum_index_ready(store, session_id):
+        return await _auto_memory_fallback_and_forward(
+            request_id=request_id,
+            session_id=session_id,
+            parsed=parsed,
+            fmt_name=fmt_name,
+            body_bytes=body_bytes,
+            method=method,
+            url=url,
+            headers=headers,
+            params=params,
+            is_streaming=is_streaming,
+            upstream=upstream,
+            bus=bus,
+            start_time=start_time,
+            counter=counter,
+            store=store,
+            reason="memory_minimum_index_missing",
+            trace=trace,
+        )
+
+    query_text = _current_user_query_text(parsed, request_id, session_id, fmt_name)
+    if not query_text:
+        return await _auto_memory_fallback_and_forward(
+            request_id=request_id,
+            session_id=session_id,
+            parsed=parsed,
+            fmt_name=fmt_name,
+            body_bytes=body_bytes,
+            method=method,
+            url=url,
+            headers=headers,
+            params=params,
+            is_streaming=is_streaming,
+            upstream=upstream,
+            bus=bus,
+            start_time=start_time,
+            counter=counter,
+            store=store,
+            reason="current_user_query_empty",
+            trace=trace,
+        )
+
+    try:
+        candidate_set = await memory_retrieval.retrieve(
+            request_id=request_id,
+            session_id=session_id,
+            query_text=query_text,
+        )
+    except Exception:
+        _log.exception("auto memory retrieval failed for %s", request_id)
+        return await _auto_memory_fallback_and_forward(
+            request_id=request_id,
+            session_id=session_id,
+            parsed=parsed,
+            fmt_name=fmt_name,
+            body_bytes=body_bytes,
+            method=method,
+            url=url,
+            headers=headers,
+            params=params,
+            is_streaming=is_streaming,
+            upstream=upstream,
+            bus=bus,
+            start_time=start_time,
+            counter=counter,
+            store=store,
+            reason="memory_retrieval_error",
+            trace=trace,
+        )
+    trace["retrieval"] = candidate_set.retrieval_trace.as_dict() if candidate_set.retrieval_trace else {}
+    trace["candidate_card_count"] = len(candidate_set.candidate_cards)
+    if not candidate_set.candidate_cards:
+        return await _auto_memory_fallback_and_forward(
+            request_id=request_id,
+            session_id=session_id,
+            parsed=parsed,
+            fmt_name=fmt_name,
+            body_bytes=body_bytes,
+            method=method,
+            url=url,
+            headers=headers,
+            params=params,
+            is_streaming=is_streaming,
+            upstream=upstream,
+            bus=bus,
+            start_time=start_time,
+            counter=counter,
+            store=store,
+            reason="memory_retrieval_empty",
+            trace=trace,
+        )
+
+    from ctxpress.assembly.greedy import GreedyAssemblyPlanner, projected_cards_from_dicts
+    from ctxpress.assembly.materializer import materialize_memory_assembly_plan
+    from ctxpress.blocks.grouper import group_atoms
+
+    budget = _memory_assembly_budget(config, context_window, analysis)
+    plan = GreedyAssemblyPlanner().plan_candidate_set(candidate_set, budget=budget)
+    cards = projected_cards_from_dicts(candidate_set.candidate_cards)
+    if not any(item.depth != "omit" for item in plan.items):
+        trace["assembly_plan"] = plan.as_dict()
+        return await _auto_memory_fallback_and_forward(
+            request_id=request_id,
+            session_id=session_id,
+            parsed=parsed,
+            fmt_name=fmt_name,
+            body_bytes=body_bytes,
+            method=method,
+            url=url,
+            headers=headers,
+            params=params,
+            is_streaming=is_streaming,
+            upstream=upstream,
+            bus=bus,
+            start_time=start_time,
+            counter=counter,
+            store=store,
+            reason="memory_assembly_no_selected_cards",
+            trace=trace,
+        )
+
+    try:
+        atoms = group_atoms(parsed, fmt_name, request_id, session_id, counter)
+        materialized = materialize_memory_assembly_plan(
+            raw_payload=parsed,
+            provider_format=fmt_name,
+            model=model,
+            atoms=atoms,
+            plan=plan,
+            cards=cards,
+            counter=counter,
+            store=store,
+        )
+    except Exception:
+        _log.exception("auto memory materialization failed for %s", request_id)
+        trace["assembly_plan"] = plan.as_dict()
+        return await _auto_memory_fallback_and_forward(
+            request_id=request_id,
+            session_id=session_id,
+            parsed=parsed,
+            fmt_name=fmt_name,
+            body_bytes=body_bytes,
+            method=method,
+            url=url,
+            headers=headers,
+            params=params,
+            is_streaming=is_streaming,
+            upstream=upstream,
+            bus=bus,
+            start_time=start_time,
+            counter=counter,
+            store=store,
+            reason="memory_materialization_error",
+            trace=trace,
+        )
+
+    mat_payload = dataclasses.replace(
+        materialized.materialized_payload,
+        metadata={
+            **materialized.materialized_payload.metadata,
+            "candidate_set": candidate_set.as_dict(),
+            "trace": trace,
+        },
+    )
+    _record_auto_memory_success(
+        request_id=request_id,
+        session_id=session_id,
+        payload=materialized.payload,
+        materialized_payload=mat_payload,
+        plan=plan,
+        cards=cards,
+        store=store,
+    )
+    effective_body = json.dumps(materialized.payload, ensure_ascii=False).encode("utf-8")
+    _log.info(
+        "auto memory assembly for %s: cards=%d selected=%d",
+        request_id,
+        len(candidate_set.candidate_cards),
+        len(materialized.selected_card_ids),
+    )
+    try:
+        if is_streaming:
+            return await _forward_streaming(
+                request_id=request_id,
+                method=method,
+                url=url,
+                headers=headers,
+                params=params,
+                body=effective_body,
+                fmt_name=fmt_name,
+                upstream=upstream,
+                bus=bus,
+                start_time=start_time,
+            )
+        return await _forward_buffered(
+            request_id=request_id,
+            method=method,
+            url=url,
+            headers=headers,
+            params=params,
+            body=effective_body,
+            fmt_name=fmt_name,
+            upstream=upstream,
+            bus=bus,
+            start_time=start_time,
+        )
+    except httpx.HTTPError as exc:
+        return _make_502(request_id, start_time, bus, exc)
+
+
+def _auto_memory_available(config: Config, store: object | None, memory_retrieval: object | None) -> bool:
+    return bool(
+        config.memory.enabled
+        and config.auto.memory_retrieval_enabled
+        and store is not None
+        and memory_retrieval is not None
+        and hasattr(store, "list_canonical_turns")
+        and hasattr(store, "list_memory_events")
+    )
+
+
+def _completed_memory_turn_count(
+    store: object | None,
+    session_id: str,
+    current_request_id: str,
+) -> int:
+    if store is None or not hasattr(store, "list_canonical_turns"):
+        return 0
+    turns = store.list_canonical_turns(session_id)
+    return sum(
+        1
+        for turn in turns
+        if getattr(turn, "request_id", None) != current_request_id
+        and bool(str(getattr(turn, "assistant_text", "") or "").strip())
+    )
+
+
+def _memory_minimum_index_ready(store: object | None, session_id: str) -> bool:
+    if store is None or not hasattr(store, "list_memory_events"):
+        return False
+    events = [
+        event
+        for event in store.list_memory_events(session_id)
+        if getattr(event, "lifecycle_state", "active") == "active"
+    ]
+    for event in events:
+        if not getattr(event, "summary_id", None) or not getattr(event, "raw_context_ref_id", None):
+            continue
+        if hasattr(store, "get_event_summary") and store.get_event_summary(event.summary_id) is None:
+            continue
+        if (
+            hasattr(store, "get_raw_event_context_ref")
+            and store.get_raw_event_context_ref(event.raw_context_ref_id) is None
+        ):
+            continue
+        return True
+    return False
+
+
+def _current_user_query_text(
+    parsed: dict,
+    request_id: str,
+    session_id: str,
+    fmt_name: str,
+) -> str:
+    from ctxpress.memory.canonical_turns import canonical_turn_from_request
+
+    turn = canonical_turn_from_request(
+        turn_id=request_id,
+        session_id=session_id,
+        turn_index=0,
+        timestamp=time.time(),
+        provider_format=fmt_name,
+        raw_body=parsed,
+        request_id=request_id,
+    )
+    return turn.user_text.strip()
+
+
+def _memory_assembly_budget(
+    config: Config,
+    context_window: int,
+    analysis: PayloadAnalysis,
+):
+    from ctxpress.assembly.models import AssemblyBudget
+
+    safety = config.auto.memory_assembly_safety_margin_tokens
+    max_memory = config.auto.memory_assembly_max_tokens
+    base_window = context_window if context_window > 0 else analysis.total_tokens + safety + max_memory
+    reserved_provider = analysis.system_tokens + analysis.tool_definitions_tokens
+    reserved_current = analysis.current_message_tokens
+    reserved_recent = analysis.history_messages_tokens
+    available = max(0, base_window - reserved_provider - reserved_current - reserved_recent - safety)
+    if available > max_memory:
+        base_window = reserved_provider + reserved_current + reserved_recent + safety + max_memory
+    return AssemblyBudget(
+        context_window=base_window,
+        reserved_provider_tokens=reserved_provider,
+        reserved_current_user_tokens=reserved_current,
+        reserved_recent_context_tokens=reserved_recent,
+        safety_margin_tokens=safety,
+    )
+
+
+async def _auto_memory_fallback_and_forward(
+    *,
+    request_id: str,
+    session_id: str,
+    parsed: dict,
+    fmt_name: str,
+    body_bytes: bytes,
+    method: str,
+    url: str,
+    headers: list[tuple[str, str]],
+    params: dict[str, str],
+    is_streaming: bool,
+    upstream: UpstreamClient,
+    bus: EventBus,
+    start_time: float,
+    counter: object,
+    store: object | None,
+    reason: str,
+    trace: dict[str, object],
+) -> Response:
+    from ctxpress.assembly.materializer import fallback_memory_materialized_payload
+    from ctxpress.recipe.model import Recipe, RecipeMetadata
+
+    trace = {**trace, "fallback_reason": reason}
+    materialized = fallback_memory_materialized_payload(
+        raw_payload=parsed,
+        provider_format=fmt_name,
+        plan_id=f"assembly:{request_id}",
+        request_id=request_id,
+        counter=counter,
+        reason=reason,
+        trace=trace,
+    )
+    _record_materialized_payload(materialized, store, session_id=session_id)
+    _record_recipe(
+        Recipe(
+            recipe_id=f"rcp:{uuid.uuid4().hex[:12]}",
+            request_id=request_id,
+            conversation_id=None,
+            session_id=session_id,
+            base_request_id=request_id,
+            block_levels={},
+            metadata=RecipeMetadata(
+                source="auto",
+                proposed_at=time.time(),
+                finalized_at=time.time(),
+                estimated_tokens_in=materialized.token_estimate,
+                estimated_tokens_saved=0,
+                apply_status="fallback_transparent",
+            ),
+            pinned_atoms=set(),
+            operations=[],
+        ),
+        store,
+    )
+    _log.info("auto memory fallback for %s: %s", request_id, reason)
+    try:
+        if is_streaming:
+            return await _forward_streaming(
+                request_id=request_id,
+                method=method,
+                url=url,
+                headers=headers,
+                params=params,
+                body=body_bytes,
+                fmt_name=fmt_name,
+                upstream=upstream,
+                bus=bus,
+                start_time=start_time,
+            )
+        return await _forward_buffered(
+            request_id=request_id,
+            method=method,
+            url=url,
+            headers=headers,
+            params=params,
+            body=body_bytes,
+            fmt_name=fmt_name,
+            upstream=upstream,
+            bus=bus,
+            start_time=start_time,
+        )
+    except httpx.HTTPError as exc:
+        return _make_502(request_id, start_time, bus, exc)
+
+
+def _record_auto_memory_success(
+    *,
+    request_id: str,
+    session_id: str,
+    payload: dict,
+    materialized_payload,
+    plan,
+    cards,
+    store: object | None,
+) -> None:
+    from ctxpress.assembly.compat import assembly_plan_to_recipe_plan
+    from ctxpress.recipe.model import Recipe, RecipeMetadata
+
+    compat = assembly_plan_to_recipe_plan(
+        plan,
+        cards,
+        base_request_id=request_id,
+        session_id=session_id,
+        conversation_id=None,
+    )
+    _record_assembly_plan(compat.plan, store)
+    _record_materialized_payload(materialized_payload, store, session_id=session_id)
+    _record_recipe(
+        Recipe(
+            recipe_id=f"rcp:{uuid.uuid4().hex[:12]}",
+            request_id=request_id,
+            conversation_id=None,
+            session_id=session_id,
+            base_request_id=request_id,
+            block_levels={},
+            metadata=RecipeMetadata(
+                source="auto",
+                proposed_at=time.time(),
+                finalized_at=time.time(),
+                estimated_tokens_in=materialized_payload.token_estimate,
+                estimated_tokens_saved=int(
+                    materialized_payload.diff_summary.get("estimated_tokens_saved", 0)
+                ),
+                apply_status="applied",
+            ),
+            pinned_atoms=set(),
+            operations=[],
+            materialized_payload=payload,
+        ),
+        store,
+    )
+
+
 def _finalize_recipe(outcome, proposed_recipe):
     recipe = outcome.recipe
     if outcome.status == "timed_out":
@@ -822,6 +1355,27 @@ def _record_recipe(recipe, store):
         store.write_recipe(recipe)
     except Exception:
         _log.exception("recipe persistence failed for %s", recipe.recipe_id)
+
+
+def _record_assembly_plan(plan, store):
+    if store is None or not hasattr(store, "write_assembly_plan"):
+        return
+    try:
+        store.write_assembly_plan(plan)
+    except Exception:
+        _log.exception("assembly plan persistence failed for %s", getattr(plan, "plan_id", "?"))
+
+
+def _record_materialized_payload(payload, store, *, session_id: str) -> None:
+    if store is None or not hasattr(store, "write_materialized_payload"):
+        return
+    try:
+        store.write_materialized_payload(payload, session_id=session_id)
+    except Exception:
+        _log.exception(
+            "materialized payload persistence failed for %s",
+            getattr(payload, "materialized_payload_id", "?"),
+        )
 
 
 def _make_502(request_id: str, start_time: float, bus: EventBus, exc: Exception) -> Response:

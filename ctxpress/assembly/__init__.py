@@ -9,6 +9,11 @@ from ctxpress.assembly.greedy import (
     GreedyAssemblyPlanner,
     projected_cards_from_dicts,
 )
+from ctxpress.assembly.materializer import (
+    AssemblyMaterialization,
+    fallback_memory_materialized_payload,
+    materialize_memory_assembly_plan,
+)
 from ctxpress.assembly.models import (
     AssemblyBudget,
     AssemblyItem,
@@ -34,7 +39,10 @@ __all__ = [
     "GreedyAssemblyPlanner",
     "ProjectedCard",
     "RecipeCompatibilityResult",
+    "AssemblyMaterialization",
     "assembly_plan_to_recipe_plan",
+    "fallback_memory_materialized_payload",
+    "materialize_memory_assembly_plan",
     "projected_card_to_context_card",
     "projected_cards_to_context_cards",
     "projected_cards_from_dicts",

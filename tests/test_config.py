@@ -127,6 +127,22 @@ class TestAutoConfigValidation:
         with pytest.raises(ValidationError):
             AutoConfig(l2_timeout_s=0.0)
 
+    def test_memory_auto_policy_values_are_validated(self) -> None:
+        with pytest.raises(ValidationError):
+            AutoConfig(memory_retrieval_timeout_s=0.0)
+        with pytest.raises(ValidationError):
+            AutoConfig(memory_assembly_max_tokens=0)
+        with pytest.raises(ValidationError):
+            AutoConfig(memory_assembly_safety_margin_tokens=-1)
+        cfg = AutoConfig(
+            memory_retrieval_enabled=True,
+            memory_retrieval_timeout_s=0.5,
+            memory_assembly_max_tokens=4096,
+            memory_assembly_safety_margin_tokens=128,
+        )
+        assert cfg.memory_retrieval_enabled is True
+        assert cfg.memory_retrieval_timeout_s == 0.5
+
 
 class TestSummaryConfigValidation:
     def test_default_summary_config_is_disabled_static(self) -> None:
@@ -358,10 +374,18 @@ class TestConfigFromYaml:
         from ctxpress.config import load_config
 
         p = tmp_path / "cfg.yaml"
-        p.write_text("auto:\n  allow_l2_summary: true\n  l2_timeout_s: 1.5\n")
+        p.write_text(
+            "auto:\n"
+            "  allow_l2_summary: true\n"
+            "  l2_timeout_s: 1.5\n"
+            "  memory_retrieval_timeout_s: 0.5\n"
+            "  memory_assembly_max_tokens: 2048\n"
+        )
         cfg = load_config(p)
         assert cfg.auto.allow_l2_summary is True
         assert cfg.auto.l2_timeout_s == 1.5
+        assert cfg.auto.memory_retrieval_timeout_s == 0.5
+        assert cfg.auto.memory_assembly_max_tokens == 2048
 
     def test_load_logging_yaml(self, tmp_path) -> None:
         from ctxpress.config import load_config

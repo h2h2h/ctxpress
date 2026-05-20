@@ -264,6 +264,10 @@ class AutoConfig(BaseModel):
     threshold_hard: float = 0.85
     allow_l2_summary: bool = False
     l2_timeout_s: float = 3.0
+    memory_retrieval_enabled: bool = True
+    memory_retrieval_timeout_s: float = 3.0
+    memory_assembly_max_tokens: int = 8192
+    memory_assembly_safety_margin_tokens: int = 1024
     # Backward-compatible spelling from early Phase 3 architecture notes.
     use_llm_summary: bool = False
 
@@ -279,6 +283,29 @@ class AutoConfig(BaseModel):
     def _positive_l2_timeout(cls, v: float) -> float:
         if v <= 0.0:
             raise ValueError(f"l2_timeout_s must be positive, got {v}")
+        return v
+
+    @field_validator("memory_retrieval_timeout_s")
+    @classmethod
+    def _positive_memory_timeout(cls, v: float) -> float:
+        if v <= 0.0:
+            raise ValueError(f"memory_retrieval_timeout_s must be positive, got {v}")
+        return v
+
+    @field_validator("memory_assembly_max_tokens")
+    @classmethod
+    def _positive_memory_budget(cls, v: int) -> int:
+        if v <= 0:
+            raise ValueError(f"memory_assembly_max_tokens must be positive, got {v}")
+        return v
+
+    @field_validator("memory_assembly_safety_margin_tokens")
+    @classmethod
+    def _non_negative_memory_margin(cls, v: int) -> int:
+        if v < 0:
+            raise ValueError(
+                f"memory_assembly_safety_margin_tokens must be non-negative, got {v}"
+            )
         return v
 
 
