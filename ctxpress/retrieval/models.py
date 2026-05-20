@@ -1,0 +1,87 @@
+"""DTOs for MemoryEvent retrieval.
+
+Retrieval returns candidates and trace data. It does not decide physical depth
+or materialize provider payloads.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from dataclasses import dataclass, field
+
+JsonDict = dict[str, object]
+
+
+@dataclass(frozen=True)
+class AnchorHit:
+    boundary_anchor_id: str
+    from_event_id: str | None
+    to_event_id: str
+    score_boundary: float
+
+    def as_dict(self) -> JsonDict:
+        return dataclasses.asdict(self)
+
+
+@dataclass(frozen=True)
+class RetrievedMemoryEvent:
+    event_id: str
+    rank: int
+    event_score: float
+    score_boundary: float
+    score_summary: float
+    generating_anchor_ids: tuple[str, ...] = ()
+    expansion_distance: int = 0
+
+    def as_dict(self) -> JsonDict:
+        data = dataclasses.asdict(self)
+        data["generating_anchor_ids"] = list(self.generating_anchor_ids)
+        return data
+
+
+@dataclass(frozen=True)
+class RetrievalTrace:
+    query_text_hash: str
+    query_embedding_model: str
+    anchor_top_k: int
+    expansion_window: int
+    fusion_alpha: float
+    anchor_hits: tuple[AnchorHit, ...] = ()
+    event_scores: tuple[RetrievedMemoryEvent, ...] = ()
+    fallback_reason: str | None = None
+
+    def as_dict(self) -> JsonDict:
+        return {
+            "query_text_hash": self.query_text_hash,
+            "query_embedding_model": self.query_embedding_model,
+            "anchor_top_k": self.anchor_top_k,
+            "expansion_window": self.expansion_window,
+            "fusion_alpha": self.fusion_alpha,
+            "anchor_hits": [hit.as_dict() for hit in self.anchor_hits],
+            "event_scores": [event.as_dict() for event in self.event_scores],
+            "fallback_reason": self.fallback_reason,
+        }
+
+
+@dataclass(frozen=True)
+class CandidateSet:
+    request_id: str
+    query_text_hash: str
+    query_embedding_model: str
+    retrieved_events: tuple[RetrievedMemoryEvent, ...] = ()
+    candidate_cards: tuple[JsonDict, ...] = ()
+    retrieval_trace: RetrievalTrace | None = None
+    metadata: JsonDict = field(default_factory=dict)
+
+    def as_dict(self) -> JsonDict:
+        return {
+            "request_id": self.request_id,
+            "query_text_hash": self.query_text_hash,
+            "query_embedding_model": self.query_embedding_model,
+            "retrieved_events": [event.as_dict() for event in self.retrieved_events],
+            "candidate_cards": [dict(card) for card in self.candidate_cards],
+            "retrieval_trace": self.retrieval_trace.as_dict()
+            if self.retrieval_trace is not None
+            else None,
+            "metadata": dict(self.metadata),
+        }

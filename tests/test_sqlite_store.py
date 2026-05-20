@@ -23,6 +23,16 @@ from ctxpress.feedback.model import (
     StagedPlan,
     SummaryArtifact,
 )
+from ctxpress.memory.models import (
+    BoundaryAnchor,
+    BoundaryCandidate,
+    BoundaryDecision,
+    CanonicalTurn,
+    EventSummary,
+    MemoryEvent,
+    RawEventContextRef,
+    TurnTopicSignal,
+)
 from ctxpress.observe.events import (
     CacheHint,
     PayloadAnalysis,
@@ -88,8 +98,8 @@ def store(db_path: Path) -> SqliteStore:
     s.close()
 
 
-def test_fresh_db_creates_v6_schema(store: SqliteStore, db_path: Path) -> None:
-    assert store.user_version() == 6
+def test_fresh_db_creates_v7_schema(store: SqliteStore, db_path: Path) -> None:
+    assert store.user_version() == 7
     assert store.journal_mode().lower() == "wal"
     count = store._conn.execute(
         "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN "
@@ -97,10 +107,12 @@ def test_fresh_db_creates_v6_schema(store: SqliteStore, db_path: Path) -> None:
         "'segments','segment_atoms','source_refs','source_spans','context_blocks',"
         "'block_sources','block_descriptors','summary_cache_refs','assembly_plans',"
         "'assembly_items','materialized_payloads','feedback_events','summary_artifacts',"
-        "'semantic_candidates','semantic_blocks','saved_recipes','staged_plans','semantic_units')"
+        "'semantic_candidates','semantic_blocks','saved_recipes','staged_plans','semantic_units',"
+        "'turn_topic_signals','memory_events','memory_event_turns','boundary_candidates',"
+        "'boundary_decisions','boundary_anchors','event_summaries','raw_event_context_refs')"
     ).fetchone()[0]
-    assert count == 24
-    vrow = store._conn.execute("SELECT version FROM _schema_version WHERE version = 6").fetchone()
+    assert count == 32
+    vrow = store._conn.execute("SELECT version FROM _schema_version WHERE version = 7").fetchone()
     assert vrow is not None
 
 
@@ -131,6 +143,39 @@ def test_recipes_notnull_constraints(store: SqliteStore) -> None:
     assert col_info["recipe_json"] == 1
     assert col_info["conversation_id"] == 0
     assert col_info["finalized_at"] == 0
+
+
+def test_fresh_db_memory_event_tables_exist(store: SqliteStore) -> None:
+    canonical_cols = store._conn.execute("PRAGMA table_info(canonical_turns)").fetchall()
+    canonical_names = {c[1] for c in canonical_cols}
+    assert {
+        "turn_id",
+        "session_id",
+        "turn_index",
+        "timestamp",
+        "request_id",
+        "conversation_id",
+        "response_id",
+        "user_text",
+        "assistant_text",
+        "tool_outline",
+        "source_refs_json",
+        "content_hash",
+        "metadata_json",
+        "created_at",
+    } <= canonical_names
+
+    for table in (
+        "turn_topic_signals",
+        "memory_events",
+        "memory_event_turns",
+        "boundary_candidates",
+        "boundary_decisions",
+        "boundary_anchors",
+        "event_summaries",
+        "raw_event_context_refs",
+    ):
+        assert store._conn.execute(f"PRAGMA table_info({table})").fetchall(), table
 
 
 def test_fresh_db_summary_cache_table_exists(store: SqliteStore) -> None:
@@ -178,7 +223,7 @@ def test_fresh_db_segment_tables_exist(store: SqliteStore) -> None:
     assert pk_cols == ["segment_id", "atom_id"]
 
 
-def test_v1_db_migrates_to_v6(db_path: Path) -> None:
+def test_v1_db_migrates_to_v7(db_path: Path) -> None:
     import sqlite3
 
     conn = sqlite3.connect(str(db_path))
@@ -208,7 +253,7 @@ def test_v1_db_migrates_to_v6(db_path: Path) -> None:
     conn.close()
 
     s = SqliteStore(db_path)
-    assert s.user_version() == 6
+    assert s.user_version() == 7
 
     event_count = s._conn.execute("SELECT count(*) FROM events").fetchone()[0]
     assert event_count == 1
@@ -225,12 +270,12 @@ def test_v1_db_migrates_to_v6(db_path: Path) -> None:
     feedback_cols = s._conn.execute("PRAGMA table_info(feedback_events)").fetchall()
     assert len(feedback_cols) > 0, "feedback_events table not created during migration"
 
-    vrow = s._conn.execute("SELECT version FROM _schema_version WHERE version = 6").fetchone()
+    vrow = s._conn.execute("SELECT version FROM _schema_version WHERE version = 7").fetchone()
     assert vrow is not None
     s.close()
 
 
-def test_v2_db_migrates_to_v6_preserves_recipes(db_path: Path) -> None:
+def test_v2_db_migrates_to_v7_preserves_recipes(db_path: Path) -> None:
     import sqlite3
 
     conn = sqlite3.connect(str(db_path))
@@ -268,7 +313,7 @@ def test_v2_db_migrates_to_v6_preserves_recipes(db_path: Path) -> None:
     conn.close()
 
     s = SqliteStore(db_path)
-    assert s.user_version() == 6
+    assert s.user_version() == 7
     recipe_count = s._conn.execute("SELECT count(*) FROM recipes").fetchone()[0]
     assert recipe_count == 1
     summary_cols = s._conn.execute("PRAGMA table_info(summary_cache)").fetchall()
@@ -319,7 +364,7 @@ def test_existing_v3_db_backfills_architecture_contract_tables(db_path: Path) ->
     conn.close()
 
     s = SqliteStore(db_path)
-    assert s.user_version() == 6
+    assert s.user_version() == 7
     assert s._conn.execute("PRAGMA table_info(segments)").fetchall()
     assert s._conn.execute("PRAGMA table_info(segment_atoms)").fetchall()
     assert s._conn.execute("PRAGMA table_info(source_refs)").fetchall()
@@ -343,13 +388,53 @@ def test_existing_v4_db_backfills_m6_feedback_tables(db_path: Path) -> None:
     conn.close()
 
     s = SqliteStore(db_path)
-    assert s.user_version() == 6
+    assert s.user_version() == 7
     assert s._conn.execute("PRAGMA table_info(feedback_events)").fetchall()
     assert s._conn.execute("PRAGMA table_info(summary_artifacts)").fetchall()
     assert s._conn.execute("PRAGMA table_info(semantic_candidates)").fetchall()
     assert s._conn.execute("PRAGMA table_info(semantic_blocks)").fetchall()
     assert s._conn.execute("PRAGMA table_info(saved_recipes)").fetchall()
     assert s._conn.execute("PRAGMA table_info(staged_plans)").fetchall()
+    s.close()
+
+
+def test_existing_v6_db_backfills_memory_event_tables(db_path: Path) -> None:
+    import sqlite3
+
+    conn = sqlite3.connect(str(db_path))
+    conn.executescript(
+        "CREATE TABLE IF NOT EXISTS _schema_version "
+        "(version INTEGER PRIMARY KEY, applied_at REAL NOT NULL);"
+        "CREATE TABLE IF NOT EXISTS events "
+        "(id INTEGER PRIMARY KEY AUTOINCREMENT, request_id TEXT NOT NULL, "
+        "session_id TEXT NOT NULL, kind TEXT NOT NULL, timestamp REAL NOT NULL, "
+        "payload TEXT NOT NULL);"
+        "CREATE TABLE IF NOT EXISTS sessions "
+        "(session_id TEXT PRIMARY KEY, first_seen REAL NOT NULL, "
+        "last_seen REAL NOT NULL, turn_count INTEGER NOT NULL DEFAULT 0, "
+        "fmt TEXT NOT NULL, model TEXT);"
+        "CREATE TABLE IF NOT EXISTS canonical_turns "
+        "(turn_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, "
+        "turn_index INTEGER NOT NULL, timestamp REAL NOT NULL, "
+        "raw_request_json TEXT, response_text TEXT, usage_json TEXT);"
+        "INSERT INTO canonical_turns "
+        "(turn_id, session_id, turn_index, timestamp) VALUES ('turn-old', 'sess-old', 0, 1.0);"
+        "INSERT INTO _schema_version (version, applied_at) VALUES (6, 0.0);"
+        "PRAGMA user_version = 6;"
+    )
+    conn.commit()
+    conn.close()
+
+    s = SqliteStore(db_path)
+    assert s.user_version() == 7
+    assert s._conn.execute("PRAGMA table_info(memory_events)").fetchall()
+    canonical_cols = {row[1] for row in s._conn.execute("PRAGMA table_info(canonical_turns)")}
+    assert "request_id" in canonical_cols
+    assert "metadata_json" in canonical_cols
+    turn = s.get_canonical_turn("turn-old")
+    assert turn is not None
+    assert turn.request_id == "turn-old"
+    assert turn.created_at == 1.0
     s.close()
 
 
@@ -454,6 +539,218 @@ def test_summary_cache_upserts_same_hash_and_model(store: SqliteStore) -> None:
     store.write_summary(new)
 
     assert store.get_summary("hash-a", "static:model") == new
+
+
+def test_memory_event_repository_round_trip(store: SqliteStore) -> None:
+    turn1 = CanonicalTurn(
+        turn_id="turn-1",
+        session_id="sess-memory",
+        conversation_id="conv-memory",
+        request_id="req-1",
+        turn_index=0,
+        timestamp=1.0,
+        user_text="先熟悉 ctxpress 项目",
+        assistant_text="已阅读项目结构",
+        tool_outline="Read README.md",
+        source_refs=("src:readme",),
+        content_hash="hash-turn-1",
+        metadata={"provider": "anthropic"},
+        created_at=1.0,
+    )
+    turn2 = CanonicalTurn(
+        turn_id="turn-2",
+        session_id="sess-memory",
+        conversation_id="conv-memory",
+        request_id="req-2",
+        turn_index=1,
+        timestamp=2.0,
+        user_text="讨论 Retrieve 细节",
+        assistant_text="拆解了 ES-Mem retrieval",
+        source_refs=("src:doc",),
+        content_hash="hash-turn-2",
+        created_at=2.0,
+    )
+    signal = TurnTopicSignal(
+        signal_id="signal-1",
+        turn_id="turn-1",
+        topic="ctxpress refactor",
+        keywords=("memory", "retrieval", "assembly"),
+        topic_text="ctxpress refactor memory retrieval assembly",
+        embedding_ref="emb:signal-1",
+        extractor_model="test-topic",
+        prompt_version="topic-v1",
+        content_hash="hash-signal-1",
+        created_at=1.1,
+    )
+    candidate = BoundaryCandidate(
+        candidate_id="bc-1",
+        session_id="sess-memory",
+        left_turn_id="turn-1",
+        right_turn_id="turn-2",
+        mi_score=0.12,
+        quantile_threshold=0.20,
+        created_at=2.1,
+    )
+    decision = BoundaryDecision(
+        decision_id="bd-1",
+        candidate_id="bc-1",
+        high_label="Topic_Shift",
+        high_prob=0.87,
+        low_label="Direct_Resp",
+        low_prob=0.10,
+        boundary_probability=0.885,
+        accepted=True,
+        model="test-boundary",
+        prompt_version="boundary-v1",
+        created_at=2.2,
+    )
+    event = MemoryEvent(
+        event_id="event-1",
+        session_id="sess-memory",
+        conversation_id="conv-memory",
+        event_index=0,
+        start_turn_id="turn-1",
+        end_turn_id="turn-2",
+        start_ts=1.0,
+        end_ts=2.0,
+        status="closed",
+        summary_id="summary-1",
+        boundary_anchor_id="anchor-1",
+        raw_context_ref_id="rawctx-1",
+        created_at=1.0,
+        updated_at=2.3,
+    )
+    anchor = BoundaryAnchor(
+        boundary_anchor_id="anchor-1",
+        from_event_id=None,
+        to_event_id="event-1",
+        text="从项目熟悉切换到 Retrieve 方案讨论。",
+        embedding_ref="emb:anchor-1",
+        boundary_turn_ids=("turn-1", "turn-2"),
+        model="test-anchor",
+        prompt_version="anchor-v1",
+        created_at=2.4,
+    )
+    summary = EventSummary(
+        summary_id="summary-1",
+        event_id="event-1",
+        text="讨论 ctxpress 的 memory/retrieval/assembly 重构。",
+        keywords=("ctxpress", "MemoryEvent", "Card"),
+        embedding_ref="emb:summary-1",
+        model="test-summary",
+        prompt_version="summary-v1",
+        content_hash="hash-summary-1",
+        created_at=2.5,
+    )
+    raw_ref = RawEventContextRef(
+        raw_context_ref_id="rawctx-1",
+        event_id="event-1",
+        canonical_turn_ids=("turn-1", "turn-2"),
+        source_refs=("src:readme", "src:doc"),
+        atom_ids=("atom:1",),
+        payload_refs=("payload:req-1",),
+        created_at=2.6,
+    )
+
+    store.write_canonical_turn(turn1)
+    store.write_canonical_turn(turn2)
+    store.write_turn_topic_signal(signal)
+    store.write_boundary_candidate(candidate)
+    store.write_boundary_decision(decision)
+    store.write_memory_event(event, turn_ids=("turn-1", "turn-2"))
+    store.write_boundary_anchor(anchor)
+    store.write_event_summary(summary)
+    store.write_raw_event_context_ref(raw_ref)
+
+    assert store.get_canonical_turn("turn-1") == turn1
+    assert store.list_canonical_turns("sess-memory") == [turn1, turn2]
+    assert store.get_turn_topic_signal("signal-1") == signal
+    assert store.list_turn_topic_signals("sess-memory") == [signal]
+    assert store.list_boundary_candidates("sess-memory") == [candidate]
+    assert store.get_boundary_decision("bd-1") == decision
+    assert store.get_memory_event("event-1") == event
+    assert store.list_memory_events("sess-memory") == [event]
+    assert store.list_memory_event_turn_ids("event-1") == ("turn-1", "turn-2")
+    assert store.get_boundary_anchor("anchor-1") == anchor
+    assert store.get_event_summary("summary-1") == summary
+    assert store.get_raw_event_context_ref("rawctx-1") == raw_ref
+
+
+def test_delete_sessions_cleans_memory_event_artifacts(store: SqliteStore) -> None:
+    turn = CanonicalTurn(
+        turn_id="turn-delete",
+        session_id="sess-delete-memory",
+        turn_index=0,
+        timestamp=1.0,
+    )
+    signal = TurnTopicSignal(
+        signal_id="signal-delete",
+        turn_id="turn-delete",
+        topic="delete memory",
+    )
+    candidate = BoundaryCandidate(
+        candidate_id="bc-delete",
+        session_id="sess-delete-memory",
+        left_turn_id="turn-delete",
+        right_turn_id="turn-delete",
+        mi_score=0.1,
+        quantile_threshold=0.2,
+    )
+    decision = BoundaryDecision(
+        decision_id="bd-delete",
+        candidate_id="bc-delete",
+        high_label="Topic_Shift",
+        high_prob=0.9,
+        low_label="Direct_Resp",
+        low_prob=0.1,
+        boundary_probability=0.9,
+        accepted=True,
+    )
+    event = MemoryEvent(
+        event_id="event-delete",
+        session_id="sess-delete-memory",
+        conversation_id=None,
+        event_index=0,
+        start_turn_id="turn-delete",
+        end_turn_id="turn-delete",
+    )
+    anchor = BoundaryAnchor(
+        boundary_anchor_id="anchor-delete",
+        from_event_id=None,
+        to_event_id="event-delete",
+        text="bootstrap event",
+    )
+    summary = EventSummary(
+        summary_id="summary-delete",
+        event_id="event-delete",
+        text="delete session memory",
+    )
+    raw_ref = RawEventContextRef(
+        raw_context_ref_id="raw-delete",
+        event_id="event-delete",
+        canonical_turn_ids=("turn-delete",),
+    )
+
+    store.write_canonical_turn(turn)
+    store.write_turn_topic_signal(signal)
+    store.write_boundary_candidate(candidate)
+    store.write_boundary_decision(decision)
+    store.write_memory_event(event, turn_ids=("turn-delete",))
+    store.write_boundary_anchor(anchor)
+    store.write_event_summary(summary)
+    store.write_raw_event_context_ref(raw_ref)
+
+    store.delete_sessions(["sess-delete-memory"])
+
+    assert store.get_canonical_turn("turn-delete") is None
+    assert store.get_turn_topic_signal("signal-delete") is None
+    assert store.list_boundary_candidates("sess-delete-memory") == []
+    assert store.get_boundary_decision("bd-delete") is None
+    assert store.get_memory_event("event-delete") is None
+    assert store.list_memory_event_turn_ids("event-delete") == ()
+    assert store.get_boundary_anchor("anchor-delete") is None
+    assert store.get_event_summary("summary-delete") is None
+    assert store.get_raw_event_context_ref("raw-delete") is None
 
 
 def test_m6_feedback_artifacts_round_trip(store: SqliteStore) -> None:

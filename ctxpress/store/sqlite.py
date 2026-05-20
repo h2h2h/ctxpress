@@ -36,7 +36,7 @@ from ctxpress.store.memory import MemoryStore
 
 _log = logging.getLogger(__name__)
 
-_CURRENT_VERSION = 6
+_CURRENT_VERSION = 7
 
 _SCHEMA_V1 = """\
 CREATE TABLE IF NOT EXISTS _schema_version (
@@ -477,6 +477,137 @@ CREATE INDEX IF NOT EXISTS idx_semantic_units_text_hash
     ON semantic_units(text_hash);
 """
 
+_SCHEMA_V7_MIGRATION = """\
+CREATE TABLE IF NOT EXISTS turn_topic_signals (
+    signal_id       TEXT PRIMARY KEY,
+    turn_id         TEXT NOT NULL,
+    topic           TEXT NOT NULL,
+    keywords_json   TEXT NOT NULL,
+    topic_text      TEXT NOT NULL,
+    embedding_ref   TEXT,
+    extractor_model TEXT NOT NULL,
+    prompt_version  TEXT NOT NULL,
+    content_hash    TEXT NOT NULL,
+    created_at      REAL NOT NULL,
+    FOREIGN KEY (turn_id) REFERENCES canonical_turns(turn_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_turn_topic_signals_turn
+    ON turn_topic_signals(turn_id);
+
+CREATE TABLE IF NOT EXISTS memory_events (
+    event_id           TEXT PRIMARY KEY,
+    session_id         TEXT NOT NULL,
+    conversation_id    TEXT,
+    event_index        INTEGER NOT NULL,
+    start_turn_id      TEXT NOT NULL,
+    end_turn_id        TEXT NOT NULL,
+    start_ts           REAL NOT NULL,
+    end_ts             REAL NOT NULL,
+    status             TEXT NOT NULL,
+    lifecycle_state    TEXT NOT NULL,
+    summary_id         TEXT,
+    boundary_anchor_id TEXT,
+    raw_context_ref_id TEXT,
+    created_at         REAL NOT NULL,
+    updated_at         REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_memory_events_session
+    ON memory_events(session_id, event_index);
+CREATE INDEX IF NOT EXISTS idx_memory_events_conversation
+    ON memory_events(conversation_id, event_index);
+
+CREATE TABLE IF NOT EXISTS memory_event_turns (
+    event_id TEXT NOT NULL,
+    turn_id  TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    PRIMARY KEY (event_id, turn_id),
+    FOREIGN KEY (event_id) REFERENCES memory_events(event_id),
+    FOREIGN KEY (turn_id) REFERENCES canonical_turns(turn_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_memory_event_turns_turn
+    ON memory_event_turns(turn_id);
+
+CREATE TABLE IF NOT EXISTS boundary_candidates (
+    candidate_id       TEXT PRIMARY KEY,
+    session_id         TEXT NOT NULL,
+    left_turn_id       TEXT NOT NULL,
+    right_turn_id      TEXT NOT NULL,
+    mi_score           REAL NOT NULL,
+    quantile_threshold REAL NOT NULL,
+    candidate_reason   TEXT NOT NULL,
+    state              TEXT NOT NULL,
+    created_at         REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_boundary_candidates_session
+    ON boundary_candidates(session_id, created_at);
+
+CREATE TABLE IF NOT EXISTS boundary_decisions (
+    decision_id          TEXT PRIMARY KEY,
+    candidate_id         TEXT NOT NULL,
+    high_label           TEXT NOT NULL,
+    high_prob            REAL NOT NULL,
+    low_label            TEXT NOT NULL,
+    low_prob             REAL NOT NULL,
+    boundary_probability REAL NOT NULL,
+    accepted             INTEGER NOT NULL,
+    model                TEXT NOT NULL,
+    prompt_version       TEXT NOT NULL,
+    created_at           REAL NOT NULL,
+    FOREIGN KEY (candidate_id) REFERENCES boundary_candidates(candidate_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_boundary_decisions_candidate
+    ON boundary_decisions(candidate_id);
+
+CREATE TABLE IF NOT EXISTS boundary_anchors (
+    boundary_anchor_id TEXT PRIMARY KEY,
+    from_event_id      TEXT,
+    to_event_id        TEXT NOT NULL,
+    text               TEXT NOT NULL,
+    embedding_ref      TEXT,
+    boundary_turn_ids_json TEXT NOT NULL,
+    model              TEXT NOT NULL,
+    prompt_version     TEXT NOT NULL,
+    created_at         REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_boundary_anchors_to_event
+    ON boundary_anchors(to_event_id);
+
+CREATE TABLE IF NOT EXISTS event_summaries (
+    summary_id     TEXT PRIMARY KEY,
+    event_id       TEXT NOT NULL,
+    text           TEXT NOT NULL,
+    keywords_json  TEXT NOT NULL,
+    embedding_ref  TEXT,
+    summary_status TEXT NOT NULL,
+    model          TEXT NOT NULL,
+    prompt_version TEXT NOT NULL,
+    content_hash   TEXT NOT NULL,
+    created_at     REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_event_summaries_event
+    ON event_summaries(event_id);
+
+CREATE TABLE IF NOT EXISTS raw_event_context_refs (
+    raw_context_ref_id     TEXT PRIMARY KEY,
+    event_id               TEXT NOT NULL,
+    canonical_turn_ids_json TEXT NOT NULL,
+    source_refs_json       TEXT NOT NULL,
+    atom_ids_json          TEXT NOT NULL,
+    payload_refs_json      TEXT NOT NULL,
+    created_at             REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_raw_event_context_refs_event
+    ON raw_event_context_refs(event_id);
+"""
+
 _SECRET_HEADERS = frozenset({"authorization", "x-api-key", "anthropic-api-key", "api-key"})
 
 _KEY_PATTERNS = (
@@ -489,7 +620,11 @@ _KEY_PATTERNS = (
 def _ensure_segment_schema_v6(conn: sqlite3.Connection) -> None:
     """Add online segmentation metadata columns to older segment tables."""
 
-    existing = {row[1] for row in conn.execute("PRAGMA table_info(segments)").fetchall()}
+    rows = conn.execute("PRAGMA table_info(segments)").fetchall()
+    if not rows:
+        conn.executescript(_SCHEMA_V3_MIGRATION)
+        rows = conn.execute("PRAGMA table_info(segments)").fetchall()
+    existing = {row[1] for row in rows}
     additions = {
         "status": "ALTER TABLE segments ADD COLUMN status TEXT NOT NULL DEFAULT 'committed'",
         "boundary_confidence": (
@@ -504,6 +639,49 @@ def _ensure_segment_schema_v6(conn: sqlite3.Connection) -> None:
     for column, ddl in additions.items():
         if column not in existing:
             conn.execute(ddl)
+
+
+def _ensure_memory_schema_v7(conn: sqlite3.Connection) -> None:
+    """Add MemoryEvent-era columns to the legacy canonical_turns table."""
+
+    rows = conn.execute("PRAGMA table_info(canonical_turns)").fetchall()
+    if not rows:
+        conn.executescript(_SCHEMA_V1)
+        rows = conn.execute("PRAGMA table_info(canonical_turns)").fetchall()
+    existing = {row[1] for row in rows}
+    additions = {
+        "request_id": "ALTER TABLE canonical_turns ADD COLUMN request_id TEXT",
+        "conversation_id": "ALTER TABLE canonical_turns ADD COLUMN conversation_id TEXT",
+        "response_id": "ALTER TABLE canonical_turns ADD COLUMN response_id TEXT",
+        "user_text": "ALTER TABLE canonical_turns ADD COLUMN user_text TEXT NOT NULL DEFAULT ''",
+        "assistant_text": (
+            "ALTER TABLE canonical_turns ADD COLUMN assistant_text TEXT NOT NULL DEFAULT ''"
+        ),
+        "tool_outline": (
+            "ALTER TABLE canonical_turns ADD COLUMN tool_outline TEXT NOT NULL DEFAULT ''"
+        ),
+        "source_refs_json": (
+            "ALTER TABLE canonical_turns ADD COLUMN source_refs_json TEXT NOT NULL DEFAULT '[]'"
+        ),
+        "content_hash": (
+            "ALTER TABLE canonical_turns ADD COLUMN content_hash TEXT NOT NULL DEFAULT ''"
+        ),
+        "metadata_json": (
+            "ALTER TABLE canonical_turns ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}'"
+        ),
+        "created_at": "ALTER TABLE canonical_turns ADD COLUMN created_at REAL NOT NULL DEFAULT 0",
+    }
+    for column, ddl in additions.items():
+        if column not in existing:
+            conn.execute(ddl)
+    conn.execute(
+        "UPDATE canonical_turns SET request_id = turn_id "
+        "WHERE request_id IS NULL OR request_id = ''"
+    )
+    conn.execute(
+        "UPDATE canonical_turns SET created_at = timestamp "
+        "WHERE created_at IS NULL OR created_at = 0"
+    )
 
 
 class SqliteStore:
@@ -559,6 +737,52 @@ class SqliteStore:
             )
             self._conn.execute(
                 f"DELETE FROM semantic_units WHERE session_id IN ({placeholders})",
+                session_ids,
+            )
+            self._conn.execute(
+                "DELETE FROM raw_event_context_refs WHERE event_id IN ("
+                f"SELECT event_id FROM memory_events WHERE session_id IN ({placeholders})"
+                ")",
+                session_ids,
+            )
+            self._conn.execute(
+                "DELETE FROM event_summaries WHERE event_id IN ("
+                f"SELECT event_id FROM memory_events WHERE session_id IN ({placeholders})"
+                ")",
+                session_ids,
+            )
+            self._conn.execute(
+                "DELETE FROM boundary_anchors WHERE to_event_id IN ("
+                f"SELECT event_id FROM memory_events WHERE session_id IN ({placeholders})"
+                ") OR from_event_id IN ("
+                f"SELECT event_id FROM memory_events WHERE session_id IN ({placeholders})"
+                ")",
+                [*session_ids, *session_ids],
+            )
+            self._conn.execute(
+                "DELETE FROM boundary_decisions WHERE candidate_id IN ("
+                f"SELECT candidate_id FROM boundary_candidates WHERE session_id IN ({placeholders})"
+                ")",
+                session_ids,
+            )
+            self._conn.execute(
+                f"DELETE FROM boundary_candidates WHERE session_id IN ({placeholders})",
+                session_ids,
+            )
+            self._conn.execute(
+                "DELETE FROM memory_event_turns WHERE event_id IN ("
+                f"SELECT event_id FROM memory_events WHERE session_id IN ({placeholders})"
+                ")",
+                session_ids,
+            )
+            self._conn.execute(
+                f"DELETE FROM memory_events WHERE session_id IN ({placeholders})",
+                session_ids,
+            )
+            self._conn.execute(
+                "DELETE FROM turn_topic_signals WHERE turn_id IN ("
+                f"SELECT turn_id FROM canonical_turns WHERE session_id IN ({placeholders})"
+                ")",
                 session_ids,
             )
             self._conn.execute(
@@ -1787,6 +2011,376 @@ class SqliteStore:
                 )
             self._conn.commit()
 
+    def write_canonical_turn(self, turn) -> None:
+        from ctxpress.memory.models import CanonicalTurn
+
+        if not isinstance(turn, CanonicalTurn):
+            return
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO sessions (session_id, first_seen, last_seen, turn_count, fmt, model) "
+                "VALUES (?, ?, ?, 0, ?, NULL) "
+                "ON CONFLICT(session_id) DO UPDATE SET "
+                "  first_seen = MIN(sessions.first_seen, excluded.first_seen), "
+                "  last_seen = MAX(sessions.last_seen, excluded.last_seen)",
+                (turn.session_id, turn.timestamp, turn.timestamp, "canonical"),
+            )
+            self._conn.execute(
+                "INSERT OR REPLACE INTO canonical_turns "
+                "(turn_id, session_id, turn_index, timestamp, raw_request_json, "
+                "response_text, usage_json, request_id, conversation_id, response_id, "
+                "user_text, assistant_text, tool_outline, source_refs_json, content_hash, "
+                "metadata_json, created_at) "
+                "VALUES (?, ?, ?, ?, COALESCE((SELECT raw_request_json FROM canonical_turns "
+                "WHERE turn_id = ?), NULL), COALESCE((SELECT response_text FROM canonical_turns "
+                "WHERE turn_id = ?), NULL), COALESCE((SELECT usage_json FROM canonical_turns "
+                "WHERE turn_id = ?), NULL), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    turn.turn_id,
+                    turn.session_id,
+                    turn.turn_index,
+                    turn.timestamp,
+                    turn.turn_id,
+                    turn.turn_id,
+                    turn.turn_id,
+                    turn.request_id or turn.turn_id,
+                    turn.conversation_id,
+                    turn.response_id,
+                    turn.user_text,
+                    turn.assistant_text,
+                    turn.tool_outline,
+                    json.dumps(list(turn.source_refs), ensure_ascii=False),
+                    turn.content_hash,
+                    json.dumps(dict(turn.metadata), ensure_ascii=False, default=str),
+                    turn.created_at,
+                ),
+            )
+            self._conn.commit()
+
+    def get_canonical_turn(self, turn_id: str):
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT turn_id, session_id, turn_index, timestamp, request_id, "
+                "conversation_id, response_id, user_text, assistant_text, tool_outline, "
+                "source_refs_json, content_hash, metadata_json, created_at "
+                "FROM canonical_turns WHERE turn_id = ?",
+                (turn_id,),
+            ).fetchone()
+        return _canonical_turn_from_row(row) if row else None
+
+    def list_canonical_turns(self, session_id: str) -> list:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT turn_id, session_id, turn_index, timestamp, request_id, "
+                "conversation_id, response_id, user_text, assistant_text, tool_outline, "
+                "source_refs_json, content_hash, metadata_json, created_at "
+                "FROM canonical_turns WHERE session_id = ? ORDER BY turn_index ASC",
+                (session_id,),
+            ).fetchall()
+        return [_canonical_turn_from_row(row) for row in rows]
+
+    def write_turn_topic_signal(self, signal) -> None:
+        from ctxpress.memory.models import TurnTopicSignal
+
+        if not isinstance(signal, TurnTopicSignal):
+            return
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO turn_topic_signals "
+                "(signal_id, turn_id, topic, keywords_json, topic_text, embedding_ref, "
+                "extractor_model, prompt_version, content_hash, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    signal.signal_id,
+                    signal.turn_id,
+                    signal.topic,
+                    json.dumps(list(signal.keywords), ensure_ascii=False),
+                    signal.topic_text,
+                    signal.embedding_ref,
+                    signal.extractor_model,
+                    signal.prompt_version,
+                    signal.content_hash,
+                    signal.created_at,
+                ),
+            )
+            self._conn.commit()
+
+    def get_turn_topic_signal(self, signal_id: str):
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT signal_id, turn_id, topic, keywords_json, topic_text, embedding_ref, "
+                "extractor_model, prompt_version, content_hash, created_at "
+                "FROM turn_topic_signals WHERE signal_id = ?",
+                (signal_id,),
+            ).fetchone()
+        return _turn_topic_signal_from_row(row) if row else None
+
+    def list_turn_topic_signals(self, session_id: str) -> list:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT s.signal_id, s.turn_id, s.topic, s.keywords_json, s.topic_text, "
+                "s.embedding_ref, s.extractor_model, s.prompt_version, s.content_hash, "
+                "s.created_at FROM turn_topic_signals s "
+                "JOIN canonical_turns t ON t.turn_id = s.turn_id "
+                "WHERE t.session_id = ? ORDER BY t.turn_index ASC",
+                (session_id,),
+            ).fetchall()
+        return [_turn_topic_signal_from_row(row) for row in rows]
+
+    def write_boundary_candidate(self, candidate) -> None:
+        from ctxpress.memory.models import BoundaryCandidate
+
+        if not isinstance(candidate, BoundaryCandidate):
+            return
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO boundary_candidates "
+                "(candidate_id, session_id, left_turn_id, right_turn_id, mi_score, "
+                "quantile_threshold, candidate_reason, state, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    candidate.candidate_id,
+                    candidate.session_id,
+                    candidate.left_turn_id,
+                    candidate.right_turn_id,
+                    candidate.mi_score,
+                    candidate.quantile_threshold,
+                    candidate.candidate_reason,
+                    candidate.state,
+                    candidate.created_at,
+                ),
+            )
+            self._conn.commit()
+
+    def list_boundary_candidates(self, session_id: str, *, state: str | None = None) -> list:
+        query = (
+            "SELECT candidate_id, session_id, left_turn_id, right_turn_id, mi_score, "
+            "quantile_threshold, candidate_reason, state, created_at "
+            "FROM boundary_candidates WHERE session_id = ?"
+        )
+        params: list[object] = [session_id]
+        if state is not None:
+            query += " AND state = ?"
+            params.append(state)
+        query += " ORDER BY created_at ASC"
+        with self._lock:
+            rows = self._conn.execute(query, params).fetchall()
+        return [_boundary_candidate_from_row(row) for row in rows]
+
+    def write_boundary_decision(self, decision) -> None:
+        from ctxpress.memory.models import BoundaryDecision
+
+        if not isinstance(decision, BoundaryDecision):
+            return
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO boundary_decisions "
+                "(decision_id, candidate_id, high_label, high_prob, low_label, low_prob, "
+                "boundary_probability, accepted, model, prompt_version, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    decision.decision_id,
+                    decision.candidate_id,
+                    decision.high_label,
+                    decision.high_prob,
+                    decision.low_label,
+                    decision.low_prob,
+                    decision.boundary_probability,
+                    1 if decision.accepted else 0,
+                    decision.model,
+                    decision.prompt_version,
+                    decision.created_at,
+                ),
+            )
+            self._conn.commit()
+
+    def get_boundary_decision(self, decision_id: str):
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT decision_id, candidate_id, high_label, high_prob, low_label, "
+                "low_prob, boundary_probability, accepted, model, prompt_version, created_at "
+                "FROM boundary_decisions WHERE decision_id = ?",
+                (decision_id,),
+            ).fetchone()
+        return _boundary_decision_from_row(row) if row else None
+
+    def write_memory_event(self, event, *, turn_ids=()) -> None:
+        from ctxpress.memory.models import MemoryEvent
+
+        if not isinstance(event, MemoryEvent):
+            return
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO memory_events "
+                "(event_id, session_id, conversation_id, event_index, start_turn_id, "
+                "end_turn_id, start_ts, end_ts, status, lifecycle_state, summary_id, "
+                "boundary_anchor_id, raw_context_ref_id, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    event.event_id,
+                    event.session_id,
+                    event.conversation_id,
+                    event.event_index,
+                    event.start_turn_id,
+                    event.end_turn_id,
+                    event.start_ts,
+                    event.end_ts,
+                    event.status,
+                    event.lifecycle_state,
+                    event.summary_id,
+                    event.boundary_anchor_id,
+                    event.raw_context_ref_id,
+                    event.created_at,
+                    event.updated_at,
+                ),
+            )
+            if turn_ids:
+                self._conn.execute(
+                    "DELETE FROM memory_event_turns WHERE event_id = ?",
+                    (event.event_id,),
+                )
+                for position, turn_id in enumerate(turn_ids):
+                    self._conn.execute(
+                        "INSERT OR REPLACE INTO memory_event_turns "
+                        "(event_id, turn_id, position) VALUES (?, ?, ?)",
+                        (event.event_id, str(turn_id), position),
+                    )
+            self._conn.commit()
+
+    def get_memory_event(self, event_id: str):
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT event_id, session_id, conversation_id, event_index, start_turn_id, "
+                "end_turn_id, start_ts, end_ts, status, lifecycle_state, summary_id, "
+                "boundary_anchor_id, raw_context_ref_id, created_at, updated_at "
+                "FROM memory_events WHERE event_id = ?",
+                (event_id,),
+            ).fetchone()
+        return _memory_event_from_row(row) if row else None
+
+    def list_memory_events(self, session_id: str) -> list:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT event_id, session_id, conversation_id, event_index, start_turn_id, "
+                "end_turn_id, start_ts, end_ts, status, lifecycle_state, summary_id, "
+                "boundary_anchor_id, raw_context_ref_id, created_at, updated_at "
+                "FROM memory_events WHERE session_id = ? ORDER BY event_index ASC",
+                (session_id,),
+            ).fetchall()
+        return [_memory_event_from_row(row) for row in rows]
+
+    def list_memory_event_turn_ids(self, event_id: str) -> tuple[str, ...]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT turn_id FROM memory_event_turns WHERE event_id = ? "
+                "ORDER BY position ASC",
+                (event_id,),
+            ).fetchall()
+        return tuple(str(row[0]) for row in rows)
+
+    def write_boundary_anchor(self, anchor) -> None:
+        from ctxpress.memory.models import BoundaryAnchor
+
+        if not isinstance(anchor, BoundaryAnchor):
+            return
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO boundary_anchors "
+                "(boundary_anchor_id, from_event_id, to_event_id, text, embedding_ref, "
+                "boundary_turn_ids_json, model, prompt_version, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    anchor.boundary_anchor_id,
+                    anchor.from_event_id,
+                    anchor.to_event_id,
+                    anchor.text,
+                    anchor.embedding_ref,
+                    json.dumps(list(anchor.boundary_turn_ids), ensure_ascii=False),
+                    anchor.model,
+                    anchor.prompt_version,
+                    anchor.created_at,
+                ),
+            )
+            self._conn.commit()
+
+    def get_boundary_anchor(self, boundary_anchor_id: str):
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT boundary_anchor_id, from_event_id, to_event_id, text, embedding_ref, "
+                "boundary_turn_ids_json, model, prompt_version, created_at "
+                "FROM boundary_anchors WHERE boundary_anchor_id = ?",
+                (boundary_anchor_id,),
+            ).fetchone()
+        return _boundary_anchor_from_row(row) if row else None
+
+    def write_event_summary(self, summary) -> None:
+        from ctxpress.memory.models import EventSummary
+
+        if not isinstance(summary, EventSummary):
+            return
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO event_summaries "
+                "(summary_id, event_id, text, keywords_json, embedding_ref, summary_status, "
+                "model, prompt_version, content_hash, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    summary.summary_id,
+                    summary.event_id,
+                    summary.text,
+                    json.dumps(list(summary.keywords), ensure_ascii=False),
+                    summary.embedding_ref,
+                    summary.summary_status,
+                    summary.model,
+                    summary.prompt_version,
+                    summary.content_hash,
+                    summary.created_at,
+                ),
+            )
+            self._conn.commit()
+
+    def get_event_summary(self, summary_id: str):
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT summary_id, event_id, text, keywords_json, embedding_ref, "
+                "summary_status, model, prompt_version, content_hash, created_at "
+                "FROM event_summaries WHERE summary_id = ?",
+                (summary_id,),
+            ).fetchone()
+        return _event_summary_from_row(row) if row else None
+
+    def write_raw_event_context_ref(self, ref) -> None:
+        from ctxpress.memory.models import RawEventContextRef
+
+        if not isinstance(ref, RawEventContextRef):
+            return
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO raw_event_context_refs "
+                "(raw_context_ref_id, event_id, canonical_turn_ids_json, source_refs_json, "
+                "atom_ids_json, payload_refs_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    ref.raw_context_ref_id,
+                    ref.event_id,
+                    json.dumps(list(ref.canonical_turn_ids), ensure_ascii=False),
+                    json.dumps(list(ref.source_refs), ensure_ascii=False),
+                    json.dumps(list(ref.atom_ids), ensure_ascii=False),
+                    json.dumps(list(ref.payload_refs), ensure_ascii=False),
+                    ref.created_at,
+                ),
+            )
+            self._conn.commit()
+
+    def get_raw_event_context_ref(self, raw_context_ref_id: str):
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT raw_context_ref_id, event_id, canonical_turn_ids_json, "
+                "source_refs_json, atom_ids_json, payload_refs_json, created_at "
+                "FROM raw_event_context_refs WHERE raw_context_ref_id = ?",
+                (raw_context_ref_id,),
+            ).fetchone()
+        return _raw_event_context_ref_from_row(row) if row else None
+
     def journal_mode(self) -> str:
         with self._lock:
             return self._conn.execute("PRAGMA journal_mode").fetchone()[0]
@@ -1813,7 +2407,9 @@ class SqliteStore:
             conn.executescript(_SCHEMA_V4_MIGRATION)
             conn.executescript(_SCHEMA_V5_MIGRATION)
             conn.executescript(_SCHEMA_V6_MIGRATION)
+            conn.executescript(_SCHEMA_V7_MIGRATION)
             _ensure_segment_schema_v6(conn)
+            _ensure_memory_schema_v7(conn)
             conn.execute(
                 "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
                 (_CURRENT_VERSION, _now()),
@@ -1826,7 +2422,9 @@ class SqliteStore:
             conn.executescript(_SCHEMA_V4_MIGRATION)
             conn.executescript(_SCHEMA_V5_MIGRATION)
             conn.executescript(_SCHEMA_V6_MIGRATION)
+            conn.executescript(_SCHEMA_V7_MIGRATION)
             _ensure_segment_schema_v6(conn)
+            _ensure_memory_schema_v7(conn)
             conn.execute(
                 "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
                 (_CURRENT_VERSION, _now()),
@@ -1838,7 +2436,9 @@ class SqliteStore:
             conn.executescript(_SCHEMA_V4_MIGRATION)
             conn.executescript(_SCHEMA_V5_MIGRATION)
             conn.executescript(_SCHEMA_V6_MIGRATION)
+            conn.executescript(_SCHEMA_V7_MIGRATION)
             _ensure_segment_schema_v6(conn)
+            _ensure_memory_schema_v7(conn)
             conn.execute(
                 "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
                 (_CURRENT_VERSION, _now()),
@@ -1847,7 +2447,19 @@ class SqliteStore:
             conn.commit()
         elif version == 5:
             conn.executescript(_SCHEMA_V6_MIGRATION)
+            conn.executescript(_SCHEMA_V7_MIGRATION)
             _ensure_segment_schema_v6(conn)
+            _ensure_memory_schema_v7(conn)
+            conn.execute(
+                "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
+                (_CURRENT_VERSION, _now()),
+            )
+            conn.execute(f"PRAGMA user_version = {_CURRENT_VERSION}")
+            conn.commit()
+        elif version == 6:
+            conn.executescript(_SCHEMA_V7_MIGRATION)
+            _ensure_segment_schema_v6(conn)
+            _ensure_memory_schema_v7(conn)
             conn.execute(
                 "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
                 (_CURRENT_VERSION, _now()),
@@ -1859,7 +2471,9 @@ class SqliteStore:
             conn.executescript(_SCHEMA_V4_MIGRATION)
             conn.executescript(_SCHEMA_V5_MIGRATION)
             conn.executescript(_SCHEMA_V6_MIGRATION)
+            conn.executescript(_SCHEMA_V7_MIGRATION)
             _ensure_segment_schema_v6(conn)
+            _ensure_memory_schema_v7(conn)
             conn.commit()
         elif version < _CURRENT_VERSION:
             raise RuntimeError(
@@ -1887,9 +2501,17 @@ class SqliteStore:
         raw_json = self._prepare_raw_request(body) if body else None
         self._conn.execute(
             "INSERT INTO canonical_turns "
-            "(turn_id, session_id, turn_index, timestamp, raw_request_json) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (ev.request_id, ev.session_id, turn_index, ev.timestamp, raw_json),
+            "(turn_id, session_id, turn_index, timestamp, request_id, raw_request_json, "
+            "created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                ev.request_id,
+                ev.session_id,
+                turn_index,
+                ev.timestamp,
+                ev.request_id,
+                raw_json,
+                ev.timestamp,
+            ),
         )
         self._conn.commit()
 
@@ -1907,8 +2529,9 @@ class SqliteStore:
         )
         resp_preview = getattr(ev, "response_preview", None)
         self._conn.execute(
-            "UPDATE canonical_turns SET response_text = ?, usage_json = ? WHERE turn_id = ?",
-            (resp_preview, _usage_json(ev.usage), ev.request_id),
+            "UPDATE canonical_turns SET response_text = ?, assistant_text = ?, usage_json = ? "
+            "WHERE turn_id = ?",
+            (resp_preview, resp_preview or "", _usage_json(ev.usage), ev.request_id),
         )
         self._conn.execute(
             "UPDATE sessions SET last_seen = ?, turn_count = turn_count + 1 "
@@ -2313,6 +2936,111 @@ class WriteAheadStore:
         except Exception:
             _log.exception("sqlite set_staged_plan_status failed for %s", staged_plan_id)
 
+    def write_canonical_turn(self, turn) -> None:
+        try:
+            self._sqlite.write_canonical_turn(turn)
+        except Exception:
+            _log.exception(
+                "sqlite write_canonical_turn failed for %s", getattr(turn, "turn_id", "?")
+            )
+
+    def get_canonical_turn(self, turn_id: str):
+        return self._sqlite.get_canonical_turn(turn_id)
+
+    def list_canonical_turns(self, session_id: str) -> list:
+        return self._sqlite.list_canonical_turns(session_id)
+
+    def write_turn_topic_signal(self, signal) -> None:
+        try:
+            self._sqlite.write_turn_topic_signal(signal)
+        except Exception:
+            _log.exception(
+                "sqlite write_turn_topic_signal failed for %s",
+                getattr(signal, "signal_id", "?"),
+            )
+
+    def get_turn_topic_signal(self, signal_id: str):
+        return self._sqlite.get_turn_topic_signal(signal_id)
+
+    def list_turn_topic_signals(self, session_id: str) -> list:
+        return self._sqlite.list_turn_topic_signals(session_id)
+
+    def write_boundary_candidate(self, candidate) -> None:
+        try:
+            self._sqlite.write_boundary_candidate(candidate)
+        except Exception:
+            _log.exception(
+                "sqlite write_boundary_candidate failed for %s",
+                getattr(candidate, "candidate_id", "?"),
+            )
+
+    def list_boundary_candidates(self, session_id: str, *, state: str | None = None) -> list:
+        return self._sqlite.list_boundary_candidates(session_id, state=state)
+
+    def write_boundary_decision(self, decision) -> None:
+        try:
+            self._sqlite.write_boundary_decision(decision)
+        except Exception:
+            _log.exception(
+                "sqlite write_boundary_decision failed for %s",
+                getattr(decision, "decision_id", "?"),
+            )
+
+    def get_boundary_decision(self, decision_id: str):
+        return self._sqlite.get_boundary_decision(decision_id)
+
+    def write_memory_event(self, event, *, turn_ids=()) -> None:
+        try:
+            self._sqlite.write_memory_event(event, turn_ids=turn_ids)
+        except Exception:
+            _log.exception(
+                "sqlite write_memory_event failed for %s", getattr(event, "event_id", "?")
+            )
+
+    def get_memory_event(self, event_id: str):
+        return self._sqlite.get_memory_event(event_id)
+
+    def list_memory_events(self, session_id: str) -> list:
+        return self._sqlite.list_memory_events(session_id)
+
+    def list_memory_event_turn_ids(self, event_id: str) -> tuple[str, ...]:
+        return self._sqlite.list_memory_event_turn_ids(event_id)
+
+    def write_boundary_anchor(self, anchor) -> None:
+        try:
+            self._sqlite.write_boundary_anchor(anchor)
+        except Exception:
+            _log.exception(
+                "sqlite write_boundary_anchor failed for %s",
+                getattr(anchor, "boundary_anchor_id", "?"),
+            )
+
+    def get_boundary_anchor(self, boundary_anchor_id: str):
+        return self._sqlite.get_boundary_anchor(boundary_anchor_id)
+
+    def write_event_summary(self, summary) -> None:
+        try:
+            self._sqlite.write_event_summary(summary)
+        except Exception:
+            _log.exception(
+                "sqlite write_event_summary failed for %s", getattr(summary, "summary_id", "?")
+            )
+
+    def get_event_summary(self, summary_id: str):
+        return self._sqlite.get_event_summary(summary_id)
+
+    def write_raw_event_context_ref(self, ref) -> None:
+        try:
+            self._sqlite.write_raw_event_context_ref(ref)
+        except Exception:
+            _log.exception(
+                "sqlite write_raw_event_context_ref failed for %s",
+                getattr(ref, "raw_context_ref_id", "?"),
+            )
+
+    def get_raw_event_context_ref(self, raw_context_ref_id: str):
+        return self._sqlite.get_raw_event_context_ref(raw_context_ref_id)
+
     def clear(self) -> None:
         self._mem.clear()
 
@@ -2472,6 +3200,147 @@ def _json_list(raw: str | None) -> tuple[str, ...]:
     if not isinstance(parsed, list):
         return ()
     return tuple(str(item) for item in parsed)
+
+
+def _canonical_turn_from_row(row):
+    from ctxpress.memory.models import CanonicalTurn
+
+    return CanonicalTurn(
+        turn_id=row[0],
+        session_id=row[1],
+        turn_index=int(row[2]),
+        timestamp=float(row[3]),
+        request_id=row[4] or row[0],
+        conversation_id=row[5],
+        response_id=row[6],
+        user_text=row[7] or "",
+        assistant_text=row[8] or "",
+        tool_outline=row[9] or "",
+        source_refs=_json_list(row[10]),
+        content_hash=row[11] or "",
+        metadata=_json_obj(row[12]),
+        created_at=float(row[13] or 0.0),
+    )
+
+
+def _turn_topic_signal_from_row(row):
+    from ctxpress.memory.models import TurnTopicSignal
+
+    return TurnTopicSignal(
+        signal_id=row[0],
+        turn_id=row[1],
+        topic=row[2],
+        keywords=_json_list(row[3]),
+        topic_text=row[4],
+        embedding_ref=row[5],
+        extractor_model=row[6],
+        prompt_version=row[7],
+        content_hash=row[8],
+        created_at=row[9],
+    )
+
+
+def _boundary_candidate_from_row(row):
+    from ctxpress.memory.models import BoundaryCandidate
+
+    return BoundaryCandidate(
+        candidate_id=row[0],
+        session_id=row[1],
+        left_turn_id=row[2],
+        right_turn_id=row[3],
+        mi_score=float(row[4]),
+        quantile_threshold=float(row[5]),
+        candidate_reason=row[6],
+        state=row[7],
+        created_at=row[8],
+    )
+
+
+def _boundary_decision_from_row(row):
+    from ctxpress.memory.models import BoundaryDecision
+
+    return BoundaryDecision(
+        decision_id=row[0],
+        candidate_id=row[1],
+        high_label=row[2],
+        high_prob=float(row[3]),
+        low_label=row[4],
+        low_prob=float(row[5]),
+        boundary_probability=float(row[6]),
+        accepted=bool(row[7]),
+        model=row[8],
+        prompt_version=row[9],
+        created_at=row[10],
+    )
+
+
+def _memory_event_from_row(row):
+    from ctxpress.memory.models import MemoryEvent
+
+    return MemoryEvent(
+        event_id=row[0],
+        session_id=row[1],
+        conversation_id=row[2],
+        event_index=int(row[3]),
+        start_turn_id=row[4],
+        end_turn_id=row[5],
+        start_ts=float(row[6]),
+        end_ts=float(row[7]),
+        status=row[8],
+        lifecycle_state=row[9],
+        summary_id=row[10],
+        boundary_anchor_id=row[11],
+        raw_context_ref_id=row[12],
+        created_at=row[13],
+        updated_at=row[14],
+    )
+
+
+def _boundary_anchor_from_row(row):
+    from ctxpress.memory.models import BoundaryAnchor
+
+    return BoundaryAnchor(
+        boundary_anchor_id=row[0],
+        from_event_id=row[1],
+        to_event_id=row[2],
+        text=row[3],
+        embedding_ref=row[4],
+        boundary_turn_ids=_json_list(row[5]),
+        model=row[6],
+        prompt_version=row[7],
+        created_at=row[8],
+    )
+
+
+def _event_summary_from_row(row):
+    from ctxpress.memory.models import EventSummary
+
+    return EventSummary(
+        summary_id=row[0],
+        event_id=row[1],
+        text=row[2],
+        keywords=_json_list(row[3]),
+        embedding_ref=row[4],
+        summary_status=row[5],
+        model=row[6],
+        prompt_version=row[7],
+        content_hash=row[8],
+        created_at=row[9],
+    )
+
+
+def _raw_event_context_ref_from_row(row):
+    from ctxpress.memory.models import RawEventContextRef
+
+    return RawEventContextRef(
+        raw_context_ref_id=row[0],
+        event_id=row[1],
+        canonical_turn_ids=_json_list(row[2]),
+        source_refs=_json_list(row[3]),
+        atom_ids=_json_list(row[4]),
+        payload_refs=_json_list(row[5]),
+        created_at=row[6],
+    )
 
 
 def _feedback_event_from_row(row):

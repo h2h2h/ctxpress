@@ -164,6 +164,37 @@ def test_context_cards_include_fact_segment_tool_source_and_fallback_status() ->
     assert cards.tool_clusters
 
 
+def test_phase0_context_card_builder_snapshot() -> None:
+    _body, _atoms, cards = _cards()
+
+    snapshot = {
+        "collections": [
+            {
+                "collection_id": collection.collection_id,
+                "kind": collection.kind,
+                "count": collection.count,
+                "issue_count": collection.issue_count,
+            }
+            for collection in cards.collections
+        ],
+        "card_kinds": sorted({card.kind for card in cards.cards}),
+        "segment_options": cards.card_by_id()["segment:seg-auth"].representation_options,
+        "tool_options": next(card.representation_options for card in cards.cards if card.kind == "tool_cluster"),
+    }
+
+    assert snapshot == {
+        "collections": [
+            {"collection_id": "facts", "kind": "facts", "count": 1, "issue_count": 0},
+            {"collection_id": "summaries", "kind": "summaries", "count": 1, "issue_count": 1},
+            {"collection_id": "tools", "kind": "tools", "count": 1, "issue_count": 0},
+            {"collection_id": "sources", "kind": "sources", "count": 5, "issue_count": 0},
+        ],
+        "card_kinds": ["fact", "segment", "source_span", "tool_cluster"],
+        "segment_options": ("summary", "full", "remove"),
+        "tool_options": ("add", "remove"),
+    }
+
+
 def test_provider_graph_validates_complete_and_orphan_tool_clusters() -> None:
     body = _anthropic_context_body()
     atoms = _atoms(body)
