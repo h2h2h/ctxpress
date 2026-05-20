@@ -2498,19 +2498,46 @@ class SqliteStore:
             (ev.session_id, ev.timestamp, ev.timestamp, ev.format, ev.model),
         )
         turn_index = self._next_turn_index(ev.session_id)
-        raw_json = self._prepare_raw_request(body) if body else None
+        prepared_body = _scrub_secrets(body) if body and self._scrub else body
+        raw_json = (
+            json.dumps(prepared_body, ensure_ascii=False, sort_keys=False)
+            if prepared_body
+            else None
+        )
+        from ctxpress.memory.canonical_turns import canonical_turn_from_request
+
+        turn = canonical_turn_from_request(
+            turn_id=ev.request_id,
+            session_id=ev.session_id,
+            turn_index=turn_index,
+            timestamp=ev.timestamp,
+            provider_format=ev.format,
+            raw_body=prepared_body,
+            request_id=ev.request_id,
+            created_at=ev.timestamp,
+        )
         self._conn.execute(
             "INSERT INTO canonical_turns "
-            "(turn_id, session_id, turn_index, timestamp, request_id, raw_request_json, "
-            "created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "(turn_id, session_id, turn_index, timestamp, raw_request_json, request_id, "
+            "conversation_id, response_id, user_text, assistant_text, tool_outline, "
+            "source_refs_json, content_hash, metadata_json, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
-                ev.request_id,
-                ev.session_id,
-                turn_index,
-                ev.timestamp,
-                ev.request_id,
+                turn.turn_id,
+                turn.session_id,
+                turn.turn_index,
+                turn.timestamp,
                 raw_json,
-                ev.timestamp,
+                turn.request_id,
+                turn.conversation_id,
+                turn.response_id,
+                turn.user_text,
+                turn.assistant_text,
+                turn.tool_outline,
+                json.dumps(list(turn.source_refs), ensure_ascii=False),
+                turn.content_hash,
+                json.dumps(dict(turn.metadata), ensure_ascii=False, default=str),
+                turn.created_at,
             ),
         )
         self._conn.commit()
@@ -2522,16 +2549,41 @@ class SqliteStore:
             (ev.request_id,),
         ).fetchone()
         sid = sid_row[0] if sid_row else ""
+        turn_row = self._conn.execute(
+            "SELECT turn_id, session_id, turn_index, timestamp, request_id, "
+            "conversation_id, response_id, user_text, assistant_text, tool_outline, "
+            "source_refs_json, content_hash, metadata_json, created_at "
+            "FROM canonical_turns WHERE turn_id = ?",
+            (ev.request_id,),
+        ).fetchone()
         self._conn.execute(
             "INSERT INTO events (request_id, session_id, kind, timestamp, payload) "
             "VALUES (?, ?, ?, ?, ?)",
             (ev.request_id, sid, "request_end", ev.timestamp, payload),
         )
         resp_preview = getattr(ev, "response_preview", None)
+        content_hash = ""
+        if turn_row is not None:
+            from ctxpress.memory.canonical_turns import canonical_turn_with_response
+
+            updated_turn = canonical_turn_with_response(
+                _canonical_turn_from_row(turn_row),
+                assistant_text=resp_preview or "",
+                response_id=ev.request_id,
+            )
+            content_hash = updated_turn.content_hash
         self._conn.execute(
-            "UPDATE canonical_turns SET response_text = ?, assistant_text = ?, usage_json = ? "
+            "UPDATE canonical_turns SET response_text = ?, assistant_text = ?, response_id = ?, "
+            "usage_json = ?, content_hash = COALESCE(NULLIF(?, ''), content_hash) "
             "WHERE turn_id = ?",
-            (resp_preview, resp_preview or "", _usage_json(ev.usage), ev.request_id),
+            (
+                resp_preview,
+                resp_preview or "",
+                ev.request_id,
+                _usage_json(ev.usage),
+                content_hash,
+                ev.request_id,
+            ),
         )
         self._conn.execute(
             "UPDATE sessions SET last_seen = ?, turn_count = turn_count + 1 "

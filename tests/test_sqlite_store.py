@@ -1333,17 +1333,44 @@ def test_write_ahead_store_cold_start(db_path: Path) -> None:
 
 
 def test_sessions_and_turns_populated(store: SqliteStore) -> None:
-    store.write_event(_start("r1", sid="s1", format="anthropic", model="claude-x"))
+    body = {
+        "model": "claude-x",
+        "messages": [
+            {"role": "user", "content": "old"},
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {}}
+                ],
+            },
+            {
+                "role": "user",
+                "content": [
+                    {"type": "tool_result", "tool_use_id": "toolu_1", "content": "file body"}
+                ],
+            },
+            {"role": "user", "content": "current canonical request"},
+        ],
+    }
+    store.write_event(
+        _start("r1", sid="s1", format="anthropic", model="claude-x"),
+        body=body,
+    )
     store.write_event(_end("r1"))
 
     sess = store._conn.execute("SELECT session_id, turn_count, fmt, model FROM sessions").fetchone()
     assert sess == ("s1", 1, "anthropic", "claude-x")
 
     turns = store._conn.execute(
-        "SELECT turn_id, session_id, turn_index FROM canonical_turns"
+        "SELECT turn_id, session_id, turn_index, request_id, user_text, tool_outline, "
+        "source_refs_json, content_hash FROM canonical_turns"
     ).fetchall()
     assert len(turns) == 1
-    assert turns[0] == ("r1", "s1", 0)
+    assert turns[0][0:5] == ("r1", "s1", 0, "r1", "current canonical request")
+    assert "tool_use Read (toolu_1)" in turns[0][5]
+    assert "tool_result file body (toolu_1)" in turns[0][5]
+    assert json.loads(turns[0][6])
+    assert turns[0][7]
 
     store.write_event(_start("r2", sid="s1"))
     store.write_event(_end("r2"))
@@ -1358,14 +1385,26 @@ def test_sessions_and_turns_populated(store: SqliteStore) -> None:
 
 def test_end_updates_canonical_turn(store: SqliteStore) -> None:
     store.write_event(_start("r1", sid="s1"))
-    store.write_event(_end("r1", usage=TokenUsage(input_tokens=100, output_tokens=50)))
+    before = store.get_canonical_turn("r1")
+    assert before is not None
+    store.write_event(
+        _end(
+            "r1",
+            usage=TokenUsage(input_tokens=100, output_tokens=50),
+            response_preview="assistant answer",
+        )
+    )
 
     row = store._conn.execute(
-        "SELECT usage_json FROM canonical_turns WHERE turn_id = 'r1'"
+        "SELECT usage_json, assistant_text, response_id, content_hash "
+        "FROM canonical_turns WHERE turn_id = 'r1'"
     ).fetchone()
     usage = json.loads(row[0])
     assert usage["input_tokens"] == 100
     assert usage["output_tokens"] == 50
+    assert row[1] == "assistant answer"
+    assert row[2] == "r1"
+    assert row[3] != before.content_hash
 
 
 def test_event_serialization_roundtrip(store: SqliteStore) -> None:
