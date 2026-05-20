@@ -210,12 +210,41 @@ class MemorySegmentationConfig(BaseModel):
         return v
 
 
+class MemoryRetrievalConfig(BaseModel):
+    anchor_top_k: int = 10
+    expansion_window: int = 3
+    fusion_alpha: float = 0.70
+    event_top_k: int = 10
+
+    @field_validator("anchor_top_k", "event_top_k")
+    @classmethod
+    def _positive_top_k(cls, v: int) -> int:
+        if v <= 0:
+            raise ValueError(f"top_k values must be positive, got {v}")
+        return v
+
+    @field_validator("expansion_window")
+    @classmethod
+    def _non_negative_window(cls, v: int) -> int:
+        if v < 0:
+            raise ValueError(f"expansion_window must be non-negative, got {v}")
+        return v
+
+    @field_validator("fusion_alpha")
+    @classmethod
+    def _alpha_range(cls, v: float) -> float:
+        if not (0.0 <= v <= 1.0):
+            raise ValueError(f"fusion_alpha must be in [0, 1], got {v}")
+        return v
+
+
 class MemoryConfig(BaseModel):
     enabled: bool = False
     run_after_turns: int = 2
     embedding: MemoryEmbeddingConfig = Field(default_factory=MemoryEmbeddingConfig)
     llm: MemoryLLMConfig = Field(default_factory=MemoryLLMConfig)
     segmentation: MemorySegmentationConfig = Field(default_factory=MemorySegmentationConfig)
+    retrieval: MemoryRetrievalConfig = Field(default_factory=MemoryRetrievalConfig)
 
     @field_validator("run_after_turns")
     @classmethod

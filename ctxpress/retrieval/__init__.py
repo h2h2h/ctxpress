@@ -6,10 +6,12 @@ from ctxpress.retrieval.models import (
     RetrievalTrace,
     RetrievedMemoryEvent,
 )
+from ctxpress.retrieval.service import MemoryRetrievalService
 
 __all__ = [
     "AnchorHit",
     "CandidateSet",
+    "MemoryRetrievalService",
     "RetrievedMemoryEvent",
     "RetrievalTrace",
 ]

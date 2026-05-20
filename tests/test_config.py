@@ -15,6 +15,7 @@ from ctxpress.config import (
     MemoryConfig,
     MemoryEmbeddingConfig,
     MemoryLLMConfig,
+    MemoryRetrievalConfig,
     MemorySegmentationConfig,
     ModeConfig,
     ObserveConfig,
@@ -209,6 +210,12 @@ class TestMemoryConfigValidation:
                     base_url="https://api.deepseek.com/",
                 ),
                 segmentation=MemorySegmentationConfig(mi_quantile=0.35, boundary_threshold=0.75),
+                retrieval=MemoryRetrievalConfig(
+                    anchor_top_k=10,
+                    expansion_window=3,
+                    fusion_alpha=0.70,
+                    event_top_k=10,
+                ),
             ),
             observe=ObserveConfig(persist=PersistConfig(enabled=True)),
         )
@@ -222,6 +229,14 @@ class TestMemoryConfigValidation:
             MemorySegmentationConfig(mi_quantile=0.0)
         with pytest.raises(ValidationError):
             MemorySegmentationConfig(boundary_threshold=1.5)
+
+    def test_memory_retrieval_values_are_validated(self) -> None:
+        with pytest.raises(ValidationError):
+            MemoryRetrievalConfig(anchor_top_k=0)
+        with pytest.raises(ValidationError):
+            MemoryRetrievalConfig(expansion_window=-1)
+        with pytest.raises(ValidationError):
+            MemoryRetrievalConfig(fusion_alpha=1.5)
 
 
 class TestHitlConfigValidation:
@@ -326,12 +341,18 @@ class TestConfigFromYaml:
             "    model: deepseek-v4-flash\n"
             "    api_key_env: DEEPSEEK_API_KEY\n"
             "    base_url: https://api.deepseek.com\n"
+            "  retrieval:\n"
+            "    anchor_top_k: 8\n"
+            "    expansion_window: 2\n"
+            "    fusion_alpha: 0.6\n"
+            "    event_top_k: 6\n"
         )
         cfg = load_config(p)
         validate_persistence_gate(cfg)
         assert cfg.memory.enabled is True
         assert cfg.memory.llm.provider == "deepseek"
         assert cfg.memory.embedding.provider == "sentence-transformers"
+        assert cfg.memory.retrieval.anchor_top_k == 8
 
     def test_load_auto_l2_yaml(self, tmp_path) -> None:
         from ctxpress.config import load_config

@@ -61,6 +61,7 @@ def create_app(config: Config, bus: EventBus, store=None) -> FastAPI:
     segmenter = None
     semantic_enricher = None
     memory_scheduler = None
+    memory_retrieval = None
     summary_provider = None
     from ctxpress.blocks.summarizer import build_summary_provider
 
@@ -102,12 +103,19 @@ def create_app(config: Config, bus: EventBus, store=None) -> FastAPI:
         from ctxpress.memory.llm import build_memory_llm_provider
         from ctxpress.memory.scheduler import MemoryEventScheduler
         from ctxpress.memory.segmentation import MemoryEventBuilder
+        from ctxpress.retrieval.service import MemoryRetrievalService
 
+        memory_embedding_provider = build_embedding_provider(config.memory.embedding)
         memory_builder = MemoryEventBuilder(
             store=store,
-            embedding_provider=build_embedding_provider(config.memory.embedding),
+            embedding_provider=memory_embedding_provider,
             llm_provider=build_memory_llm_provider(config.memory.llm),
             segmentation=config.memory.segmentation,
+        )
+        memory_retrieval = MemoryRetrievalService(
+            store=store,
+            embedding_provider=memory_embedding_provider,
+            config=config.memory.retrieval,
         )
         memory_scheduler = MemoryEventScheduler(memory_builder)
         bus.add_callback(memory_scheduler.handle_event)
@@ -153,6 +161,7 @@ def create_app(config: Config, bus: EventBus, store=None) -> FastAPI:
     app.state.segmenter = segmenter
     app.state.semantic_enricher = semantic_enricher
     app.state.memory_scheduler = memory_scheduler
+    app.state.memory_retrieval = memory_retrieval
 
     # 1. Health check (first, for systemd probes)
     from ctxpress.web.routes import register_health_routes

@@ -1,0 +1,323 @@
+"""Coarse-to-fine MemoryEvent retrieval."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+
+from ctxpress.config import MemoryRetrievalConfig
+from ctxpress.memory.embeddings import (
+    EmbeddingProvider,
+    cosine_similarity,
+    make_embedding_record,
+    text_sha256,
+)
+from ctxpress.memory.models import BoundaryAnchor, EmbeddingRecord, EventSummary, MemoryEvent
+from ctxpress.retrieval.models import (
+    AnchorHit,
+    CandidateSet,
+    RetrievalTrace,
+    RetrievedMemoryEvent,
+)
+
+
+@dataclass(frozen=True)
+class _CandidateScore:
+    event: MemoryEvent
+    score_context: float
+    score_summary: float
+    generating_anchor_ids: tuple[str, ...]
+    expansion_distance: int
+
+
+class MemoryRetrievalService:
+    """Retrieve relevant MemoryEvents for the current canonical user message."""
+
+    def __init__(
+        self,
+        *,
+        store,
+        embedding_provider: EmbeddingProvider,
+        config: MemoryRetrievalConfig | None = None,
+        clock=None,
+    ) -> None:
+        self.store = store
+        self.embedding_provider = embedding_provider
+        self.config = config or MemoryRetrievalConfig()
+        self._clock = clock
+
+    async def retrieve(
+        self,
+        *,
+        request_id: str,
+        session_id: str,
+        query_text: str,
+        conversation_id: str | None = None,
+    ) -> CandidateSet:
+        if hasattr(self.store, "flush"):
+            await asyncio.to_thread(self.store.flush)
+
+        query_record = await self._embed_query(query_text)
+        query_hash = query_record.text_hash
+        events = _eligible_events(
+            self.store.list_memory_events(session_id) if hasattr(self.store, "list_memory_events") else (),
+            conversation_id=conversation_id,
+        )
+        if not events:
+            return self._empty_candidates(
+                request_id=request_id,
+                query_hash=query_hash,
+                fallback_reason="memory_event_index_missing",
+            )
+
+        anchor_hits = self._scan_anchors(query_record.vector, events)
+        if anchor_hits:
+            scores = self._expand_and_rerank(query_record.vector, events, anchor_hits)
+            fallback_reason = None
+        else:
+            scores = self._summary_scan(query_record.vector, events)
+            fallback_reason = "anchor_index_missing_summary_scan" if scores else "retrieval_index_missing"
+
+        retrieved = self._rank_scores(scores)
+        trace = RetrievalTrace(
+            query_text_hash=query_hash,
+            query_embedding_model=self.embedding_provider.model_key,
+            anchor_top_k=self.config.anchor_top_k,
+            expansion_window=self.config.expansion_window,
+            fusion_alpha=self.config.fusion_alpha,
+            anchor_hits=tuple(anchor_hits),
+            event_scores=tuple(retrieved),
+            fallback_reason=fallback_reason,
+        )
+        return CandidateSet(
+            request_id=request_id,
+            query_text_hash=query_hash,
+            query_embedding_model=self.embedding_provider.model_key,
+            retrieved_events=tuple(retrieved),
+            candidate_cards=(),
+            retrieval_trace=trace,
+            metadata={
+                "source": "es_mem_coarse_to_fine",
+                "session_id": session_id,
+                "conversation_id": conversation_id,
+                "card_projection": "deferred_to_phase_5",
+            },
+        )
+
+    async def _embed_query(self, query_text: str) -> EmbeddingRecord:
+        vector = (await self.embedding_provider.embed([query_text]))[0]
+        record = make_embedding_record(
+            text=query_text,
+            vector=vector,
+            provider=self.embedding_provider.provider,
+            model=self.embedding_provider.model,
+        )
+        if hasattr(self.store, "get_embedding_record"):
+            existing = self.store.get_embedding_record(record.embedding_ref)
+            if isinstance(existing, EmbeddingRecord):
+                return existing
+        if hasattr(self.store, "write_embedding_record"):
+            self.store.write_embedding_record(record)
+        return record
+
+    def _scan_anchors(
+        self,
+        query_vector: Sequence[float],
+        events: Sequence[MemoryEvent],
+    ) -> list[AnchorHit]:
+        hits: list[AnchorHit] = []
+        for event in events:
+            anchor = self._anchor_for_event(event)
+            if anchor is None:
+                continue
+            vector = self._embedding_vector(anchor.embedding_ref)
+            if not vector:
+                continue
+            hits.append(
+                AnchorHit(
+                    boundary_anchor_id=anchor.boundary_anchor_id,
+                    from_event_id=anchor.from_event_id,
+                    to_event_id=anchor.to_event_id,
+                    score_boundary=_similarity(query_vector, vector),
+                )
+            )
+        hits.sort(key=lambda hit: (-hit.score_boundary, hit.boundary_anchor_id))
+        return hits[: self.config.anchor_top_k]
+
+    def _expand_and_rerank(
+        self,
+        query_vector: Sequence[float],
+        events: Sequence[MemoryEvent],
+        anchor_hits: Sequence[AnchorHit],
+    ) -> list[_CandidateScore]:
+        event_by_id = {event.event_id: event for event in events}
+        event_index_by_id = {event.event_id: event.event_index for event in events}
+        active: dict[str, dict[str, object]] = {}
+        for hit in anchor_hits:
+            anchor_event = event_by_id.get(hit.to_event_id)
+            if anchor_event is None:
+                continue
+            anchor_index = anchor_event.event_index
+            for event in events:
+                distance = abs(event.event_index - anchor_index)
+                if distance > self.config.expansion_window:
+                    continue
+                state = active.setdefault(
+                    event.event_id,
+                    {
+                        "score_context": 0.0,
+                        "generating_anchor_ids": [],
+                        "expansion_distance": distance,
+                    },
+                )
+                if hit.score_boundary > float(state["score_context"]):
+                    state["score_context"] = hit.score_boundary
+                if distance < int(state["expansion_distance"]):
+                    state["expansion_distance"] = distance
+                anchor_ids = state["generating_anchor_ids"]
+                if isinstance(anchor_ids, list) and hit.boundary_anchor_id not in anchor_ids:
+                    anchor_ids.append(hit.boundary_anchor_id)
+
+        scores: list[_CandidateScore] = []
+        for event_id, state in active.items():
+            event = event_by_id[event_id]
+            scores.append(
+                _CandidateScore(
+                    event=event,
+                    score_context=float(state["score_context"]),
+                    score_summary=self._summary_score(query_vector, event),
+                    generating_anchor_ids=tuple(str(v) for v in state["generating_anchor_ids"]),
+                    expansion_distance=int(state["expansion_distance"]),
+                )
+            )
+        scores.sort(key=lambda score: event_index_by_id.get(score.event.event_id, 0))
+        return scores
+
+    def _summary_scan(
+        self,
+        query_vector: Sequence[float],
+        events: Sequence[MemoryEvent],
+    ) -> list[_CandidateScore]:
+        scores: list[_CandidateScore] = []
+        for event in events:
+            score_summary = self._summary_score(query_vector, event)
+            if score_summary <= 0.0:
+                continue
+            scores.append(
+                _CandidateScore(
+                    event=event,
+                    score_context=0.0,
+                    score_summary=score_summary,
+                    generating_anchor_ids=(),
+                    expansion_distance=0,
+                )
+            )
+        return scores
+
+    def _rank_scores(self, scores: Sequence[_CandidateScore]) -> list[RetrievedMemoryEvent]:
+        rows: list[tuple[float, _CandidateScore]] = []
+        for score in scores:
+            event_score = (
+                self.config.fusion_alpha * score.score_summary
+                + (1.0 - self.config.fusion_alpha) * score.score_context
+            )
+            rows.append((event_score, score))
+        rows.sort(
+            key=lambda row: (
+                -row[0],
+                row[1].expansion_distance,
+                row[1].event.event_index,
+                row[1].event.event_id,
+            )
+        )
+        retrieved: list[RetrievedMemoryEvent] = []
+        for rank, (event_score, score) in enumerate(rows[: self.config.event_top_k], start=1):
+            retrieved.append(
+                RetrievedMemoryEvent(
+                    event_id=score.event.event_id,
+                    rank=rank,
+                    event_score=event_score,
+                    score_boundary=score.score_context,
+                    score_summary=score.score_summary,
+                    generating_anchor_ids=score.generating_anchor_ids,
+                    expansion_distance=score.expansion_distance,
+                )
+            )
+        return retrieved
+
+    def _summary_score(self, query_vector: Sequence[float], event: MemoryEvent) -> float:
+        summary = self._summary_for_event(event)
+        if summary is None:
+            return 0.0
+        vector = self._embedding_vector(summary.embedding_ref)
+        if not vector:
+            return 0.0
+        return _similarity(query_vector, vector)
+
+    def _anchor_for_event(self, event: MemoryEvent) -> BoundaryAnchor | None:
+        if not event.boundary_anchor_id or not hasattr(self.store, "get_boundary_anchor"):
+            return None
+        anchor = self.store.get_boundary_anchor(event.boundary_anchor_id)
+        return anchor if isinstance(anchor, BoundaryAnchor) else None
+
+    def _summary_for_event(self, event: MemoryEvent) -> EventSummary | None:
+        if not event.summary_id or not hasattr(self.store, "get_event_summary"):
+            return None
+        summary = self.store.get_event_summary(event.summary_id)
+        return summary if isinstance(summary, EventSummary) else None
+
+    def _embedding_vector(self, embedding_ref: str | None) -> tuple[float, ...]:
+        if not embedding_ref or not hasattr(self.store, "get_embedding_record"):
+            return ()
+        record = self.store.get_embedding_record(embedding_ref)
+        if not isinstance(record, EmbeddingRecord):
+            return ()
+        return record.vector
+
+    def _empty_candidates(
+        self,
+        *,
+        request_id: str,
+        query_hash: str,
+        fallback_reason: str,
+    ) -> CandidateSet:
+        trace = RetrievalTrace(
+            query_text_hash=query_hash,
+            query_embedding_model=self.embedding_provider.model_key,
+            anchor_top_k=self.config.anchor_top_k,
+            expansion_window=self.config.expansion_window,
+            fusion_alpha=self.config.fusion_alpha,
+            fallback_reason=fallback_reason,
+        )
+        return CandidateSet(
+            request_id=request_id,
+            query_text_hash=query_hash,
+            query_embedding_model=self.embedding_provider.model_key,
+            retrieved_events=(),
+            candidate_cards=(),
+            retrieval_trace=trace,
+            metadata={"source": "es_mem_coarse_to_fine"},
+        )
+
+
+def _eligible_events(
+    events: Iterable[MemoryEvent],
+    *,
+    conversation_id: str | None,
+) -> tuple[MemoryEvent, ...]:
+    active = [event for event in events if event.lifecycle_state == "active"]
+    if conversation_id is None:
+        return tuple(active)
+    exact = [event for event in active if event.conversation_id == conversation_id]
+    if exact:
+        return tuple(exact)
+    return tuple(event for event in active if event.conversation_id is None)
+
+
+def _similarity(left: Sequence[float], right: Sequence[float]) -> float:
+    return max(0.0, cosine_similarity(left, right))
+
+
+def query_text_hash(text: str) -> str:
+    return text_sha256(text)
