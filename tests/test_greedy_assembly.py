@@ -1,0 +1,266 @@
+from __future__ import annotations
+
+from ctxpress.assembly.compat import assembly_plan_to_recipe_plan
+from ctxpress.assembly.greedy import GreedyAssemblyPlanner, projected_cards_from_dicts
+from ctxpress.assembly.models import AssemblyBudget, CardDepth, CardKind, ProjectedCard
+from ctxpress.recipe.model import AtomId, Depth, Level
+from ctxpress.retrieval.models import CandidateSet, RetrievedMemoryEvent
+
+
+def test_greedy_prefers_full_then_downgrades_under_budget() -> None:
+    cards = (
+        _card(
+            "event:first",
+            "event",
+            score=0.95,
+            rank=1,
+            full_text_ref="raw:first",
+            costs={"full": 60, "summary": 20, "preview": 10, "stub": 4, "omit": 0},
+        ),
+        _card(
+            "event:second",
+            "event",
+            score=0.90,
+            rank=2,
+            full_text_ref="raw:second",
+            costs={"full": 70, "summary": 25, "preview": 10, "stub": 4, "omit": 0},
+        ),
+        _card(
+            "tool_cluster:third",
+            "tool_cluster",
+            score=0.80,
+            rank=3,
+            full_text_ref="raw:third",
+            depths=("full", "stub", "omit"),
+            costs={"full": 50, "stub": 8, "omit": 0},
+        ),
+    )
+
+    plan = GreedyAssemblyPlanner().plan_cards(
+        request_id="req-1",
+        cards=cards,
+        budget=AssemblyBudget(context_window=100),
+    )
+
+    assert [(item.card_id, item.depth, item.token_cost) for item in plan.items] == [
+        ("event:first", "full", 60),
+        ("event:second", "summary", 25),
+        ("tool_cluster:third", "stub", 8),
+    ]
+    assert sum(item.token_cost for item in plan.items) == 93
+    assert plan.items[0].placement == "original"
+    assert plan.items[1].placement == "manifest"
+    assert plan.items[2].placement == "manifest"
+    assert plan.decision_trace[1]["attempted_depths"] == ["full", "summary"]
+    assert plan.decision_trace[1]["blocked_depths"][0]["reason"] == "exceeds_remaining_budget"
+
+
+def test_raw_unavailable_full_is_downgraded_to_summary() -> None:
+    card = _card(
+        "event:no-raw",
+        "event",
+        score=0.9,
+        rank=1,
+        full_text_ref=None,
+        costs={"full": 30, "summary": 12, "preview": 6, "stub": 4, "omit": 0},
+    )
+
+    plan = GreedyAssemblyPlanner().plan_cards(
+        request_id="req-2",
+        cards=(card,),
+        budget=AssemblyBudget(context_window=100),
+    )
+
+    assert plan.items[0].depth == "summary"
+    assert plan.decision_trace[0]["blocked_depths"][0] == {
+        "depth": "full",
+        "reason": "full_source_unavailable",
+        "token_cost": 30,
+    }
+
+
+def test_tool_cluster_never_uses_summary_depth() -> None:
+    card = _card(
+        "tool_cluster:read",
+        "tool_cluster",
+        score=0.9,
+        rank=1,
+        full_text_ref="raw:tool",
+        depths=("full", "summary", "stub", "omit"),
+        costs={"full": 80, "summary": 10, "stub": 6, "omit": 0},
+    )
+
+    plan = GreedyAssemblyPlanner().plan_cards(
+        request_id="req-3",
+        cards=(card,),
+        budget=AssemblyBudget(context_window=20),
+    )
+
+    assert plan.items[0].depth == "stub"
+    assert plan.decision_trace[0]["attempted_depths"] == ["full", "stub"]
+    assert all(row["depth"] != "summary" for row in plan.decision_trace[0]["blocked_depths"])
+
+
+def test_candidate_set_to_assembly_plan_preserves_trace_metadata() -> None:
+    card = _card(
+        "source_span:event-1:path",
+        "source_span",
+        score=0.82,
+        rank=1,
+        full_text_ref="source:turn:/messages/0",
+        depths=("full", "preview", "stub", "omit"),
+        costs={"full": 64, "preview": 16, "stub": 8, "omit": 0},
+    )
+    candidate_set = CandidateSet(
+        request_id="req-4",
+        query_text_hash="hash-query",
+        query_embedding_model="test:embed",
+        retrieved_events=(
+            RetrievedMemoryEvent(
+                event_id="event-1",
+                rank=1,
+                event_score=0.82,
+                score_boundary=0.7,
+                score_summary=0.9,
+            ),
+        ),
+        candidate_cards=(card.as_dict(),),
+        metadata={"source": "es_mem_coarse_to_fine", "card_projection": "memory_event_assets_v1"},
+    )
+
+    plan = GreedyAssemblyPlanner().plan_candidate_set(
+        candidate_set,
+        budget=AssemblyBudget(context_window=50),
+    )
+
+    assert plan.plan_id == "assembly:req-4"
+    assert plan.items[0].depth == "preview"
+    assert plan.items[0].placement == "appendix"
+    assert plan.materialization_policy["candidate_set"] == {
+        "query_text_hash": "hash-query",
+        "query_embedding_model": "test:embed",
+        "retrieved_event_count": 1,
+        "candidate_card_count": 1,
+        "source": "es_mem_coarse_to_fine",
+        "card_projection": "memory_event_assets_v1",
+    }
+    assert plan.materialization_policy["validation"] == "deferred_to_phase_7"
+
+
+def test_no_depth_fits_omits_card() -> None:
+    card = _card(
+        "fact:too-large",
+        "fact",
+        score=0.9,
+        rank=1,
+        depths=("full", "stub", "omit"),
+        costs={"full": 30, "stub": 8, "omit": 0},
+    )
+
+    plan = GreedyAssemblyPlanner().plan_cards(
+        request_id="req-5",
+        cards=(card,),
+        budget=AssemblyBudget(context_window=0),
+    )
+
+    assert plan.items[0].depth == "omit"
+    assert plan.items[0].placement == "omit"
+    assert plan.items[0].token_cost == 0
+    assert plan.decision_trace[0]["decision"] == "omitted"
+
+
+def test_projected_card_dicts_round_trip_for_planner_input() -> None:
+    card = _card(
+        "atom:a",
+        "atom",
+        score=0.7,
+        rank=1,
+        depths=("full", "summary", "preview", "metadata", "stub", "omit"),
+        costs={"full": 50, "summary": 20, "preview": 10, "metadata": 5, "stub": 3, "omit": 0},
+        backing_atom_ids=("atom:a",),
+    )
+
+    restored = projected_cards_from_dicts((card.as_dict(),))
+
+    assert restored == (card,)
+
+
+def test_recipe_compat_adapter_uses_backing_atoms_and_reports_skips() -> None:
+    card = _card(
+        "source_span:event-1:file",
+        "source_span",
+        score=0.9,
+        rank=1,
+        full_text_ref="source:file",
+        depths=("full", "preview", "stub", "omit"),
+        costs={"full": 40, "preview": 12, "stub": 4, "omit": 0},
+        backing_atom_ids=("atom:a", "atom:b"),
+    )
+    no_atom_card = _card(
+        "event:no-atoms",
+        "event",
+        score=0.8,
+        rank=2,
+        full_text_ref="raw:event",
+        backing_atom_ids=(),
+    )
+    plan = GreedyAssemblyPlanner().plan_cards(
+        request_id="req-6",
+        cards=(card, no_atom_card),
+        budget=AssemblyBudget(context_window=80, reserved_provider_tokens=10),
+    )
+
+    result = assembly_plan_to_recipe_plan(
+        plan,
+        {card.card_id: card, no_atom_card.card_id: no_atom_card},
+        base_request_id="req-base",
+        session_id="sess",
+        conversation_id="conv",
+    )
+
+    assert len(result.plan.items) == 1
+    recipe_item = result.plan.items[0]
+    assert recipe_item.resolved_atom_ids == (AtomId("atom:a"), AtomId("atom:b"))
+    assert recipe_item.depth == Depth.FULL
+    assert recipe_item.fallback_depth == Depth.PREVIEW
+    assert result.plan.recipe_compat is not None
+    assert result.plan.recipe_compat.block_levels == {
+        AtomId("atom:a"): Level.L3_FULL,
+        AtomId("atom:b"): Level.L3_FULL,
+    }
+    assert result.plan.budget.target_tokens == 70
+    assert result.skipped_items == (
+        {
+            "card_id": "event:no-atoms",
+            "reason": "no_backing_atom_ids",
+            "depth": "summary",
+        },
+    )
+
+
+def _card(
+    card_id: str,
+    kind: CardKind,
+    *,
+    score: float,
+    rank: int,
+    full_text_ref: str | None = "raw:event",
+    depths: tuple[CardDepth, ...] = ("full", "summary", "preview", "stub", "omit"),
+    costs: dict[str, int] | None = None,
+    backing_atom_ids: tuple[str, ...] = (),
+) -> ProjectedCard:
+    return ProjectedCard(
+        card_id=card_id,
+        card_kind=kind,
+        origin_event_id=f"event-{rank}",
+        title=card_id,
+        preview_text=f"preview for {card_id}",
+        full_text_ref=full_text_ref,
+        source_refs=(f"source:{card_id}",),
+        backing_atom_ids=backing_atom_ids,
+        available_depths=depths,
+        token_cost_by_depth=costs
+        or {"full": 40, "summary": 12, "preview": 6, "stub": 4, "omit": 0},
+        retrieval_score=score,
+        score_breakdown={"retrieval_rank": rank},
+    )
