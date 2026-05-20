@@ -10,8 +10,8 @@ from ctxpress.memory.models import MemoryEvent, TurnTopicSignal
 from ctxpress.retrieval.models import (
     AnchorHit,
     CandidateSet,
-    RetrievedMemoryEvent,
     RetrievalTrace,
+    RetrievedMemoryEvent,
 )
 
 

@@ -3,8 +3,8 @@
 from ctxpress.retrieval.models import (
     AnchorHit,
     CandidateSet,
-    RetrievedMemoryEvent,
     RetrievalTrace,
+    RetrievedMemoryEvent,
 )
 
 __all__ = [

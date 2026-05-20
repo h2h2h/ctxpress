@@ -12,6 +12,10 @@ from ctxpress.config import (
     HitlConfig,
     HitlTriggerConfig,
     LoggingConfig,
+    MemoryConfig,
+    MemoryEmbeddingConfig,
+    MemoryLLMConfig,
+    MemorySegmentationConfig,
     ModeConfig,
     ObserveConfig,
     PersistConfig,
@@ -177,6 +181,49 @@ class TestSummaryConfigValidation:
             SummaryConfig(timeout_s=0.0)
 
 
+class TestMemoryConfigValidation:
+    def test_default_memory_config_is_disabled_hashing_static(self) -> None:
+        cfg = Config()
+        assert cfg.memory.enabled is False
+        assert cfg.memory.embedding.provider == "hashing"
+        assert cfg.memory.llm.provider == "static"
+
+    def test_memory_enabled_requires_persistence(self) -> None:
+        cfg = Config(memory=MemoryConfig(enabled=True))
+        with pytest.raises(ValueError, match="observe.persist.enabled=true"):
+            validate_persistence_gate(cfg)
+
+    def test_memory_full_config_accepts_deepseek_and_local_embedding(self) -> None:
+        cfg = Config(
+            memory=MemoryConfig(
+                enabled=True,
+                embedding=MemoryEmbeddingConfig(
+                    provider="sentence-transformers",
+                    model="bge-m3",
+                    model_path="/Users/huangzhenghao/Code/Models/bge-m3",
+                ),
+                llm=MemoryLLMConfig(
+                    provider="deepseek",
+                    model="deepseek-v4-flash",
+                    api_key_env="DEEPSEEK_API_KEY",
+                    base_url="https://api.deepseek.com/",
+                ),
+                segmentation=MemorySegmentationConfig(mi_quantile=0.35, boundary_threshold=0.75),
+            ),
+            observe=ObserveConfig(persist=PersistConfig(enabled=True)),
+        )
+
+        validate_persistence_gate(cfg)
+        assert cfg.memory.embedding.model_path == "/Users/huangzhenghao/Code/Models/bge-m3"
+        assert cfg.memory.llm.base_url == "https://api.deepseek.com"
+
+    def test_memory_thresholds_are_validated(self) -> None:
+        with pytest.raises(ValidationError):
+            MemorySegmentationConfig(mi_quantile=0.0)
+        with pytest.raises(ValidationError):
+            MemorySegmentationConfig(boundary_threshold=1.5)
+
+
 class TestHitlConfigValidation:
     def test_trigger_threshold_out_of_range(self) -> None:
         with pytest.raises(ValidationError):
@@ -259,6 +306,32 @@ class TestConfigFromYaml:
         assert cfg.blocks.summarizer.enabled is True
         assert cfg.blocks.summarizer.provider == "deepseek"
         assert cfg.blocks.summarizer.api_key_env == "DEEPSEEK_API_KEY"
+
+    def test_load_memory_yaml(self, tmp_path) -> None:
+        from ctxpress.config import load_config
+
+        p = tmp_path / "cfg.yaml"
+        p.write_text(
+            "observe:\n"
+            "  persist:\n"
+            "    enabled: true\n"
+            "memory:\n"
+            "  enabled: true\n"
+            "  embedding:\n"
+            "    provider: sentence-transformers\n"
+            "    model: bge-m3\n"
+            "    model_path: /Users/huangzhenghao/Code/Models/bge-m3\n"
+            "  llm:\n"
+            "    provider: deepseek\n"
+            "    model: deepseek-v4-flash\n"
+            "    api_key_env: DEEPSEEK_API_KEY\n"
+            "    base_url: https://api.deepseek.com\n"
+        )
+        cfg = load_config(p)
+        validate_persistence_gate(cfg)
+        assert cfg.memory.enabled is True
+        assert cfg.memory.llm.provider == "deepseek"
+        assert cfg.memory.embedding.provider == "sentence-transformers"
 
     def test_load_auto_l2_yaml(self, tmp_path) -> None:
         from ctxpress.config import load_config

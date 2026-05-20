@@ -132,6 +132,99 @@ class BlocksConfig(BaseModel):
     human_feedback: HumanFeedbackConfig = Field(default_factory=HumanFeedbackConfig)
 
 
+class MemoryEmbeddingConfig(BaseModel):
+    provider: Literal["hashing", "sentence-transformers"] = "hashing"
+    model: str = "hashing-embedding-v1"
+    model_path: str | None = None
+    dim: int = 128
+    normalize: bool = True
+
+    @field_validator("model_path")
+    @classmethod
+    def _strip_model_path(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        stripped = v.strip()
+        if not stripped:
+            raise ValueError("model_path must not be empty")
+        return stripped
+
+    @field_validator("dim")
+    @classmethod
+    def _positive_dim(cls, v: int) -> int:
+        if v <= 0:
+            raise ValueError(f"dim must be positive, got {v}")
+        return v
+
+
+class MemoryLLMConfig(BaseModel):
+    provider: Literal["static", "openai-compatible", "deepseek"] = "static"
+    model: str = "static-memory-v1"
+    api_key_env: str | None = None
+    base_url: str | None = None
+    timeout_s: float = 30.0
+    max_concurrent: int = 2
+
+    @field_validator("base_url")
+    @classmethod
+    def _strip_base_url(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        stripped = v.rstrip("/")
+        if not stripped:
+            raise ValueError("base_url must not be empty")
+        return stripped
+
+    @field_validator("timeout_s")
+    @classmethod
+    def _positive_timeout(cls, v: float) -> float:
+        if v <= 0.0:
+            raise ValueError(f"timeout_s must be positive, got {v}")
+        return v
+
+    @field_validator("max_concurrent")
+    @classmethod
+    def _positive_concurrency(cls, v: int) -> int:
+        if v <= 0:
+            raise ValueError(f"max_concurrent must be positive, got {v}")
+        return v
+
+
+class MemorySegmentationConfig(BaseModel):
+    mi_quantile: float = 0.35
+    boundary_threshold: float = 0.75
+    max_prompt_chars: int = 6000
+
+    @field_validator("mi_quantile", "boundary_threshold")
+    @classmethod
+    def _probability_range(cls, v: float) -> float:
+        if not (0.0 < v <= 1.0):
+            raise ValueError(f"value must be in (0, 1], got {v}")
+        return v
+
+    @field_validator("max_prompt_chars")
+    @classmethod
+    def _positive_prompt_chars(cls, v: int) -> int:
+        if v <= 0:
+            raise ValueError(f"max_prompt_chars must be positive, got {v}")
+        return v
+
+
+class MemoryConfig(BaseModel):
+    enabled: bool = False
+    run_after_turns: int = 2
+    embedding: MemoryEmbeddingConfig = Field(default_factory=MemoryEmbeddingConfig)
+    llm: MemoryLLMConfig = Field(default_factory=MemoryLLMConfig)
+    segmentation: MemorySegmentationConfig = Field(default_factory=MemorySegmentationConfig)
+
+    @field_validator("run_after_turns")
+    @classmethod
+    def _positive_run_after_turns(cls, v: int) -> int:
+        if v <= 0:
+            raise ValueError(f"run_after_turns must be positive, got {v}")
+        return v
+
+
 class ModeConfig(BaseModel):
     default: Literal["transparent", "auto", "hitl"] = "transparent"
 
@@ -223,6 +316,7 @@ class Config(BaseModel):
     observe: ObserveConfig = Field(default_factory=ObserveConfig)
     context_window: ContextWindowConfig = Field(default_factory=ContextWindowConfig)
     blocks: BlocksConfig = Field(default_factory=BlocksConfig)
+    memory: MemoryConfig = Field(default_factory=MemoryConfig)
     mode: ModeConfig = Field(default_factory=ModeConfig)
     auto: AutoConfig = Field(default_factory=AutoConfig)
     hitl: HitlConfig = Field(default_factory=HitlConfig)
@@ -231,7 +325,12 @@ class Config(BaseModel):
 
 
 def validate_persistence_gate(cfg: Config) -> None:
-    needs_persist = cfg.mode.default in ("auto", "hitl") or cfg.auto.enabled or cfg.hitl.enabled
+    needs_persist = (
+        cfg.mode.default in ("auto", "hitl")
+        or cfg.auto.enabled
+        or cfg.hitl.enabled
+        or cfg.memory.enabled
+    )
     if needs_persist and not cfg.observe.persist.enabled:
         raise ValueError(
             "auto/hitl requires observe.persist.enabled=true so original "

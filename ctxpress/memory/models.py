@@ -19,6 +19,22 @@ SummaryStatus = Literal["pending", "ready", "fallback", "stale", "failed"]
 
 
 @dataclass(frozen=True)
+class EmbeddingRecord:
+    embedding_ref: str
+    provider: str
+    model: str
+    dims: int
+    vector: tuple[float, ...] = ()
+    text_hash: str = ""
+    created_at: float = 0.0
+
+    def as_dict(self) -> JsonDict:
+        data = dataclasses.asdict(self)
+        data["vector"] = list(self.vector)
+        return data
+
+
+@dataclass(frozen=True)
 class CanonicalTurn:
     turn_id: str
     session_id: str

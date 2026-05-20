@@ -36,7 +36,7 @@ from ctxpress.store.memory import MemoryStore
 
 _log = logging.getLogger(__name__)
 
-_CURRENT_VERSION = 7
+_CURRENT_VERSION = 8
 
 _SCHEMA_V1 = """\
 CREATE TABLE IF NOT EXISTS _schema_version (
@@ -608,6 +608,21 @@ CREATE INDEX IF NOT EXISTS idx_raw_event_context_refs_event
     ON raw_event_context_refs(event_id);
 """
 
+_SCHEMA_V8_MIGRATION = """\
+CREATE TABLE IF NOT EXISTS embedding_records (
+    embedding_ref TEXT PRIMARY KEY,
+    provider      TEXT NOT NULL,
+    model         TEXT NOT NULL,
+    dims          INTEGER NOT NULL,
+    vector_json   TEXT NOT NULL,
+    text_hash     TEXT NOT NULL,
+    created_at    REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_embedding_records_text_hash
+    ON embedding_records(text_hash);
+"""
+
 _SECRET_HEADERS = frozenset({"authorization", "x-api-key", "anthropic-api-key", "api-key"})
 
 _KEY_PATTERNS = (
@@ -682,6 +697,12 @@ def _ensure_memory_schema_v7(conn: sqlite3.Connection) -> None:
         "UPDATE canonical_turns SET created_at = timestamp "
         "WHERE created_at IS NULL OR created_at = 0"
     )
+
+
+def _ensure_embedding_schema_v8(conn: sqlite3.Connection) -> None:
+    """Create the embedding record table for MemoryEvent indexes."""
+
+    conn.executescript(_SCHEMA_V8_MIGRATION)
 
 
 class SqliteStore:
@@ -784,6 +805,18 @@ class SqliteStore:
                 f"SELECT turn_id FROM canonical_turns WHERE session_id IN ({placeholders})"
                 ")",
                 session_ids,
+            )
+            self._conn.execute(
+                "DELETE FROM embedding_records WHERE NOT EXISTS ("
+                "  SELECT 1 FROM turn_topic_signals s "
+                "  WHERE s.embedding_ref = embedding_records.embedding_ref"
+                ") AND NOT EXISTS ("
+                "  SELECT 1 FROM boundary_anchors a "
+                "  WHERE a.embedding_ref = embedding_records.embedding_ref"
+                ") AND NOT EXISTS ("
+                "  SELECT 1 FROM event_summaries es "
+                "  WHERE es.embedding_ref = embedding_records.embedding_ref"
+                ")"
             )
             self._conn.execute(
                 f"DELETE FROM summary_artifacts WHERE session_id IN ({placeholders})",
@@ -2079,6 +2112,37 @@ class SqliteStore:
             ).fetchall()
         return [_canonical_turn_from_row(row) for row in rows]
 
+    def write_embedding_record(self, record) -> None:
+        from ctxpress.memory.models import EmbeddingRecord
+
+        if not isinstance(record, EmbeddingRecord):
+            return
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO embedding_records "
+                "(embedding_ref, provider, model, dims, vector_json, text_hash, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    record.embedding_ref,
+                    record.provider,
+                    record.model,
+                    record.dims,
+                    json.dumps(list(record.vector), ensure_ascii=False),
+                    record.text_hash,
+                    record.created_at,
+                ),
+            )
+            self._conn.commit()
+
+    def get_embedding_record(self, embedding_ref: str):
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT embedding_ref, provider, model, dims, vector_json, text_hash, "
+                "created_at FROM embedding_records WHERE embedding_ref = ?",
+                (embedding_ref,),
+            ).fetchone()
+        return _embedding_record_from_row(row) if row else None
+
     def write_turn_topic_signal(self, signal) -> None:
         from ctxpress.memory.models import TurnTopicSignal
 
@@ -2408,8 +2472,10 @@ class SqliteStore:
             conn.executescript(_SCHEMA_V5_MIGRATION)
             conn.executescript(_SCHEMA_V6_MIGRATION)
             conn.executescript(_SCHEMA_V7_MIGRATION)
+            conn.executescript(_SCHEMA_V8_MIGRATION)
             _ensure_segment_schema_v6(conn)
             _ensure_memory_schema_v7(conn)
+            _ensure_embedding_schema_v8(conn)
             conn.execute(
                 "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
                 (_CURRENT_VERSION, _now()),
@@ -2423,8 +2489,10 @@ class SqliteStore:
             conn.executescript(_SCHEMA_V5_MIGRATION)
             conn.executescript(_SCHEMA_V6_MIGRATION)
             conn.executescript(_SCHEMA_V7_MIGRATION)
+            conn.executescript(_SCHEMA_V8_MIGRATION)
             _ensure_segment_schema_v6(conn)
             _ensure_memory_schema_v7(conn)
+            _ensure_embedding_schema_v8(conn)
             conn.execute(
                 "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
                 (_CURRENT_VERSION, _now()),
@@ -2437,8 +2505,10 @@ class SqliteStore:
             conn.executescript(_SCHEMA_V5_MIGRATION)
             conn.executescript(_SCHEMA_V6_MIGRATION)
             conn.executescript(_SCHEMA_V7_MIGRATION)
+            conn.executescript(_SCHEMA_V8_MIGRATION)
             _ensure_segment_schema_v6(conn)
             _ensure_memory_schema_v7(conn)
+            _ensure_embedding_schema_v8(conn)
             conn.execute(
                 "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
                 (_CURRENT_VERSION, _now()),
@@ -2448,8 +2518,10 @@ class SqliteStore:
         elif version == 5:
             conn.executescript(_SCHEMA_V6_MIGRATION)
             conn.executescript(_SCHEMA_V7_MIGRATION)
+            conn.executescript(_SCHEMA_V8_MIGRATION)
             _ensure_segment_schema_v6(conn)
             _ensure_memory_schema_v7(conn)
+            _ensure_embedding_schema_v8(conn)
             conn.execute(
                 "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
                 (_CURRENT_VERSION, _now()),
@@ -2458,8 +2530,21 @@ class SqliteStore:
             conn.commit()
         elif version == 6:
             conn.executescript(_SCHEMA_V7_MIGRATION)
+            conn.executescript(_SCHEMA_V8_MIGRATION)
             _ensure_segment_schema_v6(conn)
             _ensure_memory_schema_v7(conn)
+            _ensure_embedding_schema_v8(conn)
+            conn.execute(
+                "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
+                (_CURRENT_VERSION, _now()),
+            )
+            conn.execute(f"PRAGMA user_version = {_CURRENT_VERSION}")
+            conn.commit()
+        elif version == 7:
+            conn.executescript(_SCHEMA_V8_MIGRATION)
+            _ensure_segment_schema_v6(conn)
+            _ensure_memory_schema_v7(conn)
+            _ensure_embedding_schema_v8(conn)
             conn.execute(
                 "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
                 (_CURRENT_VERSION, _now()),
@@ -2472,8 +2557,10 @@ class SqliteStore:
             conn.executescript(_SCHEMA_V5_MIGRATION)
             conn.executescript(_SCHEMA_V6_MIGRATION)
             conn.executescript(_SCHEMA_V7_MIGRATION)
+            conn.executescript(_SCHEMA_V8_MIGRATION)
             _ensure_segment_schema_v6(conn)
             _ensure_memory_schema_v7(conn)
+            _ensure_embedding_schema_v8(conn)
             conn.commit()
         elif version < _CURRENT_VERSION:
             raise RuntimeError(
@@ -3002,6 +3089,18 @@ class WriteAheadStore:
     def list_canonical_turns(self, session_id: str) -> list:
         return self._sqlite.list_canonical_turns(session_id)
 
+    def write_embedding_record(self, record) -> None:
+        try:
+            self._sqlite.write_embedding_record(record)
+        except Exception:
+            _log.exception(
+                "sqlite write_embedding_record failed for %s",
+                getattr(record, "embedding_ref", "?"),
+            )
+
+    def get_embedding_record(self, embedding_ref: str):
+        return self._sqlite.get_embedding_record(embedding_ref)
+
     def write_turn_topic_signal(self, signal) -> None:
         try:
             self._sqlite.write_turn_topic_signal(signal)
@@ -3099,11 +3198,14 @@ class WriteAheadStore:
     def delete_sessions(self, session_ids: list[str]) -> None:
         if not session_ids:
             return
+        self.flush()
+        self._sqlite.delete_sessions(session_ids)
+        self._mem.delete_sessions(session_ids)
+
+    def flush(self) -> None:
         barrier = Semaphore(0)
         self._queue.put(("__barrier__", barrier))
         barrier.acquire()
-        self._sqlite.delete_sessions(session_ids)
-        self._mem.delete_sessions(session_ids)
 
     def _writer_loop(self) -> None:
         while True:
@@ -3254,6 +3356,24 @@ def _json_list(raw: str | None) -> tuple[str, ...]:
     return tuple(str(item) for item in parsed)
 
 
+def _json_number_list(raw: str | None) -> tuple[float, ...]:
+    if not raw:
+        return ()
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return ()
+    if not isinstance(parsed, list):
+        return ()
+    out = []
+    for item in parsed:
+        try:
+            out.append(float(item))
+        except (TypeError, ValueError):
+            continue
+    return tuple(out)
+
+
 def _canonical_turn_from_row(row):
     from ctxpress.memory.models import CanonicalTurn
 
@@ -3272,6 +3392,20 @@ def _canonical_turn_from_row(row):
         content_hash=row[11] or "",
         metadata=_json_obj(row[12]),
         created_at=float(row[13] or 0.0),
+    )
+
+
+def _embedding_record_from_row(row):
+    from ctxpress.memory.models import EmbeddingRecord
+
+    return EmbeddingRecord(
+        embedding_ref=row[0],
+        provider=row[1],
+        model=row[2],
+        dims=int(row[3]),
+        vector=tuple(float(item) for item in _json_number_list(row[4])),
+        text_hash=row[5],
+        created_at=float(row[6] or 0.0),
     )
 
 

@@ -1,0 +1,842 @@
+"""ES-Mem-style MemoryEvent construction from canonical turns."""
+
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import logging
+import re
+import time
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from ctxpress.config import MemorySegmentationConfig
+from ctxpress.memory.embeddings import (
+    EmbeddingProvider,
+    gaussian_mutual_information,
+    make_embedding_record,
+    quantile,
+    text_sha256,
+)
+from ctxpress.memory.llm import MemoryLLMProvider, MemoryLLMProviderError
+from ctxpress.memory.models import (
+    BoundaryAnchor,
+    BoundaryCandidate,
+    BoundaryDecision,
+    CanonicalTurn,
+    EmbeddingRecord,
+    EventSummary,
+    MemoryEvent,
+    RawEventContextRef,
+    TurnTopicSignal,
+)
+
+_log = logging.getLogger(__name__)
+
+TOPIC_PROMPT_VERSION = "ctxpress-topic-v1"
+BOUNDARY_PROMPT_VERSION = "ctxpress-boundary-v1"
+SUMMARY_PROMPT_VERSION = "ctxpress-event-summary-v1"
+ANCHOR_PROMPT_VERSION = "ctxpress-boundary-anchor-v1"
+
+_TOKEN_RE = re.compile(r"[\w./#:-]{2,}", re.UNICODE)
+_STOPWORDS = {
+    "the",
+    "and",
+    "for",
+    "with",
+    "that",
+    "this",
+    "from",
+    "into",
+    "ctxpress",
+    "request",
+    "response",
+    "assistant",
+    "user",
+}
+_BOUNDARY_LABELS = {
+    "topic_shift",
+    "intent_shift",
+    "task_shift",
+    "new_task",
+    "new_goal",
+    "different_topic",
+    "boundary",
+    "unrelated",
+    "session_shift",
+}
+_CONTINUATION_LABELS = {
+    "same_topic",
+    "continuation",
+    "direct_resp",
+    "direct_response",
+    "follow_up",
+    "elaboration",
+    "clarification",
+    "same_task",
+}
+
+
+@dataclass(frozen=True)
+class ProcessedSession:
+    session_id: str
+    events: tuple[MemoryEvent, ...]
+    signals: tuple[TurnTopicSignal, ...]
+    candidates: tuple[BoundaryCandidate, ...]
+    decisions: tuple[BoundaryDecision, ...]
+
+
+class MemoryEventBuilder:
+    """Build topic signals, boundary decisions, and MemoryEvents.
+
+    The pipeline is intentionally offline/background-friendly:
+    canonical turns are the input unit; embeddings gate candidate boundaries;
+    LLM calls refine only low-coherence candidates and generate compact event
+    artifacts.
+    """
+
+    def __init__(
+        self,
+        *,
+        store,
+        embedding_provider: EmbeddingProvider,
+        llm_provider: MemoryLLMProvider | None,
+        segmentation: MemorySegmentationConfig | None = None,
+        clock=None,
+    ) -> None:
+        self.store = store
+        self.embedding_provider = embedding_provider
+        self.llm_provider = llm_provider
+        self.segmentation = segmentation or MemorySegmentationConfig()
+        self._clock = clock or time.time
+
+    async def process_turn(self, turn_id: str) -> ProcessedSession | None:
+        if not hasattr(self.store, "get_canonical_turn"):
+            return None
+        turn = self.store.get_canonical_turn(turn_id)
+        if turn is None:
+            return None
+        return await self.process_session(turn.session_id)
+
+    async def process_session(self, session_id: str) -> ProcessedSession:
+        if not _store_supports_memory_events(self.store):
+            return ProcessedSession(session_id, (), (), (), ())
+        turns = tuple(self.store.list_canonical_turns(session_id) or ())
+        if not turns:
+            return ProcessedSession(session_id, (), (), (), ())
+
+        existing_signals = _latest_signal_by_turn(self.store.list_turn_topic_signals(session_id))
+        signals: list[TurnTopicSignal] = []
+        for turn in turns:
+            signal = existing_signals.get(turn.turn_id)
+            if not _signal_matches_turn(signal, turn, self.store):
+                signal = await self._extract_topic_signal(turn)
+                self.store.write_turn_topic_signal(signal)
+            signals.append(signal)
+
+        candidates, decisions, boundary_right_turns = await self._decide_boundaries(
+            session_id=session_id,
+            turns=turns,
+            signals=tuple(signals),
+        )
+        events = await self._write_events(
+            session_id=session_id,
+            turns=turns,
+            boundary_right_turns=boundary_right_turns,
+        )
+        return ProcessedSession(
+            session_id=session_id,
+            events=tuple(events),
+            signals=tuple(signals),
+            candidates=tuple(candidates),
+            decisions=tuple(decisions),
+        )
+
+    async def _extract_topic_signal(self, turn: CanonicalTurn) -> TurnTopicSignal:
+        topic = ""
+        keywords: tuple[str, ...] = ()
+        if _should_use_llm(self.llm_provider):
+            prompt = _render_topic_prompt(turn, self.segmentation.max_prompt_chars)
+            try:
+                data = await self.llm_provider.complete_json(
+                    prompt,
+                    system=(
+                        "Extract compact topic signals for ctxpress memory segmentation. "
+                        "Return only JSON."
+                    ),
+                    max_tokens=220,
+                )
+                topic = _string(data.get("topic"))[:240]
+                keywords = _keywords(data.get("keywords"))
+            except MemoryLLMProviderError:
+                _log.info("topic signal LLM extraction failed; using deterministic fallback")
+                _log.debug("topic signal LLM extraction failed", exc_info=True)
+        if not topic:
+            topic, keywords = _fallback_topic(turn)
+        topic_text = _topic_text(topic, keywords)
+        embedding_ref = await self._embed_and_store(topic_text)
+        return TurnTopicSignal(
+            signal_id=f"signal:{turn.turn_id}",
+            turn_id=turn.turn_id,
+            topic=topic,
+            keywords=keywords,
+            topic_text=topic_text,
+            embedding_ref=embedding_ref,
+            extractor_model=_provider_model_key(self.llm_provider, fallback="deterministic"),
+            prompt_version=TOPIC_PROMPT_VERSION,
+            content_hash=turn.content_hash,
+            created_at=self._clock(),
+        )
+
+    async def _decide_boundaries(
+        self,
+        *,
+        session_id: str,
+        turns: Sequence[CanonicalTurn],
+        signals: Sequence[TurnTopicSignal],
+    ) -> tuple[list[BoundaryCandidate], list[BoundaryDecision], set[str]]:
+        if len(turns) <= 1:
+            return [], [], set()
+
+        vectors = [self._embedding_vector(signal.embedding_ref) for signal in signals]
+        mi_scores = [
+            gaussian_mutual_information(vectors[i - 1], vectors[i])
+            for i in range(1, len(vectors))
+        ]
+        threshold = quantile(mi_scores, self.segmentation.mi_quantile)
+        expected_candidate_ids: set[str] = set()
+        candidates: list[BoundaryCandidate] = []
+        decisions: list[BoundaryDecision] = []
+        boundary_right_turns: set[str] = set()
+
+        for index, mi_score in enumerate(mi_scores, start=1):
+            if mi_score > threshold:
+                continue
+            left = turns[index - 1]
+            right = turns[index]
+            candidate_id = _candidate_id(session_id, left.turn_id, right.turn_id)
+            expected_candidate_ids.add(candidate_id)
+            candidate = BoundaryCandidate(
+                candidate_id=candidate_id,
+                session_id=session_id,
+                left_turn_id=left.turn_id,
+                right_turn_id=right.turn_id,
+                mi_score=mi_score,
+                quantile_threshold=threshold,
+                created_at=self._clock(),
+            )
+            decision = await self._boundary_decision(
+                candidate=candidate,
+                left=left,
+                right=right,
+                left_signal=signals[index - 1],
+                right_signal=signals[index],
+            )
+            candidate = dataclasses.replace(
+                candidate,
+                state="accepted" if decision.accepted else "rejected",
+            )
+            self.store.write_boundary_candidate(candidate)
+            self.store.write_boundary_decision(decision)
+            candidates.append(candidate)
+            decisions.append(decision)
+            if decision.accepted:
+                boundary_right_turns.add(right.turn_id)
+
+        self._supersede_stale_candidates(session_id, expected_candidate_ids)
+        return candidates, decisions, boundary_right_turns
+
+    async def _boundary_decision(
+        self,
+        *,
+        candidate: BoundaryCandidate,
+        left: CanonicalTurn,
+        right: CanonicalTurn,
+        left_signal: TurnTopicSignal,
+        right_signal: TurnTopicSignal,
+    ) -> BoundaryDecision:
+        decision_id = _decision_id(candidate.candidate_id)
+        existing = self.store.get_boundary_decision(decision_id)
+        if existing is not None and existing.prompt_version == BOUNDARY_PROMPT_VERSION:
+            return existing
+
+        high_label = "Same_Topic"
+        high_prob = 0.5
+        low_label = "Continuation"
+        low_prob = 0.5
+        boundary_probability: float | None = None
+
+        if _should_use_llm(self.llm_provider):
+            prompt = _render_boundary_prompt(
+                candidate=candidate,
+                left=left,
+                right=right,
+                left_signal=left_signal,
+                right_signal=right_signal,
+                max_chars=self.segmentation.max_prompt_chars,
+            )
+            try:
+                data = await self.llm_provider.complete_json(
+                    prompt,
+                    system=(
+                        "Classify whether two adjacent canonical turns should be split "
+                        "into separate MemoryEvents. Return only JSON."
+                    ),
+                    max_tokens=260,
+                )
+                high_label = _string(data.get("high_label")) or high_label
+                high_prob = _prob(data.get("high_prob"), high_prob)
+                low_label = _string(data.get("low_label")) or low_label
+                low_prob = _prob(data.get("low_prob"), low_prob)
+                raw_p = data.get("boundary_probability")
+                if raw_p is not None:
+                    boundary_probability = _prob(raw_p, 0.5)
+            except MemoryLLMProviderError:
+                _log.info("boundary LLM refinement failed; using deterministic fallback")
+                _log.debug("boundary LLM refinement failed", exc_info=True)
+
+        if boundary_probability is None:
+            boundary_probability = _boundary_probability(
+                high_label=high_label,
+                high_prob=high_prob,
+                low_label=low_label,
+                low_prob=low_prob,
+                fallback=_fallback_boundary_probability(left_signal, right_signal),
+            )
+        return BoundaryDecision(
+            decision_id=decision_id,
+            candidate_id=candidate.candidate_id,
+            high_label=high_label,
+            high_prob=high_prob,
+            low_label=low_label,
+            low_prob=low_prob,
+            boundary_probability=boundary_probability,
+            accepted=boundary_probability >= self.segmentation.boundary_threshold,
+            model=_provider_model_key(self.llm_provider, fallback="deterministic"),
+            prompt_version=BOUNDARY_PROMPT_VERSION,
+            created_at=self._clock(),
+        )
+
+    async def _write_events(
+        self,
+        *,
+        session_id: str,
+        turns: Sequence[CanonicalTurn],
+        boundary_right_turns: set[str],
+    ) -> list[MemoryEvent]:
+        groups = _event_turn_groups(turns, boundary_right_turns)
+        existing_by_id = {event.event_id: event for event in self.store.list_memory_events(session_id)}
+        events: list[MemoryEvent] = []
+        previous_event_id: str | None = None
+        now = self._clock()
+
+        for index, group in enumerate(groups):
+            event_id = _event_id(session_id, group[0].turn_id)
+            content_hash = _event_content_hash(group)
+            summary = await self._event_summary(event_id, group, content_hash)
+            raw_ref = self._raw_context_ref(event_id, group)
+            anchor = await self._boundary_anchor(
+                event_id=event_id,
+                from_event_id=previous_event_id,
+                group=group,
+                previous_group=groups[index - 1] if index else (),
+            )
+            existing = existing_by_id.get(event_id)
+            event = MemoryEvent(
+                event_id=event_id,
+                session_id=session_id,
+                conversation_id=_first_conversation_id(group),
+                event_index=index,
+                start_turn_id=group[0].turn_id,
+                end_turn_id=group[-1].turn_id,
+                start_ts=group[0].timestamp,
+                end_ts=group[-1].timestamp,
+                status="open" if index == len(groups) - 1 else "closed",
+                lifecycle_state="active",
+                summary_id=summary.summary_id,
+                boundary_anchor_id=anchor.boundary_anchor_id,
+                raw_context_ref_id=raw_ref.raw_context_ref_id,
+                created_at=existing.created_at if existing is not None else now,
+                updated_at=now,
+            )
+            self.store.write_event_summary(summary)
+            self.store.write_raw_event_context_ref(raw_ref)
+            self.store.write_boundary_anchor(anchor)
+            self.store.write_memory_event(event, turn_ids=tuple(turn.turn_id for turn in group))
+            events.append(event)
+            previous_event_id = event_id
+
+        active_ids = {event.event_id for event in events}
+        for old in existing_by_id.values():
+            if old.event_id in active_ids or old.lifecycle_state != "active":
+                continue
+            self.store.write_memory_event(
+                dataclasses.replace(
+                    old,
+                    status="superseded",
+                    lifecycle_state="archived",
+                    updated_at=now,
+                )
+            )
+        return events
+
+    async def _event_summary(
+        self,
+        event_id: str,
+        turns: Sequence[CanonicalTurn],
+        content_hash: str,
+    ) -> EventSummary:
+        summary_id = _summary_id(event_id)
+        existing = self.store.get_event_summary(summary_id)
+        if existing is not None and existing.content_hash == content_hash:
+            return existing
+
+        text = ""
+        keywords: tuple[str, ...] = ()
+        if _should_use_llm(self.llm_provider):
+            try:
+                data = await self.llm_provider.complete_json(
+                    _render_summary_prompt(turns, self.segmentation.max_prompt_chars),
+                    system="Summarize a MemoryEvent for retrieval. Return only JSON.",
+                    max_tokens=360,
+                )
+                text = _string(data.get("summary"))[:800]
+                keywords = _keywords(data.get("keywords"))
+            except MemoryLLMProviderError:
+                _log.info("event summary LLM generation failed; using fallback")
+                _log.debug("event summary LLM generation failed", exc_info=True)
+        if not text:
+            text, keywords = _fallback_event_summary(turns)
+        embedding_ref = await self._embed_and_store(_topic_text(text, keywords))
+        return EventSummary(
+            summary_id=summary_id,
+            event_id=event_id,
+            text=text,
+            keywords=keywords,
+            embedding_ref=embedding_ref,
+            summary_status="ready",
+            model=_provider_model_key(self.llm_provider, fallback="deterministic"),
+            prompt_version=SUMMARY_PROMPT_VERSION,
+            content_hash=content_hash,
+            created_at=self._clock(),
+        )
+
+    async def _boundary_anchor(
+        self,
+        *,
+        event_id: str,
+        from_event_id: str | None,
+        group: Sequence[CanonicalTurn],
+        previous_group: Sequence[CanonicalTurn],
+    ) -> BoundaryAnchor:
+        anchor_id = _anchor_id(event_id)
+        existing = self.store.get_boundary_anchor(anchor_id)
+        if existing is not None:
+            return existing
+
+        text = ""
+        if _should_use_llm(self.llm_provider):
+            try:
+                data = await self.llm_provider.complete_json(
+                    _render_anchor_prompt(previous_group, group, self.segmentation.max_prompt_chars),
+                    system="Write a boundary anchor for a MemoryEvent. Return only JSON.",
+                    max_tokens=220,
+                )
+                text = _string(data.get("anchor"))[:400]
+            except MemoryLLMProviderError:
+                _log.info("boundary anchor LLM generation failed; using fallback")
+                _log.debug("boundary anchor LLM generation failed", exc_info=True)
+        if not text:
+            text = _fallback_anchor(previous_group, group)
+        embedding_ref = await self._embed_and_store(text)
+        boundary_turn_ids = _boundary_turn_ids(previous_group, group)
+        return BoundaryAnchor(
+            boundary_anchor_id=anchor_id,
+            from_event_id=from_event_id,
+            to_event_id=event_id,
+            text=text,
+            embedding_ref=embedding_ref,
+            boundary_turn_ids=boundary_turn_ids,
+            model=_provider_model_key(self.llm_provider, fallback="deterministic"),
+            prompt_version=ANCHOR_PROMPT_VERSION,
+            created_at=self._clock(),
+        )
+
+    async def _embed_and_store(self, text: str) -> str:
+        vector = (await self.embedding_provider.embed([text]))[0]
+        record = make_embedding_record(
+            text=text,
+            vector=vector,
+            provider=self.embedding_provider.provider,
+            model=self.embedding_provider.model,
+            created_at=self._clock(),
+        )
+        if hasattr(self.store, "get_embedding_record"):
+            existing = self.store.get_embedding_record(record.embedding_ref)
+            if existing is not None:
+                return existing.embedding_ref
+        self.store.write_embedding_record(record)
+        return record.embedding_ref
+
+    def _embedding_vector(self, embedding_ref: str | None) -> tuple[float, ...]:
+        if not embedding_ref or not hasattr(self.store, "get_embedding_record"):
+            return ()
+        record = self.store.get_embedding_record(embedding_ref)
+        if not isinstance(record, EmbeddingRecord):
+            return ()
+        return record.vector
+
+    def _raw_context_ref(
+        self,
+        event_id: str,
+        turns: Sequence[CanonicalTurn],
+    ) -> RawEventContextRef:
+        source_refs = _dedupe(ref for turn in turns for ref in turn.source_refs)
+        payload_refs = tuple(f"payload:{turn.request_id}" for turn in turns if turn.request_id)
+        return RawEventContextRef(
+            raw_context_ref_id=_raw_context_ref_id(event_id),
+            event_id=event_id,
+            canonical_turn_ids=tuple(turn.turn_id for turn in turns),
+            source_refs=source_refs,
+            payload_refs=payload_refs,
+            created_at=self._clock(),
+        )
+
+    def _supersede_stale_candidates(self, session_id: str, active_ids: set[str]) -> None:
+        for candidate in self.store.list_boundary_candidates(session_id):
+            if candidate.candidate_id in active_ids or candidate.state == "superseded":
+                continue
+            self.store.write_boundary_candidate(dataclasses.replace(candidate, state="superseded"))
+
+
+def _store_supports_memory_events(store) -> bool:
+    return all(
+        hasattr(store, name)
+        for name in (
+            "list_canonical_turns",
+            "write_turn_topic_signal",
+            "list_turn_topic_signals",
+            "write_boundary_candidate",
+            "list_boundary_candidates",
+            "write_boundary_decision",
+            "get_boundary_decision",
+            "write_memory_event",
+            "list_memory_events",
+            "write_boundary_anchor",
+            "get_boundary_anchor",
+            "write_event_summary",
+            "get_event_summary",
+            "write_raw_event_context_ref",
+            "write_embedding_record",
+            "get_embedding_record",
+        )
+    )
+
+
+def _latest_signal_by_turn(signals: Sequence[TurnTopicSignal]) -> dict[str, TurnTopicSignal]:
+    out: dict[str, TurnTopicSignal] = {}
+    for signal in signals:
+        existing = out.get(signal.turn_id)
+        if existing is None or signal.created_at >= existing.created_at:
+            out[signal.turn_id] = signal
+    return out
+
+
+def _signal_matches_turn(
+    signal: TurnTopicSignal | None,
+    turn: CanonicalTurn,
+    store,
+) -> bool:
+    if signal is None or signal.content_hash != turn.content_hash:
+        return False
+    if not signal.embedding_ref or not hasattr(store, "get_embedding_record"):
+        return False
+    return store.get_embedding_record(signal.embedding_ref) is not None
+
+
+def _render_topic_prompt(turn: CanonicalTurn, max_chars: int) -> str:
+    body = _turn_text(turn)
+    return _truncate(
+        "Extract a compact retrieval topic for this canonical turn.\n"
+        'Return JSON: {"topic": "...", "keywords": ["...", "..."]}.\n\n'
+        f"Turn id: {turn.turn_id}\n"
+        f"User:\n{turn.user_text}\n\n"
+        f"Assistant:\n{turn.assistant_text}\n\n"
+        f"Tool outline:\n{turn.tool_outline}\n\n"
+        f"Full canonical text:\n{body}",
+        max_chars,
+    )
+
+
+def _render_boundary_prompt(
+    *,
+    candidate: BoundaryCandidate,
+    left: CanonicalTurn,
+    right: CanonicalTurn,
+    left_signal: TurnTopicSignal,
+    right_signal: TurnTopicSignal,
+    max_chars: int,
+) -> str:
+    return _truncate(
+        "Decide whether the right turn begins a new MemoryEvent.\n"
+        "Use the labels Topic_Shift/New_Task/Different_Topic for boundaries and "
+        "Same_Topic/Direct_Resp/Continuation for continuations.\n"
+        "Return JSON with high_label, high_prob, low_label, low_prob, and optional "
+        "boundary_probability.\n\n"
+        f"MI score: {candidate.mi_score:.6f}; candidate threshold: "
+        f"{candidate.quantile_threshold:.6f}\n\n"
+        f"Left topic: {left_signal.topic}; keywords={list(left_signal.keywords)}\n"
+        f"Left turn:\n{_turn_text(left)}\n\n"
+        f"Right topic: {right_signal.topic}; keywords={list(right_signal.keywords)}\n"
+        f"Right turn:\n{_turn_text(right)}",
+        max_chars,
+    )
+
+
+def _render_summary_prompt(turns: Sequence[CanonicalTurn], max_chars: int) -> str:
+    lines = [
+        "Summarize this MemoryEvent for future semantic retrieval.",
+        'Return JSON: {"summary": "...", "keywords": ["...", "..."]}.',
+        "",
+    ]
+    lines.extend(_numbered_turns(turns))
+    return _truncate("\n".join(lines), max_chars)
+
+
+def _render_anchor_prompt(
+    previous_group: Sequence[CanonicalTurn],
+    group: Sequence[CanonicalTurn],
+    max_chars: int,
+) -> str:
+    lines = [
+        "Write a short boundary anchor explaining why this MemoryEvent starts here.",
+        'Return JSON: {"anchor": "..."}.',
+        "",
+        "Previous event tail:",
+        *(_numbered_turns(previous_group[-2:]) if previous_group else ["(session start)"]),
+        "",
+        "New event head:",
+        *_numbered_turns(group[:2]),
+    ]
+    return _truncate("\n".join(lines), max_chars)
+
+
+def _numbered_turns(turns: Sequence[CanonicalTurn]) -> list[str]:
+    out: list[str] = []
+    for turn in turns:
+        out.append(f"Turn {turn.turn_index} ({turn.turn_id}):")
+        out.append(_turn_text(turn))
+        out.append("")
+    return out
+
+
+def _turn_text(turn: CanonicalTurn) -> str:
+    parts = []
+    if turn.user_text:
+        parts.append(f"User: {turn.user_text}")
+    if turn.assistant_text:
+        parts.append(f"Assistant: {turn.assistant_text}")
+    if turn.tool_outline:
+        parts.append(f"Tools: {turn.tool_outline}")
+    return "\n".join(parts).strip()
+
+
+def _fallback_topic(turn: CanonicalTurn) -> tuple[str, tuple[str, ...]]:
+    text = _turn_text(turn)
+    keywords = _top_keywords(text, limit=8)
+    topic = turn.user_text.strip() or turn.assistant_text.strip() or "canonical turn"
+    return _truncate(topic.replace("\n", " "), 200), keywords
+
+
+def _fallback_event_summary(turns: Sequence[CanonicalTurn]) -> tuple[str, tuple[str, ...]]:
+    text = " ".join(_turn_text(turn) for turn in turns)
+    keywords = _top_keywords(text, limit=10)
+    head = turns[0].user_text or turns[0].assistant_text or "MemoryEvent"
+    tail = turns[-1].assistant_text or turns[-1].user_text
+    summary = f"{head.strip()} / {tail.strip()}" if tail and tail != head else head.strip()
+    return _truncate(summary.replace("\n", " "), 500), keywords
+
+
+def _fallback_anchor(
+    previous_group: Sequence[CanonicalTurn],
+    group: Sequence[CanonicalTurn],
+) -> str:
+    if not previous_group:
+        return "Session start: " + _truncate(group[0].user_text or group[0].assistant_text, 220)
+    previous = previous_group[-1].user_text or previous_group[-1].assistant_text
+    current = group[0].user_text or group[0].assistant_text
+    return _truncate(f"Boundary from '{previous}' to '{current}'.", 360)
+
+
+def _fallback_boundary_probability(
+    left_signal: TurnTopicSignal,
+    right_signal: TurnTopicSignal,
+) -> float:
+    left = set(_tokens(left_signal.topic_text))
+    right = set(_tokens(right_signal.topic_text))
+    if not left or not right:
+        return 0.5
+    overlap = len(left & right) / max(1, len(left | right))
+    return max(0.0, min(1.0, 1.0 - overlap))
+
+
+def _boundary_probability(
+    *,
+    high_label: str,
+    high_prob: float,
+    low_label: str,
+    low_prob: float,
+    fallback: float,
+) -> float:
+    high = _label_boundary_prob(high_label, high_prob)
+    low = _label_boundary_prob(low_label, low_prob)
+    if high is None and low is None:
+        return fallback
+    scores = [score for score in (high, low) if score is not None]
+    return sum(scores) / len(scores)
+
+
+def _label_boundary_prob(label: str, prob: float) -> float | None:
+    key = label.strip().lower().replace(" ", "_")
+    if key in _BOUNDARY_LABELS:
+        return prob
+    if key in _CONTINUATION_LABELS:
+        return 1.0 - prob
+    return None
+
+
+def _event_turn_groups(
+    turns: Sequence[CanonicalTurn],
+    boundary_right_turns: set[str],
+) -> list[tuple[CanonicalTurn, ...]]:
+    groups: list[list[CanonicalTurn]] = []
+    active: list[CanonicalTurn] = []
+    for turn in turns:
+        if active and turn.turn_id in boundary_right_turns:
+            groups.append(active)
+            active = []
+        active.append(turn)
+    if active:
+        groups.append(active)
+    return [tuple(group) for group in groups]
+
+
+def _topic_text(topic: str, keywords: Sequence[str]) -> str:
+    if keywords:
+        return f"{topic}\nkeywords: {', '.join(keywords)}"
+    return topic
+
+
+def _top_keywords(text: str, *, limit: int) -> tuple[str, ...]:
+    counts: dict[str, int] = {}
+    for token in _tokens(text):
+        if token in _STOPWORDS or token.isdigit():
+            continue
+        counts[token] = counts.get(token, 0) + 1
+    ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    return tuple(token for token, _count in ordered[:limit])
+
+
+def _tokens(text: str) -> list[str]:
+    return [match.group(0).lower() for match in _TOKEN_RE.finditer(text)]
+
+
+def _keywords(raw: Any) -> tuple[str, ...]:
+    if not isinstance(raw, list):
+        return ()
+    values = []
+    seen = set()
+    for item in raw:
+        value = _string(item).strip()
+        key = value.lower()
+        if value and key not in seen:
+            seen.add(key)
+            values.append(value[:80])
+    return tuple(values[:12])
+
+
+def _string(raw: Any) -> str:
+    return raw.strip() if isinstance(raw, str) else ""
+
+
+def _prob(raw: Any, fallback: float) -> float:
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return fallback
+    return min(1.0, max(0.0, value))
+
+
+def _truncate(text: str, max_chars: int) -> str:
+    if len(text) <= max_chars:
+        return text
+    omitted = len(text) - max_chars
+    return text[:max_chars] + f"\n[ctxpress: {omitted} characters omitted]"
+
+
+def _event_content_hash(turns: Sequence[CanonicalTurn]) -> str:
+    raw = "|".join(turn.content_hash or text_sha256(_turn_text(turn)) for turn in turns)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _event_id(session_id: str, start_turn_id: str) -> str:
+    return "event:" + hashlib.sha256(f"{session_id}:{start_turn_id}".encode()).hexdigest()[:18]
+
+
+def _candidate_id(session_id: str, left_turn_id: str, right_turn_id: str) -> str:
+    raw = f"{session_id}:{left_turn_id}:{right_turn_id}"
+    return "bc:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:18]
+
+
+def _decision_id(candidate_id: str) -> str:
+    return "bd:" + hashlib.sha256(candidate_id.encode("utf-8")).hexdigest()[:18]
+
+
+def _summary_id(event_id: str) -> str:
+    return "summary:" + hashlib.sha256(event_id.encode("utf-8")).hexdigest()[:18]
+
+
+def _anchor_id(event_id: str) -> str:
+    return "anchor:" + hashlib.sha256(event_id.encode("utf-8")).hexdigest()[:18]
+
+
+def _raw_context_ref_id(event_id: str) -> str:
+    return "rawctx:" + hashlib.sha256(event_id.encode("utf-8")).hexdigest()[:18]
+
+
+def _boundary_turn_ids(
+    previous_group: Sequence[CanonicalTurn],
+    group: Sequence[CanonicalTurn],
+) -> tuple[str, ...]:
+    if previous_group:
+        return (previous_group[-1].turn_id, group[0].turn_id)
+    return (group[0].turn_id,)
+
+
+def _first_conversation_id(turns: Sequence[CanonicalTurn]) -> str | None:
+    for turn in turns:
+        if turn.conversation_id:
+            return turn.conversation_id
+    return None
+
+
+def _dedupe(values) -> tuple[str, ...]:
+    out = []
+    seen = set()
+    for value in values:
+        if value in seen:
+            continue
+        seen.add(value)
+        out.append(value)
+    return tuple(out)
+
+
+def _provider_model_key(provider: MemoryLLMProvider | None, *, fallback: str) -> str:
+    if provider is None:
+        return fallback
+    return getattr(provider, "model_key", f"{provider.provider}:{provider.model}")
+
+
+def _should_use_llm(provider: MemoryLLMProvider | None) -> bool:
+    return provider is not None and getattr(provider, "provider", "") != "static"

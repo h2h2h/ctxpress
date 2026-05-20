@@ -60,6 +60,7 @@ def create_app(config: Config, bus: EventBus, store=None) -> FastAPI:
     summary_scheduler = None
     segmenter = None
     semantic_enricher = None
+    memory_scheduler = None
     summary_provider = None
     from ctxpress.blocks.summarizer import build_summary_provider
 
@@ -90,6 +91,26 @@ def create_app(config: Config, bus: EventBus, store=None) -> FastAPI:
 
         semantic_enricher = SemanticEnrichmentScheduler(config, summary_provider, store, counter)
         bus.add_callback(semantic_enricher.handle_event)
+    if (
+        config.memory.enabled
+        and store is not None
+        and hasattr(store, "list_canonical_turns")
+        and hasattr(store, "write_memory_event")
+        and hasattr(store, "write_embedding_record")
+    ):
+        from ctxpress.memory.embeddings import build_embedding_provider
+        from ctxpress.memory.llm import build_memory_llm_provider
+        from ctxpress.memory.scheduler import MemoryEventScheduler
+        from ctxpress.memory.segmentation import MemoryEventBuilder
+
+        memory_builder = MemoryEventBuilder(
+            store=store,
+            embedding_provider=build_embedding_provider(config.memory.embedding),
+            llm_provider=build_memory_llm_provider(config.memory.llm),
+            segmentation=config.memory.segmentation,
+        )
+        memory_scheduler = MemoryEventScheduler(memory_builder)
+        bus.add_callback(memory_scheduler.handle_event)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -107,6 +128,9 @@ def create_app(config: Config, bus: EventBus, store=None) -> FastAPI:
             if semantic_enricher is not None:
                 bus.remove_callback(semantic_enricher.handle_event)
                 await semantic_enricher.aclose()
+            if memory_scheduler is not None:
+                bus.remove_callback(memory_scheduler.handle_event)
+                await memory_scheduler.aclose()
 
     app = FastAPI(
         title="ctxpress",
@@ -128,6 +152,7 @@ def create_app(config: Config, bus: EventBus, store=None) -> FastAPI:
     app.state.summary_scheduler = summary_scheduler
     app.state.segmenter = segmenter
     app.state.semantic_enricher = semantic_enricher
+    app.state.memory_scheduler = memory_scheduler
 
     # 1. Health check (first, for systemd probes)
     from ctxpress.web.routes import register_health_routes

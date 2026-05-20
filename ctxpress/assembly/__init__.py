@@ -1,9 +1,9 @@
 """Assembly models and deterministic planning utilities."""
 
 from ctxpress.assembly.models import (
+    AssemblyBudget,
     AssemblyItem,
     AssemblyPlan,
-    AssemblyBudget,
     CardDepth,
     CardKind,
     ProjectedCard,

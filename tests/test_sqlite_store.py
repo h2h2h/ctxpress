@@ -28,6 +28,7 @@ from ctxpress.memory.models import (
     BoundaryCandidate,
     BoundaryDecision,
     CanonicalTurn,
+    EmbeddingRecord,
     EventSummary,
     MemoryEvent,
     RawEventContextRef,
@@ -98,8 +99,8 @@ def store(db_path: Path) -> SqliteStore:
     s.close()
 
 
-def test_fresh_db_creates_v7_schema(store: SqliteStore, db_path: Path) -> None:
-    assert store.user_version() == 7
+def test_fresh_db_creates_v8_schema(store: SqliteStore, db_path: Path) -> None:
+    assert store.user_version() == 8
     assert store.journal_mode().lower() == "wal"
     count = store._conn.execute(
         "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN "
@@ -109,10 +110,11 @@ def test_fresh_db_creates_v7_schema(store: SqliteStore, db_path: Path) -> None:
         "'assembly_items','materialized_payloads','feedback_events','summary_artifacts',"
         "'semantic_candidates','semantic_blocks','saved_recipes','staged_plans','semantic_units',"
         "'turn_topic_signals','memory_events','memory_event_turns','boundary_candidates',"
-        "'boundary_decisions','boundary_anchors','event_summaries','raw_event_context_refs')"
+        "'boundary_decisions','boundary_anchors','event_summaries','raw_event_context_refs',"
+        "'embedding_records')"
     ).fetchone()[0]
-    assert count == 32
-    vrow = store._conn.execute("SELECT version FROM _schema_version WHERE version = 7").fetchone()
+    assert count == 33
+    vrow = store._conn.execute("SELECT version FROM _schema_version WHERE version = 8").fetchone()
     assert vrow is not None
 
 
@@ -223,7 +225,7 @@ def test_fresh_db_segment_tables_exist(store: SqliteStore) -> None:
     assert pk_cols == ["segment_id", "atom_id"]
 
 
-def test_v1_db_migrates_to_v7(db_path: Path) -> None:
+def test_v1_db_migrates_to_v8(db_path: Path) -> None:
     import sqlite3
 
     conn = sqlite3.connect(str(db_path))
@@ -253,7 +255,7 @@ def test_v1_db_migrates_to_v7(db_path: Path) -> None:
     conn.close()
 
     s = SqliteStore(db_path)
-    assert s.user_version() == 7
+    assert s.user_version() == 8
 
     event_count = s._conn.execute("SELECT count(*) FROM events").fetchone()[0]
     assert event_count == 1
@@ -270,12 +272,12 @@ def test_v1_db_migrates_to_v7(db_path: Path) -> None:
     feedback_cols = s._conn.execute("PRAGMA table_info(feedback_events)").fetchall()
     assert len(feedback_cols) > 0, "feedback_events table not created during migration"
 
-    vrow = s._conn.execute("SELECT version FROM _schema_version WHERE version = 7").fetchone()
+    vrow = s._conn.execute("SELECT version FROM _schema_version WHERE version = 8").fetchone()
     assert vrow is not None
     s.close()
 
 
-def test_v2_db_migrates_to_v7_preserves_recipes(db_path: Path) -> None:
+def test_v2_db_migrates_to_v8_preserves_recipes(db_path: Path) -> None:
     import sqlite3
 
     conn = sqlite3.connect(str(db_path))
@@ -313,7 +315,7 @@ def test_v2_db_migrates_to_v7_preserves_recipes(db_path: Path) -> None:
     conn.close()
 
     s = SqliteStore(db_path)
-    assert s.user_version() == 7
+    assert s.user_version() == 8
     recipe_count = s._conn.execute("SELECT count(*) FROM recipes").fetchone()[0]
     assert recipe_count == 1
     summary_cols = s._conn.execute("PRAGMA table_info(summary_cache)").fetchall()
@@ -364,7 +366,7 @@ def test_existing_v3_db_backfills_architecture_contract_tables(db_path: Path) ->
     conn.close()
 
     s = SqliteStore(db_path)
-    assert s.user_version() == 7
+    assert s.user_version() == 8
     assert s._conn.execute("PRAGMA table_info(segments)").fetchall()
     assert s._conn.execute("PRAGMA table_info(segment_atoms)").fetchall()
     assert s._conn.execute("PRAGMA table_info(source_refs)").fetchall()
@@ -388,7 +390,7 @@ def test_existing_v4_db_backfills_m6_feedback_tables(db_path: Path) -> None:
     conn.close()
 
     s = SqliteStore(db_path)
-    assert s.user_version() == 7
+    assert s.user_version() == 8
     assert s._conn.execute("PRAGMA table_info(feedback_events)").fetchall()
     assert s._conn.execute("PRAGMA table_info(summary_artifacts)").fetchall()
     assert s._conn.execute("PRAGMA table_info(semantic_candidates)").fetchall()
@@ -426,7 +428,7 @@ def test_existing_v6_db_backfills_memory_event_tables(db_path: Path) -> None:
     conn.close()
 
     s = SqliteStore(db_path)
-    assert s.user_version() == 7
+    assert s.user_version() == 8
     assert s._conn.execute("PRAGMA table_info(memory_events)").fetchall()
     canonical_cols = {row[1] for row in s._conn.execute("PRAGMA table_info(canonical_turns)")}
     assert "request_id" in canonical_cols
@@ -582,6 +584,15 @@ def test_memory_event_repository_round_trip(store: SqliteStore) -> None:
         content_hash="hash-signal-1",
         created_at=1.1,
     )
+    embedding = EmbeddingRecord(
+        embedding_ref="emb:signal-1",
+        provider="test",
+        model="test-embed",
+        dims=3,
+        vector=(0.1, 0.2, 0.3),
+        text_hash="hash-embedding-1",
+        created_at=1.05,
+    )
     candidate = BoundaryCandidate(
         candidate_id="bc-1",
         session_id="sess-memory",
@@ -654,6 +665,7 @@ def test_memory_event_repository_round_trip(store: SqliteStore) -> None:
 
     store.write_canonical_turn(turn1)
     store.write_canonical_turn(turn2)
+    store.write_embedding_record(embedding)
     store.write_turn_topic_signal(signal)
     store.write_boundary_candidate(candidate)
     store.write_boundary_decision(decision)
@@ -664,6 +676,7 @@ def test_memory_event_repository_round_trip(store: SqliteStore) -> None:
 
     assert store.get_canonical_turn("turn-1") == turn1
     assert store.list_canonical_turns("sess-memory") == [turn1, turn2]
+    assert store.get_embedding_record("emb:signal-1") == embedding
     assert store.get_turn_topic_signal("signal-1") == signal
     assert store.list_turn_topic_signals("sess-memory") == [signal]
     assert store.list_boundary_candidates("sess-memory") == [candidate]
@@ -687,6 +700,15 @@ def test_delete_sessions_cleans_memory_event_artifacts(store: SqliteStore) -> No
         signal_id="signal-delete",
         turn_id="turn-delete",
         topic="delete memory",
+        embedding_ref="emb-delete",
+    )
+    embedding = EmbeddingRecord(
+        embedding_ref="emb-delete",
+        provider="test",
+        model="test-embed",
+        dims=2,
+        vector=(1.0, 0.0),
+        text_hash="hash-delete",
     )
     candidate = BoundaryCandidate(
         candidate_id="bc-delete",
@@ -732,6 +754,7 @@ def test_delete_sessions_cleans_memory_event_artifacts(store: SqliteStore) -> No
     )
 
     store.write_canonical_turn(turn)
+    store.write_embedding_record(embedding)
     store.write_turn_topic_signal(signal)
     store.write_boundary_candidate(candidate)
     store.write_boundary_decision(decision)
@@ -743,6 +766,7 @@ def test_delete_sessions_cleans_memory_event_artifacts(store: SqliteStore) -> No
     store.delete_sessions(["sess-delete-memory"])
 
     assert store.get_canonical_turn("turn-delete") is None
+    assert store.get_embedding_record("emb-delete") is None
     assert store.get_turn_topic_signal("signal-delete") is None
     assert store.list_boundary_candidates("sess-delete-memory") == []
     assert store.get_boundary_decision("bd-delete") is None
@@ -1309,6 +1333,21 @@ def test_write_ahead_store_dual_write(db_path: Path) -> None:
     assert len(mem.list_sessions()) == 1
     assert mem.total_turns() == 1
     assert sqlite.event_count() == 2
+
+    was.close()
+
+
+def test_write_ahead_flush_waits_for_sqlite_queue(db_path: Path) -> None:
+    mem = MemoryStore()
+    sqlite = SqliteStore(db_path)
+    was = WriteAheadStore(mem=mem, sqlite=sqlite, warmup_events=100)
+
+    was.handle(_start("r1", sid="s1"))
+    was.handle(_end("r1"))
+    was.flush()
+
+    assert sqlite.event_count() == 2
+    assert sqlite.get_canonical_turn("r1") is not None
 
     was.close()
 
