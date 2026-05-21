@@ -777,6 +777,82 @@ def test_delete_sessions_cleans_memory_event_artifacts(store: SqliteStore) -> No
     assert store.get_raw_event_context_ref("raw-delete") is None
 
 
+def test_pipeline_trace_record_lists_round_trip(store: SqliteStore) -> None:
+    from dataclasses import replace
+
+    from ctxpress.blocks.grouper import group_atoms
+    from ctxpress.observe.tokens import EstimateCounter
+    from ctxpress.recipe.materializer import materialize_recipe_payload
+    from ctxpress.recipe.model import (
+        AssemblyItem,
+        AssemblyPlan,
+        Depth,
+        Level,
+        Recipe,
+        RecipeMetadata,
+    )
+
+    raw = {
+        "model": "claude-sonnet-4",
+        "system": "You are helpful.",
+        "messages": [{"role": "user", "content": "remember this"}],
+    }
+    counter = EstimateCounter()
+    atoms = group_atoms(raw, "anthropic", "req_trace", "sess_trace", counter)
+    target = atoms[-1]
+    plan = AssemblyPlan(
+        plan_id="assembly:req_trace",
+        request_id="req_trace",
+        base_request_id="req_trace",
+        session_id="sess_trace",
+        conversation_id=None,
+        items=(
+            AssemblyItem(
+                item_id="event:trace",
+                block_id="event:trace",
+                resolved_atom_ids=(target.atom_id,),
+                depth=Depth.SUMMARY,
+                placement="manifest",
+                token_estimate=24,
+            ),
+        ),
+    )
+    recipe = Recipe(
+        recipe_id="recipe:req_trace",
+        request_id="req_trace",
+        conversation_id=None,
+        session_id="sess_trace",
+        base_request_id="req_trace",
+        block_levels={target.atom_id: Level.L3_FULL},
+        metadata=RecipeMetadata(
+            source="auto",
+            proposed_at=1.0,
+            finalized_at=2.0,
+            estimated_tokens_in=24,
+            estimated_tokens_saved=0,
+            apply_status="applied",
+        ),
+    )
+    materialized = replace(
+        materialize_recipe_payload(raw, "anthropic", atoms, recipe, counter),
+        plan_id=plan.plan_id,
+        metadata={
+            "candidate_set": {"candidate_cards": [{"card_id": "event:trace"}]},
+            "assembly_plan": {"plan_id": plan.plan_id, "items": [{"card_id": "event:trace"}]},
+        },
+    )
+
+    store.write_assembly_plan(plan)
+    store.write_materialized_payload(materialized, session_id="sess_trace")
+
+    plans = store.list_assembly_plan_records(request_id="req_trace")
+    payloads = store.list_materialized_payload_records(request_id="req_trace")
+    assert plans[0]["plan_id"] == "assembly:req_trace"
+    assert plans[0]["items"][0]["item_id"] == "event:trace"
+    assert payloads[0]["plan_id"] == "assembly:req_trace"
+    assert payloads[0]["metadata"]["candidate_set"]["candidate_cards"][0]["card_id"] == "event:trace"
+
+
 def test_m6_feedback_artifacts_round_trip(store: SqliteStore) -> None:
     event = FeedbackEvent(
         event_id="fb1",

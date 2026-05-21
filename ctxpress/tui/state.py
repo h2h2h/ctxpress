@@ -894,6 +894,9 @@ class TuiState:
         elif key == "a":
             self.inspector_view = "raw"
             self.screen = "inspector"
+        elif key == "p" and self.screen == "inspector":
+            self.inspector_view = "pipeline"
+            self.screen = "inspector"
         elif key == "enter":
             self.request_action("release")
         elif key == "u":

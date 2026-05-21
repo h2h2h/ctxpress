@@ -322,6 +322,14 @@ def test_inspector_views_render_wire_blocks_rewrite_and_raw() -> None:
     raw = _render_text(state, 120, 32)
     assert "raw_request_unavailable" in raw
 
+    state.dispatch_key("p")
+    pipeline = _render_text(state, 140, 32)
+    assert "pipeline" in pipeline
+    assert "canonicalization" in pipeline
+    assert "retrieval" in pipeline
+    assert "assembly:req_demo_hitl" in pipeline
+    assert "ctxpress_memory_context" not in pipeline
+
 
 def test_inspector_full_messages_labels_rewritten_source() -> None:
     state = TuiState(screen="inspector", inspector_view="blocks")

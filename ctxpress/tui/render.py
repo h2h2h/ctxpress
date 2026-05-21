@@ -721,6 +721,8 @@ def _inspector_panel(state: TuiState) -> Panel:
         _tab("rewrite", view),
         " ",
         _tab("raw", view),
+        " ",
+        _tab("pipeline", view),
     )
     if view == "blocks":
         body = _inspector_blocks(state, inspector)
@@ -728,6 +730,8 @@ def _inspector_panel(state: TuiState) -> Panel:
         body = _inspector_rewrite(inspector)
     elif view == "raw":
         body = _inspector_raw(inspector)
+    elif view == "pipeline":
+        body = _inspector_pipeline(inspector)
     else:
         body = _inspector_wire(inspector)
     meta = Text.assemble(
@@ -1038,6 +1042,112 @@ def _inspector_raw(inspector: dict[str, Any]) -> RenderableType:
     return Group(
         Text("formatted JSON  f or Enter full raw", style=THEME.graph_text),
         Text(_format_raw_payload(raw), style=THEME.main_fg),
+    )
+
+
+def _inspector_pipeline(inspector: dict[str, Any]) -> RenderableType:
+    trace = as_dict(inspector.get("pipeline_trace"))
+    stages = [as_dict(stage) for stage in as_list(trace.get("stages"))]
+    canonical = as_dict(trace.get("canonicalization"))
+    memory = as_dict(trace.get("memory"))
+    retrieval = as_dict(trace.get("retrieval"))
+    assembly = as_dict(trace.get("assembly"))
+    materialization = as_dict(trace.get("materialization"))
+    table = Table(box=box.SIMPLE, expand=True)
+    table.add_column("stage", min_width=12, overflow="ellipsis")
+    table.add_column("status", min_width=10, overflow="ellipsis")
+    table.add_column("detail", ratio=4, overflow="ellipsis")
+    if stages:
+        detail_by_stage = {
+            "canonicalization": _pipeline_canonical_detail(canonical),
+            "memory": _pipeline_memory_detail(memory),
+            "retrieval": _pipeline_retrieval_detail(retrieval),
+            "assembly": _pipeline_assembly_detail(assembly),
+            "materialization": _pipeline_materialization_detail(materialization),
+        }
+        for stage in stages:
+            name = str(stage.get("stage") or "")
+            status = str(stage.get("status") or "")
+            table.add_row(
+                name,
+                status,
+                detail_by_stage.get(name, str(stage.get("reason") or "")),
+                style=_state_color(status),
+            )
+    else:
+        table.add_row("pipeline", "unavailable", "trace missing")
+    selected_cards = [
+        as_dict(item)
+        for item in as_list(assembly.get("items"))
+        if as_dict(item).get("depth") != "omit"
+    ][:5]
+    card_lines = [
+        Text.assemble(
+            _muted("  "),
+            _value(str(card.get("card_id") or ""), THEME.main_fg),
+            _muted("  "),
+            _value(str(card.get("depth") or ""), THEME.context_box),
+            _muted("  "),
+            _value(tokens(card.get("token_cost")), THEME.graph_text),
+        )
+        for card in selected_cards
+    ]
+    return Group(
+        table,
+        _rule(24),
+        Text.assemble(
+            _label("query"),
+            _value(str(retrieval.get("query_text_hash") or "none")[:16], THEME.graph_text),
+            _muted("  cards "),
+            _value(str(retrieval.get("candidate_card_count") or 0), THEME.proc_misc),
+            _muted("  selected "),
+            _value(str(assembly.get("selected_item_count") or 0), THEME.proc_misc),
+        ),
+        *(card_lines or [Text("  no selected assembly cards", style=THEME.graph_text)]),
+    )
+
+
+def _pipeline_canonical_detail(canonical: dict[str, Any]) -> str:
+    return (
+        f"{canonical.get('source') or 'unknown'} "
+        f"refs={len(as_list(canonical.get('source_refs')))} "
+        f"assistant={bool(canonical.get('assistant_text_available'))}"
+    )
+
+
+def _pipeline_memory_detail(memory: dict[str, Any]) -> str:
+    if not bool(memory.get("enabled", True)):
+        return "disabled"
+    return (
+        f"turns={memory.get('completed_turn_count') or 0}/"
+        f"{memory.get('run_after_turns') or 0} "
+        f"events={memory.get('ready_event_count') or 0}/{memory.get('event_count') or 0}"
+    )
+
+
+def _pipeline_retrieval_detail(retrieval: dict[str, Any]) -> str:
+    reason = retrieval.get("fallback_reason") or retrieval.get("reason")
+    suffix = f" fallback={reason}" if reason else ""
+    return (
+        f"events={retrieval.get('retrieved_event_count') or 0} "
+        f"cards={retrieval.get('candidate_card_count') or 0}"
+        f"{suffix}"
+    )
+
+
+def _pipeline_assembly_detail(assembly: dict[str, Any]) -> str:
+    return (
+        f"plan={assembly.get('plan_id') or 'none'} "
+        f"items={assembly.get('selected_item_count') or 0}/{assembly.get('item_count') or 0} "
+        f"tokens={tokens(assembly.get('selected_tokens'))}"
+    )
+
+
+def _pipeline_materialization_detail(materialization: dict[str, Any]) -> str:
+    return (
+        f"payload={materialization.get('materialized_payload_id') or 'none'} "
+        f"tokens={tokens(materialization.get('token_estimate'))} "
+        f"fallback={as_dict(materialization.get('fallback')).get('reason') or 'none'}"
     )
 
 
@@ -2022,7 +2132,7 @@ def _overlay(state: TuiState) -> Panel | None:
         return _panel(
             Text(
                 "Keys: j/k conversations or inspector blocks, ,/. turns, j/k blocks in HITL, tab screen, "
-                "w/b/r/a inspector views, e expand/block detail, Space/f/s/v/m/t edit depth, "
+                "w/b/r/a/p inspector views, e expand/block detail, Space/f/s/v/m/t edit depth, "
                 "PgUp/PgDn page HITL blocks/cards, d full diff, g full gist, m full messages, t full tree, "
                 "z/n Context IDE collections, f full raw, o omit, p pin, P preview, Enter release or expand block, "
                 "E edit summary, C confirm candidate, R reject candidate, "
@@ -2060,7 +2170,7 @@ def _overlay(state: TuiState) -> Panel | None:
     if state.overlay == "view":
         return _panel(
             Text(
-                "Screens: overview, inspector, hitl. Inspector views: wire, blocks, rewrite, raw."
+                "Screens: overview, inspector, hitl. Inspector views: wire, blocks, rewrite, raw, pipeline."
             ),
             title="view menu",
             border_style=THEME.assembly_box,

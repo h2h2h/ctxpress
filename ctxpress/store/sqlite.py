@@ -1281,6 +1281,58 @@ class SqliteStore:
             )
             self._conn.commit()
 
+    def list_assembly_plan_records(
+        self,
+        *,
+        request_id: str | None = None,
+        session_id: str | None = None,
+        limit: int = 10,
+    ) -> list[dict]:
+        clauses: list[str] = []
+        params: list[object] = []
+        if request_id:
+            clauses.append("request_id = ?")
+            params.append(request_id)
+        if session_id:
+            clauses.append("session_id = ?")
+            params.append(session_id)
+        where = " WHERE " + " AND ".join(clauses) if clauses else ""
+        params.append(max(1, int(limit)))
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT plan_json FROM assembly_plans"
+                + where
+                + " ORDER BY created_at DESC LIMIT ?",
+                tuple(params),
+            ).fetchall()
+        return [_json_dict(row[0]) for row in rows]
+
+    def list_materialized_payload_records(
+        self,
+        *,
+        request_id: str | None = None,
+        session_id: str | None = None,
+        limit: int = 10,
+    ) -> list[dict]:
+        clauses: list[str] = []
+        params: list[object] = []
+        if request_id:
+            clauses.append("request_id = ?")
+            params.append(request_id)
+        if session_id:
+            clauses.append("session_id = ?")
+            params.append(session_id)
+        where = " WHERE " + " AND ".join(clauses) if clauses else ""
+        params.append(max(1, int(limit)))
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT metadata_json FROM materialized_payloads"
+                + where
+                + " ORDER BY created_at DESC LIMIT ?",
+                tuple(params),
+            ).fetchall()
+        return [_json_dict(row[0]) for row in rows]
+
     def write_feedback_event(self, event) -> None:
         from ctxpress.feedback.model import FeedbackEvent
 
@@ -2856,6 +2908,32 @@ class WriteAheadStore:
                 getattr(payload, "materialized_payload_id", "?"),
             )
 
+    def list_assembly_plan_records(
+        self,
+        *,
+        request_id: str | None = None,
+        session_id: str | None = None,
+        limit: int = 10,
+    ) -> list[dict]:
+        return self._sqlite.list_assembly_plan_records(
+            request_id=request_id,
+            session_id=session_id,
+            limit=limit,
+        )
+
+    def list_materialized_payload_records(
+        self,
+        *,
+        request_id: str | None = None,
+        session_id: str | None = None,
+        limit: int = 10,
+    ) -> list[dict]:
+        return self._sqlite.list_materialized_payload_records(
+            request_id=request_id,
+            session_id=session_id,
+            limit=limit,
+        )
+
     def write_feedback_event(self, event) -> None:
         try:
             self._sqlite.write_feedback_event(event)
@@ -3268,6 +3346,16 @@ def _serialize_event(event: Event) -> str:
     d = dataclasses.asdict(event)
     d.pop("raw_body", None)
     return json.dumps(d, ensure_ascii=False, default=str)
+
+
+def _json_dict(value: str | bytes | None) -> dict:
+    if not value:
+        return {}
+    try:
+        parsed = json.loads(value)
+    except (TypeError, ValueError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
 
 
 def _usage_json(usage: TokenUsage | None) -> str | None:

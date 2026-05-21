@@ -552,6 +552,168 @@ def test_turn_context_inspector_rewrite_and_block_overlay():
     assert data["rewrite_view"]["changed_blocks"]
 
 
+def test_turn_context_inspector_pipeline_trace_from_materialized_payload():
+    from ctxpress.memory.models import CanonicalTurn, MemoryEvent
+
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+        token_counter={"type": "estimate"},
+        memory={"enabled": True, "run_after_turns": 2},
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    raw = _inspector_rewrite_raw()
+    request_id = "inspect_pipeline"
+    session_id = "sess_pipeline"
+    _emit_turn_with_raw(
+        store, request_id, session_id, raw, fmt="anthropic", model="claude-sonnet-4"
+    )
+    canonical = CanonicalTurn(
+        turn_id=request_id,
+        session_id=session_id,
+        turn_index=2,
+        timestamp=1.0,
+        request_id=request_id,
+        user_text="current request",
+        assistant_text="ok",
+        source_refs=(f"source:{request_id}:/messages/4",),
+        content_hash="hash-canonical",
+    )
+    event = MemoryEvent(
+        event_id="event-pipeline",
+        session_id=session_id,
+        conversation_id=None,
+        event_index=1,
+        start_turn_id="turn-1",
+        end_turn_id="turn-2",
+        status="closed",
+        summary_id="summary-pipeline",
+        boundary_anchor_id="anchor-pipeline",
+        raw_context_ref_id="rawctx-pipeline",
+    )
+    materialized = _pipeline_materialized_record(request_id)
+    store.list_canonical_turns = lambda sid: [canonical] if sid == session_id else []
+    store.list_memory_events = lambda sid: [event] if sid == session_id else []
+    store.list_memory_event_turn_ids = (
+        lambda eid: ("turn-1", "turn-2") if eid == "event-pipeline" else ()
+    )
+    store.list_materialized_payload_records = (
+        lambda request_id=None, session_id=None, limit=10: [materialized]
+    )
+    store.list_assembly_plan_records = lambda request_id=None, session_id=None, limit=10: []
+
+    r = c.get(f"/_api/turns/{request_id}/inspector")
+
+    assert r.status_code == 200
+    trace = r.json()["pipeline_trace"]
+    assert [stage["stage"] for stage in trace["stages"]] == [
+        "canonicalization",
+        "memory",
+        "retrieval",
+        "assembly",
+        "materialization",
+    ]
+    assert trace["canonicalization"]["source"] == "store"
+    assert trace["memory"]["ready_event_count"] == 1
+    assert trace["memory"]["events"][0]["turn_ids"] == ["turn-1", "turn-2"]
+    assert trace["retrieval"]["candidate_card_count"] == 1
+    assert trace["retrieval"]["trace"]["fusion_alpha"] == 0.7
+    assert trace["assembly"]["selected_item_count"] == 1
+    assert trace["assembly"]["items"][0]["depth"] == "summary"
+    assert trace["materialization"]["manifest_plan"]["wrapper"] == "ctxpress_memory_context"
+
+
+def _pipeline_materialized_record(request_id: str) -> dict:
+    assembly_plan = {
+        "plan_id": f"assembly:{request_id}",
+        "request_id": request_id,
+        "mode": "auto",
+        "budget": {"context_window": 12000, "available_tokens": 1000},
+        "items": [
+            {
+                "card_id": "event:pipeline",
+                "card_kind": "event",
+                "depth": "summary",
+                "placement": "manifest",
+                "token_cost": 24,
+                "reason": "selected by greedy budget",
+            },
+            {
+                "card_id": "tool_cluster:pipeline",
+                "card_kind": "tool_cluster",
+                "depth": "omit",
+                "placement": "omit",
+                "token_cost": 0,
+                "reason": "omitted by budget",
+            },
+        ],
+        "decision_trace": [{"card_id": "event:pipeline", "selected_depth": "summary"}],
+    }
+    candidate_set = {
+        "request_id": request_id,
+        "query_text_hash": "hash-query",
+        "query_embedding_model": "hashing:test",
+        "retrieved_events": [
+            {
+                "event_id": "event-pipeline",
+                "rank": 1,
+                "event_score": 0.91,
+                "score_boundary": 0.8,
+                "score_summary": 0.95,
+            }
+        ],
+        "candidate_cards": [
+            {
+                "card_id": "event:pipeline",
+                "card_kind": "event",
+                "origin_event_id": "event-pipeline",
+                "retrieval_score": 0.91,
+                "available_depths": ["full", "summary", "preview", "stub", "omit"],
+            }
+        ],
+        "retrieval_trace": {
+            "query_text_hash": "hash-query",
+            "query_embedding_model": "hashing:test",
+            "anchor_top_k": 10,
+            "expansion_window": 3,
+            "fusion_alpha": 0.7,
+            "fallback_reason": None,
+        },
+    }
+    return {
+        "materialized_payload_id": "mat-pipeline",
+        "plan_id": f"assembly:{request_id}",
+        "request_id": request_id,
+        "provider_format": "anthropic",
+        "payload": {"messages": [{"role": "user", "content": "<ctxpress_memory_context>"}]},
+        "token_estimate": 512,
+        "plan_hash": "sha256:plan:pipeline",
+        "original_payload_hash": "sha256:raw:pipeline",
+        "materialized_payload_hash": "sha256:mat:pipeline",
+        "cache_prefix_hash": None,
+        "changed_paths": ["/messages"],
+        "changed_blocks": ["event:pipeline"],
+        "omitted_refs": [],
+        "diff_summary": {
+            "original_tokens": 500,
+            "materialized_tokens": 512,
+            "estimated_tokens_saved": 0,
+        },
+        "validation": {"status": "ok", "errors": []},
+        "fallback": {"state": "none", "reason": None},
+        "metadata": {
+            "generated_by": "auto_memory",
+            "candidate_set": candidate_set,
+            "assembly_plan": assembly_plan,
+            "manifest_plan": {"wrapper": "ctxpress_memory_context", "sections": []},
+        },
+    }
+
+
 def test_inspector_source_tree_extracts_tool_names():
     tree = _inspector_source_tree_for_json_value(
         [
