@@ -8,6 +8,7 @@ the bus directly — the bus is fire-and-forget, the store is queryable state.
 from __future__ import annotations
 
 import logging
+import time
 from collections import deque
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -59,6 +60,7 @@ class MemoryStore:
         self._total_requests = 0
         self._untracked_requests = 0
         self._raw_bodies: dict[str, dict] = {}
+        self._forwarded_payloads: dict[str, dict] = {}
         self._feedback_events: dict[str, object] = {}
         self._summary_artifacts: dict[str, object] = {}
         self._semantic_candidates: dict[str, object] = {}
@@ -142,6 +144,34 @@ class MemoryStore:
     def get_raw_body(self, request_id: str) -> dict | None:
         return self._raw_bodies.get(request_id)
 
+    def write_forwarded_payload(
+        self,
+        *,
+        request_id: str,
+        session_id: str | None,
+        provider_format: str,
+        payload: object | None,
+        body_bytes: int,
+        payload_hash: str,
+        source: str,
+        created_at: float | None = None,
+    ) -> None:
+        self._forwarded_payloads[request_id] = {
+            "request_id": request_id,
+            "session_id": session_id,
+            "provider_format": provider_format,
+            "payload": payload,
+            "body_bytes": int(body_bytes),
+            "payload_hash": payload_hash,
+            "source": source,
+            "scrubbed": False,
+            "created_at": created_at or time.time(),
+        }
+
+    def get_forwarded_payload(self, request_id: str) -> dict | None:
+        record = self._forwarded_payloads.get(request_id)
+        return dict(record) if record is not None else None
+
     def list_sessions(self) -> list[SessionState]:
         # Most recently active first.
         return sorted(
@@ -174,6 +204,7 @@ class MemoryStore:
         self._sessions.clear()
         self._pending.clear()
         self._raw_bodies.clear()
+        self._forwarded_payloads.clear()
         self._total_requests = 0
         self._untracked_requests = 0
 
@@ -186,6 +217,9 @@ class MemoryStore:
             for t in sess.turns:
                 rid_set.add(t.request_id)
         self._raw_bodies = {k: v for k, v in self._raw_bodies.items() if k not in rid_set}
+        self._forwarded_payloads = {
+            k: v for k, v in self._forwarded_payloads.items() if k not in rid_set
+        }
         session_set = set(session_ids)
         self._feedback_events = _drop_by_session(self._feedback_events, session_set)
         self._summary_artifacts = _drop_by_session(self._summary_artifacts, session_set)

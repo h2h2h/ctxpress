@@ -498,6 +498,47 @@ def test_turn_context_inspector_raw_unavailable_state():
     assert data["block_overlay"]["state"] == "raw_request_unavailable"
 
 
+def test_turn_context_inspector_forwarded_payload_from_record():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    request_id = "r_forwarded"
+    session_id = "s_forwarded"
+    raw = {"model": "claude-sonnet-4", "messages": [{"role": "user", "content": "raw"}]}
+    forwarded = {
+        "model": "claude-sonnet-4",
+        "messages": [{"role": "user", "content": "actual forwarded payload"}],
+    }
+    _emit_turn_with_raw(store, request_id, session_id, raw, fmt="anthropic")
+    store.write_forwarded_payload(
+        request_id=request_id,
+        session_id=session_id,
+        provider_format="anthropic",
+        payload=forwarded,
+        body_bytes=256,
+        payload_hash="sha256:forwarded",
+        source="auto_memory",
+        created_at=12.0,
+    )
+
+    r = c.get(f"/_api/turns/{request_id}/inspector")
+
+    assert r.status_code == 200
+    view = r.json()["forwarded_payload_view"]
+    assert view["state"] == "recorded"
+    assert view["source"] == "auto_memory"
+    assert view["exact"] is True
+    assert view["body_bytes"] == 256
+    assert view["payload_hash"] == "sha256:forwarded"
+    assert view["payload"]["messages"][0]["content"] == "actual forwarded payload"
+
+
 def test_turn_context_inspector_rewrite_and_block_overlay():
     bus = EventBus()
     store = MemoryStore()
@@ -609,7 +650,8 @@ def test_turn_context_inspector_pipeline_trace_from_materialized_payload():
     r = c.get(f"/_api/turns/{request_id}/inspector")
 
     assert r.status_code == 200
-    trace = r.json()["pipeline_trace"]
+    data = r.json()
+    trace = data["pipeline_trace"]
     assert [stage["stage"] for stage in trace["stages"]] == [
         "canonicalization",
         "memory",
@@ -625,6 +667,10 @@ def test_turn_context_inspector_pipeline_trace_from_materialized_payload():
     assert trace["assembly"]["selected_item_count"] == 1
     assert trace["assembly"]["items"][0]["depth"] == "summary"
     assert trace["materialization"]["manifest_plan"]["wrapper"] == "ctxpress_memory_context"
+    forwarded = data["forwarded_payload_view"]
+    assert forwarded["state"] == "recovered"
+    assert forwarded["source"] == "materialized_payload"
+    assert forwarded["payload"]["messages"][0]["content"] == "<ctxpress_memory_context>"
 
 
 def test_turn_context_inspector_reads_assembly_plan_from_fallback_trace():

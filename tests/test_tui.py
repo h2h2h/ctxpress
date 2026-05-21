@@ -297,7 +297,7 @@ def test_arrow_key_reader_maps_left_and_right() -> None:
     assert _decode_escape_sequence("[1;2D") == "left"
 
 
-def test_inspector_views_render_wire_blocks_rewrite_and_raw() -> None:
+def test_inspector_views_render_wire_blocks_rewrite_payload_and_pipeline() -> None:
     source = DemoDataSource()
     state = TuiState(demo=True)
     state.refresh(source)
@@ -384,9 +384,15 @@ def test_inspector_views_render_wire_blocks_rewrite_and_raw() -> None:
     assert "rewrite_unavailable" in rewrite
     assert "fallback_transparent" in rewrite
 
-    state.dispatch_key("a")
-    raw = _render_text(state, 120, 32)
-    assert "raw_request_unavailable" in raw
+    state.dispatch_key("f")
+    payload = _render_text(state, 120, 32)
+    assert "payload" in payload
+    assert "f:forwarded" in payload
+    assert "o:original" in payload
+    assert "d:diff" in payload
+    assert "hash" not in payload
+    assert "source" not in payload
+    assert "ctxpress_memory_context" in payload
 
     state.dispatch_key("p")
     pipeline = _render_text(state, 140, 32)
@@ -395,6 +401,71 @@ def test_inspector_views_render_wire_blocks_rewrite_and_raw() -> None:
     assert "retrieval" in pipeline
     assert "assembly:req_demo_hitl" in pipeline
     assert "ctxpress_memory_context" not in pipeline
+
+
+def test_payload_view_switches_forwarded_original_and_diff() -> None:
+    state = TuiState(screen="inspector", inspector_view="payload")
+    state.snapshot_data = {
+        "overview": {"proxy": {"status": "running"}, "counters": {}, "summary_workers": {}},
+        "context_cache": {"window": {}, "cache": {}, "mix": {}, "outside": {}},
+        "health": {"status": "ok"},
+        "requests": {"requests": [{"request_id": "req_payload"}]},
+        "inspector": {
+            "request_id": "req_payload",
+            "raw_state": "available",
+            "provider_format": "openai-chat",
+            "raw_request": {
+                "model": "gpt-test",
+                "messages": [{"role": "user", "content": "raw user text"}],
+            },
+            "forwarded_payload_view": {
+                "state": "recorded",
+                "source": "auto_memory",
+                "provider_format": "openai-chat",
+                "payload": {
+                    "model": "gpt-test",
+                    "messages": [{"role": "user", "content": "forwarded memory text"}],
+                },
+                "exact": True,
+                "body_bytes": 88,
+                "payload_hash": "sha256:test-forwarded",
+                "created_at": 1.0,
+                "scrubbed": True,
+                "note": None,
+            },
+            "wire_view": {},
+            "block_overlay": {},
+            "rewrite_view": {"rewrite_state": "none"},
+        },
+    }
+
+    forwarded = _render_text(state, 120, 34)
+    assert "f:forwarded" in forwarded
+    assert "o:original" in forwarded
+    assert "d:diff" in forwarded
+    assert "forwarded request JSON" in forwarded
+    assert "forwarded memory text" in forwarded
+
+    state.dispatch_key("o")
+    original = _render_text(state, 120, 34)
+    assert state.inspector_payload_view == "original"
+    assert "original request JSON" in original
+    assert "raw user text" in original
+
+    state.dispatch_key("d")
+    diff = _render_text(state, 120, 44)
+    assert state.inspector_view == "payload_diff"
+    assert "original" in diff
+    assert "forwarded" in diff
+    assert "payload diff" in diff
+    assert "± 01 user" in diff
+
+    state.dispatch_key("enter")
+    expanded = _render_text(state, 120, 44)
+    assert "original detail" in expanded
+    assert "forwarded detail" in expanded
+    assert "raw user text" in expanded
+    assert "forwarded memory" in expanded
 
 
 def test_inspector_full_messages_labels_rewritten_source() -> None:
@@ -738,7 +809,7 @@ def test_client_prefers_backend_selected_pending_request() -> None:
     assert ("GET", "/_api/tui/hitl-review/req_old") not in calls
 
 
-def test_live_raw_view_fetches_full_inspector_raw_payload() -> None:
+def test_live_payload_view_fetches_full_inspector_raw_payload() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
         if path == "/_api/health":
@@ -792,15 +863,16 @@ def test_live_raw_view_fetches_full_inspector_raw_payload() -> None:
     finally:
         client.close()
 
-    state = TuiState(base_url="http://testserver", screen="inspector", inspector_view="raw")
+    state = TuiState(base_url="http://testserver", screen="inspector", inspector_view="payload")
     state.snapshot_data = snapshot
-    raw_view = _render_text(state, 120, 32)
-    assert "formatted JSON" in raw_view
-    assert '"messages": [' in raw_view
-    assert "show live raw payload" in raw_view
-    assert "raw_request_unavailable" not in raw_view
+    payload_view = _render_text(state, 120, 32)
+    assert "payload" in payload_view
+    assert "original request JSON" in payload_view
+    assert '"messages": [' in payload_view
+    assert "show live raw payload" in payload_view
+    assert "raw_request_unavailable" not in payload_view
 
-    state.dispatch_key("f")
+    state.dispatch_key("enter")
     raw_overlay = _render_text(state, 120, 32)
     assert "full raw" in raw_overlay
     assert "v more below" in raw_overlay

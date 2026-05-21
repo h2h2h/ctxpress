@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import hashlib
 import json
 import logging
 import time
@@ -480,6 +481,9 @@ async def _dispatch(
                 upstream=upstream,
                 bus=bus,
                 start_time=start_time,
+                session_id=session_id,
+                store=store,
+                forward_source="transparent",
             )
         return await _forward_buffered(
             request_id=request_id,
@@ -492,6 +496,9 @@ async def _dispatch(
             upstream=upstream,
             bus=bus,
             start_time=start_time,
+            session_id=session_id,
+            store=store,
+            forward_source="transparent",
         )
     except httpx.HTTPError as exc:
         bus.emit(
@@ -1092,6 +1099,9 @@ async def _auto_memory_assemble_and_forward(
                 upstream=upstream,
                 bus=bus,
                 start_time=start_time,
+                session_id=session_id,
+                store=store,
+                forward_source="auto_memory",
             )
         return await _forward_buffered(
             request_id=request_id,
@@ -1104,6 +1114,9 @@ async def _auto_memory_assemble_and_forward(
             upstream=upstream,
             bus=bus,
             start_time=start_time,
+            session_id=session_id,
+            store=store,
+            forward_source="auto_memory",
         )
     except httpx.HTTPError as exc:
         return _make_502(request_id, start_time, bus, exc)
@@ -1303,6 +1316,9 @@ async def _auto_memory_fallback_and_forward(
                 upstream=upstream,
                 bus=bus,
                 start_time=start_time,
+                session_id=session_id,
+                store=store,
+                forward_source="auto_memory_fallback",
             )
         return await _forward_buffered(
             request_id=request_id,
@@ -1315,6 +1331,9 @@ async def _auto_memory_fallback_and_forward(
             upstream=upstream,
             bus=bus,
             start_time=start_time,
+            session_id=session_id,
+            store=store,
+            forward_source="auto_memory_fallback",
         )
     except httpx.HTTPError as exc:
         return _make_502(request_id, start_time, bus, exc)
@@ -1564,6 +1583,9 @@ async def _auto_rewrite_and_forward(
                 upstream=upstream,
                 bus=bus,
                 start_time=start_time,
+                session_id=session_id,
+                store=store,
+                forward_source="auto_rewrite",
             )
         return await _forward_buffered(
             request_id=request_id,
@@ -1576,6 +1598,9 @@ async def _auto_rewrite_and_forward(
             upstream=upstream,
             bus=bus,
             start_time=start_time,
+            session_id=session_id,
+            store=store,
+            forward_source="auto_rewrite",
         )
     except httpx.HTTPError as exc:
         return _make_502(request_id, start_time, bus, exc)
@@ -1609,6 +1634,38 @@ def _record_materialized_payload(payload, store, *, session_id: str) -> None:
             "materialized payload persistence failed for %s",
             getattr(payload, "materialized_payload_id", "?"),
         )
+
+
+def _record_forwarded_payload(
+    store,
+    *,
+    request_id: str,
+    session_id: str,
+    fmt_name: str,
+    body: bytes,
+    source: str,
+) -> None:
+    if store is None or not hasattr(store, "write_forwarded_payload"):
+        return
+    payload = None
+    try:
+        if body.strip():
+            payload = json.loads(body.decode("utf-8"))
+    except Exception:
+        payload = None
+    try:
+        store.write_forwarded_payload(
+            request_id=request_id,
+            session_id=session_id or None,
+            provider_format=fmt_name,
+            payload=payload,
+            body_bytes=len(body),
+            payload_hash="sha256:" + hashlib.sha256(body).hexdigest(),
+            source=source,
+            created_at=time.time(),
+        )
+    except Exception:
+        _log.exception("forwarded payload persistence failed for %s", request_id)
 
 
 def _make_502(request_id: str, start_time: float, bus: EventBus, exc: Exception) -> Response:
@@ -1698,6 +1755,9 @@ async def _hold_and_forward(
                     upstream=upstream,
                     bus=bus,
                     start_time=start_time,
+                    session_id=session_id,
+                    store=store,
+                    forward_source="hitl_review_fallback",
                 )
             return await _forward_buffered(
                 request_id=request_id,
@@ -1710,6 +1770,9 @@ async def _hold_and_forward(
                 upstream=upstream,
                 bus=bus,
                 start_time=start_time,
+                session_id=session_id,
+                store=store,
+                forward_source="hitl_review_fallback",
             )
         except httpx.HTTPError as exc:
             return _make_502(request_id, start_time, bus, exc)
@@ -1804,6 +1867,9 @@ async def _hold_and_forward_buffered(
                 upstream=upstream,
                 bus=bus,
                 start_time=start_time,
+                session_id=review.session_id,
+                store=store,
+                forward_source="hitl_cancelled",
             )
         except httpx.HTTPError as exc:
             return _make_502(request_id, start_time, bus, exc)
@@ -1844,6 +1910,9 @@ async def _hold_and_forward_buffered(
             upstream=upstream,
             bus=bus,
             start_time=start_time,
+            session_id=review.session_id,
+            store=store,
+            forward_source="hitl",
         )
     except httpx.HTTPError as exc:
         return _make_502(request_id, start_time, bus, exc)
@@ -1944,6 +2013,14 @@ async def _hold_and_forward_streaming(
                 effective_body = body_bytes
 
         try:
+            _record_forwarded_payload(
+                store,
+                request_id=request_id,
+                session_id=review.session_id,
+                fmt_name=fmt_name,
+                body=effective_body,
+                source="hitl_streaming",
+            )
             req = upstream.client.build_request(
                 method,
                 url,
@@ -2023,6 +2100,9 @@ async def _forward_buffered(
     upstream: UpstreamClient,
     bus: EventBus,
     start_time: float,
+    session_id: str = "",
+    store: object | None = None,
+    forward_source: str = "forwarder",
 ) -> Response:
     forward_started = stage_started_at()
     log_stage(
@@ -2033,6 +2113,14 @@ async def _forward_buffered(
         fmt=fmt_name,
         stream=False,
         body_bytes=len(body),
+    )
+    _record_forwarded_payload(
+        store,
+        request_id=request_id,
+        session_id=session_id,
+        fmt_name=fmt_name,
+        body=body,
+        source=forward_source,
     )
     resp = await upstream.client.request(method, url, headers=headers, content=body, params=params)
     duration_ms = (time.monotonic() - start_time) * 1000.0
@@ -2097,6 +2185,9 @@ async def _forward_streaming(
     upstream: UpstreamClient,
     bus: EventBus,
     start_time: float,
+    session_id: str = "",
+    store: object | None = None,
+    forward_source: str = "forwarder",
 ) -> StreamingResponse:
     # Use httpx.send(..., stream=True) so we can read status/headers BEFORE
     # returning the StreamingResponse, then drain the body lazily.
@@ -2111,6 +2202,14 @@ async def _forward_streaming(
         body_bytes=len(body),
     )
     req = upstream.client.build_request(method, url, headers=headers, content=body, params=params)
+    _record_forwarded_payload(
+        store,
+        request_id=request_id,
+        session_id=session_id,
+        fmt_name=fmt_name,
+        body=body,
+        source=forward_source,
+    )
     resp = await upstream.client.send(req, stream=True)
 
     out_headers = dict(UpstreamClient.filter_response_headers(resp.headers))

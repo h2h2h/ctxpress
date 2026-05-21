@@ -325,6 +325,7 @@ class TuiState:
     base_url: str = ""
     screen: str = "overview"
     inspector_view: str = "wire"
+    inspector_payload_view: str = "forwarded"
     filter_text: str = ""
     filter_active: bool = False
     overlay: str | None = None
@@ -338,11 +339,13 @@ class TuiState:
     selected_block_index: int = 0
     selected_context_collection_index: int = 0
     selected_inspector_block_index: int = 0
+    selected_payload_diff_index: int = 0
     snapshot_data: Snapshot = field(default_factory=dict)
     hitl_drafts: dict[str, HitlDraftState] = field(default_factory=dict)
     expanded_hitl_blocks: set[str] = field(default_factory=set)
     expanded_context_cards: set[str] = field(default_factory=set)
     expanded_inspector_blocks: set[str] = field(default_factory=set)
+    expanded_payload_diff_rows: set[int] = field(default_factory=set)
     collapsed_turn_nodes: set[str] = field(default_factory=set)
     status: str = ""
     last_error: str = ""
@@ -838,8 +841,27 @@ class TuiState:
             and key in {"g", "m", "t"}
         ):
             self.open_inspector_detail_overlay({"g": "gist", "m": "messages", "t": "tree"}[key])
-        elif self.screen == "inspector" and self.inspector_view == "raw" and key in {"f", "enter"}:
+        elif (
+            self.screen == "inspector"
+            and (
+                (self.inspector_view in {"payload", "raw"} and key == "enter")
+                or (self.inspector_view == "raw" and key == "f")
+            )
+        ):
             self.open_inspector_raw_overlay()
+        elif self.screen == "inspector" and self.inspector_view == "payload" and key in {
+            "f",
+            "o",
+        }:
+            self.inspector_payload_view = {
+                "f": "forwarded",
+                "o": "original",
+            }[key]
+        elif self.screen == "inspector" and self.inspector_view == "payload_diff" and key in {
+            "e",
+            "enter",
+        }:
+            self.toggle_payload_diff_expansion()
         elif key == "e" and self.screen in {"overview", "inspector"}:
             self.toggle_selected_turn_expansion()
         elif key == "v":
@@ -870,6 +892,18 @@ class TuiState:
             self._move_inspector_block(1)
         elif key in {"k", "up"} and self.screen == "inspector" and self.inspector_view == "blocks":
             self._move_inspector_block(-1)
+        elif (
+            key in {"j", "down"}
+            and self.screen == "inspector"
+            and self.inspector_view == "payload_diff"
+        ):
+            self._move_payload_diff_row(1)
+        elif (
+            key in {"k", "up"}
+            and self.screen == "inspector"
+            and self.inspector_view == "payload_diff"
+        ):
+            self._move_payload_diff_row(-1)
         elif key in {".", "]"} and self.screen in {"overview", "inspector"}:
             self._move_turn(1)
         elif key in {",", "["} and self.screen in {"overview", "inspector"}:
@@ -891,8 +925,12 @@ class TuiState:
         elif key == "r":
             self.inspector_view = "rewrite"
             self.screen = "inspector"
-        elif key == "a":
-            self.inspector_view = "raw"
+        elif key in {"f", "a"}:
+            self.inspector_view = "payload"
+            self.inspector_payload_view = "forwarded"
+            self.screen = "inspector"
+        elif key == "d" and self.screen == "inspector":
+            self.inspector_view = "payload_diff"
             self.screen = "inspector"
         elif key == "p" and self.screen == "inspector":
             self.inspector_view = "pipeline"
@@ -1102,6 +1140,29 @@ class TuiState:
             self.expanded_inspector_blocks.add(block_id)
         state = "expanded" if block_id in self.expanded_inspector_blocks else "collapsed"
         self.status = f"{block_id} {state}"
+        return True
+
+    def _move_payload_diff_row(self, delta: int) -> None:
+        count = _payload_diff_row_count(as_dict(self.snapshot_data.get("inspector")))
+        self.selected_payload_diff_index = clamp_index(
+            self.selected_payload_diff_index + delta,
+            count,
+        )
+
+    def toggle_payload_diff_expansion(self) -> bool:
+        count = _payload_diff_row_count(as_dict(self.snapshot_data.get("inspector")))
+        if count <= 0:
+            self.status = "payload diff has no rows"
+            return False
+        self.selected_payload_diff_index = clamp_index(self.selected_payload_diff_index, count)
+        index = self.selected_payload_diff_index
+        if index in self.expanded_payload_diff_rows:
+            self.expanded_payload_diff_rows.remove(index)
+            state = "collapsed"
+        else:
+            self.expanded_payload_diff_rows.add(index)
+            state = "expanded"
+        self.status = f"payload diff row {index + 1} {state}"
         return True
 
     def open_inspector_detail_overlay(self, kind: str) -> bool:
@@ -1696,6 +1757,32 @@ def _action_body_for_state(action: str, state: TuiState) -> JsonDict:
     if action == "stage_plan":
         return {**draft, "plan_id": review.get("plan_id")}
     return draft if action == "release" else {}
+
+
+def _payload_diff_row_count(inspector: JsonDict) -> int:
+    raw = inspector.get("raw_request")
+    forwarded = as_dict(inspector.get("forwarded_payload_view")).get("payload")
+    keys: list[str] = []
+    seen: set[str] = set()
+    for payload in (raw, forwarded):
+        for key in _payload_wire_keys(payload):
+            if key not in seen:
+                seen.add(key)
+                keys.append(key)
+    return len(keys)
+
+
+def _payload_wire_keys(payload: object) -> list[str]:
+    if not isinstance(payload, dict):
+        return []
+    keys: list[str] = []
+    if payload.get("system") is not None:
+        keys.append("system")
+    for index, _tool in enumerate(as_list(payload.get("tools"))):
+        keys.append(f"tool:{index}")
+    for index, _message in enumerate(as_list(payload.get("messages"))):
+        keys.append(f"message:{index}")
+    return keys
 
 
 def _local_context_draft(context: JsonDict, body: JsonDict) -> JsonDict:

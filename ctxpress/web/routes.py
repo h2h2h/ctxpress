@@ -1311,6 +1311,9 @@ def _build_turn_context_inspector(
         "composition": _composition_view_for_turn(turn),
         "block_overlay": _block_overlay_for_turn(turn, raw, store, config, session_id),
         "rewrite_view": _rewrite_view_for_turn(turn, raw, store, config, session_id),
+        "forwarded_payload_view": _forwarded_payload_view_for_turn(
+            turn, raw, store, config, session_id
+        ),
         "pipeline_trace": build_pipeline_trace_for_turn(turn, raw, store, config, session_id),
     }
 
@@ -1544,6 +1547,186 @@ def _rewrite_view_for_turn(
         "changed_blocks": visibility.get("applied_recipe", {}).get("changed_atoms", []),
         "fallback_reason": None,
     }
+
+
+def _forwarded_payload_view_for_turn(
+    turn,
+    raw: dict | None,
+    store,
+    config: Config,
+    session_id: str,
+) -> dict:
+    record = _get_forwarded_payload_record(store, turn.request_id)
+    if record is not None:
+        payload = record.get("payload")
+        return _forwarded_payload_view(
+            state="recorded",
+            source=str(record.get("source") or "forwarder"),
+            provider_format=str(record.get("provider_format") or turn.format),
+            payload=payload if isinstance(payload, dict) else None,
+            exact=True,
+            body_bytes=_safe_int(record.get("body_bytes")),
+            payload_hash=record.get("payload_hash"),
+            created_at=record.get("created_at"),
+            scrubbed=bool(record.get("scrubbed")),
+            note=None,
+        )
+
+    materialized = _latest_materialized_payload_record_for_routes(store, turn.request_id)
+    if materialized is not None and isinstance(materialized.get("payload"), dict):
+        return _forwarded_payload_view(
+            state="recovered",
+            source="materialized_payload",
+            provider_format=str(materialized.get("provider_format") or turn.format),
+            payload=materialized["payload"],
+            exact=True,
+            body_bytes=None,
+            payload_hash=materialized.get("materialized_payload_hash"),
+            created_at=None,
+            scrubbed=True,
+            note="Recovered from materialized payload persistence.",
+        )
+
+    recipe = _get_recipe_for_request(store, turn.request_id)
+    if recipe is not None:
+        materialized_payload = getattr(recipe, "materialized_payload", None)
+        if isinstance(materialized_payload, dict):
+            return _forwarded_payload_view(
+                state="recovered",
+                source="recipe_materialized_payload",
+                provider_format=turn.format,
+                payload=materialized_payload,
+                exact=True,
+                body_bytes=None,
+                payload_hash=None,
+                created_at=getattr(recipe.metadata, "finalized_at", None),
+                scrubbed=True,
+                note="Recovered from finalized HITL materialized payload.",
+            )
+        if recipe.metadata.apply_status == "fallback_transparent" and raw is not None:
+            return _forwarded_payload_view(
+                state="same_as_original",
+                source="fallback_transparent",
+                provider_format=turn.format,
+                payload=raw,
+                exact=True,
+                body_bytes=None,
+                payload_hash=None,
+                created_at=getattr(recipe.metadata, "finalized_at", None),
+                scrubbed=True,
+                note="The original request was forwarded.",
+            )
+        if recipe.metadata.apply_status == "applied" and raw is not None:
+            visibility = _build_rewrite_visibility(turn, raw, store, config, session_id)
+            rewritten = visibility.get("rewritten_request")
+            if isinstance(rewritten, dict):
+                return _forwarded_payload_view(
+                    state="reconstructed",
+                    source="recipe_reconstruction",
+                    provider_format=turn.format,
+                    payload=rewritten,
+                    exact=False,
+                    body_bytes=None,
+                    payload_hash=None,
+                    created_at=getattr(recipe.metadata, "finalized_at", None),
+                    scrubbed=True,
+                    note=(
+                        "Reconstructed from the applied recipe because this turn predates "
+                        "forwarded payload recording."
+                    ),
+                )
+
+    if raw is not None:
+        return _forwarded_payload_view(
+            state="same_as_original",
+            source="raw_request",
+            provider_format=turn.format,
+            payload=raw,
+            exact=True,
+            body_bytes=None,
+            payload_hash=None,
+            created_at=turn.timestamp,
+            scrubbed=True,
+            note="No rewrite trace exists; ctxpress forwarded the original request.",
+        )
+    return {
+        "state": "unavailable",
+        "source": "none",
+        "provider_format": turn.format,
+        "payload": None,
+        "exact": False,
+        "body_bytes": 0,
+        "payload_hash": None,
+        "created_at": None,
+        "scrubbed": False,
+        "note": "No raw or forwarded payload record is available for this turn.",
+    }
+
+
+def _forwarded_payload_view(
+    *,
+    state: str,
+    source: str,
+    provider_format: str,
+    payload: dict | None,
+    exact: bool,
+    body_bytes: int | None,
+    payload_hash: object,
+    created_at: object,
+    scrubbed: bool,
+    note: str | None,
+) -> dict:
+    computed = _payload_bytes_and_hash(payload)
+    return {
+        "state": state,
+        "source": source,
+        "provider_format": provider_format,
+        "payload": payload,
+        "exact": exact,
+        "body_bytes": body_bytes if body_bytes is not None else computed["body_bytes"],
+        "payload_hash": str(payload_hash) if payload_hash else computed["payload_hash"],
+        "created_at": created_at,
+        "scrubbed": scrubbed,
+        "note": note,
+    }
+
+
+def _payload_bytes_and_hash(payload: dict | None) -> dict:
+    if payload is None:
+        return {"body_bytes": 0, "payload_hash": None}
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    return {
+        "body_bytes": len(body),
+        "payload_hash": "sha256:" + hashlib.sha256(body).hexdigest(),
+    }
+
+
+def _safe_int(value: object) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _get_forwarded_payload_record(store, request_id: str) -> dict | None:
+    if store is None or not hasattr(store, "get_forwarded_payload"):
+        return None
+    try:
+        record = store.get_forwarded_payload(request_id)
+    except Exception:
+        return None
+    return record if isinstance(record, dict) else None
+
+
+def _latest_materialized_payload_record_for_routes(store, request_id: str) -> dict | None:
+    if store is None or not hasattr(store, "list_materialized_payload_records"):
+        return None
+    try:
+        rows = store.list_materialized_payload_records(request_id=request_id, limit=1)
+    except Exception:
+        return None
+    row = rows[0] if rows else None
+    return row if isinstance(row, dict) else None
 
 
 def _build_inspector_context(turn, raw: dict | None, analysis=None) -> dict:

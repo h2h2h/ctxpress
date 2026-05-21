@@ -36,7 +36,7 @@ from ctxpress.store.memory import MemoryStore
 
 _log = logging.getLogger(__name__)
 
-_CURRENT_VERSION = 8
+_CURRENT_VERSION = 9
 _JSON_RECORD_COLUMNS = {
     "assembly_plans": "plan_json",
     "materialized_payloads": "metadata_json",
@@ -627,6 +627,25 @@ CREATE INDEX IF NOT EXISTS idx_embedding_records_text_hash
     ON embedding_records(text_hash);
 """
 
+_SCHEMA_V9_MIGRATION = """\
+CREATE TABLE IF NOT EXISTS forwarded_payloads (
+    request_id       TEXT PRIMARY KEY,
+    session_id       TEXT,
+    provider_format  TEXT NOT NULL,
+    payload_json     TEXT,
+    body_bytes       INTEGER NOT NULL,
+    payload_hash     TEXT NOT NULL,
+    source           TEXT NOT NULL,
+    scrubbed         INTEGER NOT NULL DEFAULT 0,
+    created_at       REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_forwarded_payloads_session
+    ON forwarded_payloads(session_id);
+CREATE INDEX IF NOT EXISTS idx_forwarded_payloads_created_at
+    ON forwarded_payloads(created_at);
+"""
+
 _SECRET_HEADERS = frozenset({"authorization", "x-api-key", "anthropic-api-key", "api-key"})
 
 _KEY_PATTERNS = (
@@ -707,6 +726,12 @@ def _ensure_embedding_schema_v8(conn: sqlite3.Connection) -> None:
     """Create the embedding record table for MemoryEvent indexes."""
 
     conn.executescript(_SCHEMA_V8_MIGRATION)
+
+
+def _ensure_forwarded_payload_schema_v9(conn: sqlite3.Connection) -> None:
+    """Create the recorded upstream request payload table."""
+
+    conn.executescript(_SCHEMA_V9_MIGRATION)
 
 
 class SqliteStore:
@@ -868,6 +893,10 @@ class SqliteStore:
                 session_ids,
             )
             self._conn.execute(
+                f"DELETE FROM forwarded_payloads WHERE session_id IN ({placeholders})",
+                session_ids,
+            )
+            self._conn.execute(
                 f"DELETE FROM block_descriptors WHERE block_id IN ("
                 f"SELECT block_id FROM context_blocks WHERE session_id IN ({placeholders})"
                 f")",
@@ -949,6 +978,71 @@ class SqliteStore:
             except Exception:
                 pass
         return None
+
+    def write_forwarded_payload(
+        self,
+        *,
+        request_id: str,
+        session_id: str | None,
+        provider_format: str,
+        payload: object | None,
+        body_bytes: int,
+        payload_hash: str,
+        source: str,
+        created_at: float | None = None,
+    ) -> None:
+        prepared_payload = _scrub_secrets(payload) if self._scrub and payload is not None else payload
+        payload_json = (
+            json.dumps(prepared_payload, ensure_ascii=False, sort_keys=False)
+            if prepared_payload is not None
+            else None
+        )
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO forwarded_payloads "
+                "(request_id, session_id, provider_format, payload_json, body_bytes, "
+                "payload_hash, source, scrubbed, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    request_id,
+                    session_id,
+                    provider_format,
+                    payload_json,
+                    int(body_bytes),
+                    payload_hash,
+                    source,
+                    1 if self._scrub and payload is not None else 0,
+                    created_at or _now(),
+                ),
+            )
+            self._conn.commit()
+
+    def get_forwarded_payload(self, request_id: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT request_id, session_id, provider_format, payload_json, body_bytes, "
+                "payload_hash, source, scrubbed, created_at "
+                "FROM forwarded_payloads WHERE request_id = ?",
+                (request_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        payload = None
+        if row[3]:
+            try:
+                payload = json.loads(row[3])
+            except Exception:
+                payload = None
+        return {
+            "request_id": row[0],
+            "session_id": row[1],
+            "provider_format": row[2],
+            "payload": payload,
+            "body_bytes": row[4],
+            "payload_hash": row[5],
+            "source": row[6],
+            "scrubbed": bool(row[7]),
+            "created_at": row[8],
+        }
 
     def write_recipe(self, recipe) -> None:
         from ctxpress.recipe.model import Recipe
@@ -2535,9 +2629,11 @@ class SqliteStore:
             conn.executescript(_SCHEMA_V6_MIGRATION)
             conn.executescript(_SCHEMA_V7_MIGRATION)
             conn.executescript(_SCHEMA_V8_MIGRATION)
+            conn.executescript(_SCHEMA_V9_MIGRATION)
             _ensure_segment_schema_v6(conn)
             _ensure_memory_schema_v7(conn)
             _ensure_embedding_schema_v8(conn)
+            _ensure_forwarded_payload_schema_v9(conn)
             conn.execute(
                 "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
                 (_CURRENT_VERSION, _now()),
@@ -2552,9 +2648,11 @@ class SqliteStore:
             conn.executescript(_SCHEMA_V6_MIGRATION)
             conn.executescript(_SCHEMA_V7_MIGRATION)
             conn.executescript(_SCHEMA_V8_MIGRATION)
+            conn.executescript(_SCHEMA_V9_MIGRATION)
             _ensure_segment_schema_v6(conn)
             _ensure_memory_schema_v7(conn)
             _ensure_embedding_schema_v8(conn)
+            _ensure_forwarded_payload_schema_v9(conn)
             conn.execute(
                 "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
                 (_CURRENT_VERSION, _now()),
@@ -2568,9 +2666,11 @@ class SqliteStore:
             conn.executescript(_SCHEMA_V6_MIGRATION)
             conn.executescript(_SCHEMA_V7_MIGRATION)
             conn.executescript(_SCHEMA_V8_MIGRATION)
+            conn.executescript(_SCHEMA_V9_MIGRATION)
             _ensure_segment_schema_v6(conn)
             _ensure_memory_schema_v7(conn)
             _ensure_embedding_schema_v8(conn)
+            _ensure_forwarded_payload_schema_v9(conn)
             conn.execute(
                 "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
                 (_CURRENT_VERSION, _now()),
@@ -2581,9 +2681,11 @@ class SqliteStore:
             conn.executescript(_SCHEMA_V6_MIGRATION)
             conn.executescript(_SCHEMA_V7_MIGRATION)
             conn.executescript(_SCHEMA_V8_MIGRATION)
+            conn.executescript(_SCHEMA_V9_MIGRATION)
             _ensure_segment_schema_v6(conn)
             _ensure_memory_schema_v7(conn)
             _ensure_embedding_schema_v8(conn)
+            _ensure_forwarded_payload_schema_v9(conn)
             conn.execute(
                 "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
                 (_CURRENT_VERSION, _now()),
@@ -2593,9 +2695,11 @@ class SqliteStore:
         elif version == 6:
             conn.executescript(_SCHEMA_V7_MIGRATION)
             conn.executescript(_SCHEMA_V8_MIGRATION)
+            conn.executescript(_SCHEMA_V9_MIGRATION)
             _ensure_segment_schema_v6(conn)
             _ensure_memory_schema_v7(conn)
             _ensure_embedding_schema_v8(conn)
+            _ensure_forwarded_payload_schema_v9(conn)
             conn.execute(
                 "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
                 (_CURRENT_VERSION, _now()),
@@ -2604,9 +2708,23 @@ class SqliteStore:
             conn.commit()
         elif version == 7:
             conn.executescript(_SCHEMA_V8_MIGRATION)
+            conn.executescript(_SCHEMA_V9_MIGRATION)
             _ensure_segment_schema_v6(conn)
             _ensure_memory_schema_v7(conn)
             _ensure_embedding_schema_v8(conn)
+            _ensure_forwarded_payload_schema_v9(conn)
+            conn.execute(
+                "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
+                (_CURRENT_VERSION, _now()),
+            )
+            conn.execute(f"PRAGMA user_version = {_CURRENT_VERSION}")
+            conn.commit()
+        elif version == 8:
+            conn.executescript(_SCHEMA_V9_MIGRATION)
+            _ensure_segment_schema_v6(conn)
+            _ensure_memory_schema_v7(conn)
+            _ensure_embedding_schema_v8(conn)
+            _ensure_forwarded_payload_schema_v9(conn)
             conn.execute(
                 "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
                 (_CURRENT_VERSION, _now()),
@@ -2620,9 +2738,11 @@ class SqliteStore:
             conn.executescript(_SCHEMA_V6_MIGRATION)
             conn.executescript(_SCHEMA_V7_MIGRATION)
             conn.executescript(_SCHEMA_V8_MIGRATION)
+            conn.executescript(_SCHEMA_V9_MIGRATION)
             _ensure_segment_schema_v6(conn)
             _ensure_memory_schema_v7(conn)
             _ensure_embedding_schema_v8(conn)
+            _ensure_forwarded_payload_schema_v9(conn)
             conn.commit()
         elif version < _CURRENT_VERSION:
             raise RuntimeError(
@@ -2823,6 +2943,22 @@ class WriteAheadStore:
         if raw is not None:
             return raw
         return self._sqlite.get_raw_request(turn_id)
+
+    def write_forwarded_payload(self, **payload) -> None:
+        self._mem.write_forwarded_payload(**payload)
+        try:
+            self._sqlite.write_forwarded_payload(**payload)
+        except Exception:
+            _log.exception(
+                "sqlite write_forwarded_payload failed for %s",
+                payload.get("request_id", "?"),
+            )
+
+    def get_forwarded_payload(self, request_id: str) -> dict | None:
+        record = self._mem.get_forwarded_payload(request_id)
+        if record is not None:
+            return record
+        return self._sqlite.get_forwarded_payload(request_id)
 
     def write_recipe(self, recipe) -> None:
         try:

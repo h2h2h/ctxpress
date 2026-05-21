@@ -104,6 +104,21 @@ def _footer(state: TuiState) -> Text:
             "z/n collection  j/k card  e detail  s summary  f full  o remove  "
             "P compile  Enter release  ? help  q quit"
         )
+    elif state.screen == "inspector" and state.inspector_view == "payload":
+        shortcuts = (
+            "w wire  b blocks  r rewrite  f forwarded  o original  d diff view  "
+            "p pipeline  Enter full raw  ? help  q quit"
+        )
+    elif state.screen == "inspector" and state.inspector_view == "payload_diff":
+        shortcuts = (
+            "w wire  f payload  d diff  j/k row  e expand  Enter expand  "
+            "p pipeline  ? help  q quit"
+        )
+    elif state.screen == "inspector":
+        shortcuts = (
+            "1 overview  3 hitl  w wire  b blocks  r rewrite  f payload  d diff  "
+            "p pipeline  ? help  q quit"
+        )
     else:
         shortcuts = (
             "1 overview  2 inspector  3 hitl  / filter  h hold  d diff  E summary  "
@@ -711,25 +726,30 @@ def _signals_panel(state: TuiState) -> Panel:
 
 def _inspector_panel(state: TuiState) -> Panel:
     inspector = as_dict(state.snapshot_data.get("inspector"))
-    view = state.inspector_view
+    view = "payload" if state.inspector_view in {"forwarded", "raw"} else state.inspector_view
+    tab_view = "diff" if view == "payload_diff" else view
     tabs = Text.assemble(
         "views ",
-        _tab("wire", view),
+        _tab("wire", tab_view),
         " ",
-        _tab("blocks", view),
+        _tab("blocks", tab_view),
         " ",
-        _tab("rewrite", view),
+        _tab("rewrite", tab_view),
         " ",
-        _tab("raw", view),
+        _tab("payload", tab_view),
         " ",
-        _tab("pipeline", view),
+        _tab("diff", tab_view),
+        " ",
+        _tab("pipeline", tab_view),
     )
     if view == "blocks":
         body = _inspector_blocks(state, inspector)
     elif view == "rewrite":
         body = _inspector_rewrite(inspector)
-    elif view == "raw":
-        body = _inspector_raw(inspector)
+    elif view == "payload":
+        body = _inspector_payload(state, inspector)
+    elif view == "payload_diff":
+        body = _inspector_payload_diff(state, inspector)
     elif view == "pipeline":
         body = _inspector_pipeline(inspector)
     else:
@@ -742,7 +762,11 @@ def _inspector_panel(state: TuiState) -> Panel:
         " format ",
         text(inspector.get("provider_format"), "unknown"),
     )
-    return _panel(Group(tabs, meta, body), title="turn inspector", border_style=THEME.assembly_box)
+    parts: list[RenderableType] = [tabs]
+    if view not in {"payload", "payload_diff"}:
+        parts.append(meta)
+    parts.append(body)
+    return _panel(Group(*parts), title="turn inspector", border_style=THEME.assembly_box)
 
 
 def _inspector_wire(inspector: dict[str, Any]) -> RenderableType:
@@ -1026,23 +1050,266 @@ def _inspector_rewrite(inspector: dict[str, Any]) -> RenderableType:
     return Group(*lines)
 
 
-def _inspector_raw(inspector: dict[str, Any]) -> RenderableType:
+def _inspector_payload(state: TuiState, inspector: dict[str, Any]) -> RenderableType:
     raw = inspector.get("raw_request")
-    raw_state = inspector.get("raw_state")
-    if raw is None and raw_state == "redacted":
-        return Text("redacted", style=THEME.warning_fg)
-    if raw is None and inspector.get("raw_request_error"):
-        error = as_dict(inspector.get("raw_request_error"))
-        return Text(
-            f"store_unavailable {error.get('error') or error.get('code')}",
-            style=THEME.warning_fg,
-        )
-    if raw is None:
-        return Text(str(raw_state or "raw_request_unavailable"), style=THEME.warning_fg)
-    return Group(
-        Text("formatted JSON  f or Enter full raw", style=THEME.graph_text),
-        Text(_format_raw_payload(raw), style=THEME.main_fg),
+    forwarded = as_dict(inspector.get("forwarded_payload_view"))
+    forwarded_payload = forwarded.get("payload")
+    forwarded_state = forwarded.get("state") or "unavailable"
+    has_raw = raw is not None
+    has_forwarded = forwarded_payload is not None
+    can_diff = has_raw and has_forwarded
+    same = (
+        has_raw
+        and has_forwarded
+        and _stable_payload_string(raw) == _stable_payload_string(forwarded_payload)
     )
+    if forwarded_state == "same_as_original" and has_raw:
+        same = True
+    status = "same" if same else "changed" if can_diff else "unknown"
+    requested_view = state.inspector_payload_view
+    effective_view = _effective_payload_view(
+        requested_view,
+        has_forwarded=has_forwarded,
+        has_raw=has_raw,
+        can_diff=can_diff,
+    )
+
+    lines: list[RenderableType] = [
+        Text.assemble(
+            "payload views ",
+            _payload_subtab("forwarded", effective_view, has_forwarded, "f"),
+            " ",
+            _payload_subtab("original", effective_view, has_raw, "o"),
+            " ",
+            _payload_diff_tab(can_diff),
+        ),
+        Text.assemble("payload ", badge(status)),
+    ]
+
+    if not has_raw and not has_forwarded:
+        note = forwarded.get("note") or "payload unavailable"
+        lines.append(Text(str(note), style=THEME.warning_fg))
+    elif effective_view == "forwarded":
+        lines.append(Text("forwarded request JSON", style=f"bold {THEME.warning_fg}"))
+        lines.append(Text(_format_raw_payload(forwarded_payload), style=THEME.main_fg))
+    elif effective_view == "original":
+        lines.append(Text("original request JSON", style=f"bold {THEME.warning_fg}"))
+        lines.append(Text(_format_raw_payload(raw), style=THEME.main_fg))
+    else:
+        lines.extend(_payload_diff_lines(raw, forwarded_payload, same=same))
+    return Group(*lines)
+
+
+def _effective_payload_view(
+    requested: str,
+    *,
+    has_forwarded: bool,
+    has_raw: bool,
+    can_diff: bool,
+) -> str:
+    if requested == "diff" and can_diff:
+        return "diff"
+    if requested == "original" and has_raw:
+        return "original"
+    if requested == "forwarded" and has_forwarded:
+        return "forwarded"
+    if has_forwarded:
+        return "forwarded"
+    if has_raw:
+        return "original"
+    return "forwarded"
+
+
+def _payload_subtab(name: str, active: str, enabled: bool, hotkey: str) -> Text:
+    label = f"{hotkey}:{name}"
+    if name == active:
+        style = f"bold {THEME.selected_fg} on {THEME.selected_bg}"
+    elif enabled:
+        style = THEME.graph_text
+    else:
+        style = THEME.div_line
+    return Text(label, style=style)
+
+
+def _payload_diff_tab(enabled: bool) -> Text:
+    style = THEME.graph_text if enabled else THEME.div_line
+    return Text("d:diff", style=style)
+
+
+def _payload_diff_lines(raw: Any, forwarded_payload: Any, *, same: bool) -> list[RenderableType]:
+    if same:
+        return [Text("forwarded payload is identical to raw request", style=THEME.graph_text)]
+    return [
+        Text("original request JSON", style=f"bold {THEME.warning_fg}"),
+        Text(_format_raw_payload(raw), style=THEME.main_fg),
+        _rule(24),
+        Text("forwarded request JSON", style=f"bold {THEME.warning_fg}"),
+        Text(_format_raw_payload(forwarded_payload), style=THEME.main_fg),
+    ]
+
+
+def _inspector_payload_diff(state: TuiState, inspector: dict[str, Any]) -> RenderableType:
+    raw = inspector.get("raw_request")
+    forwarded = as_dict(inspector.get("forwarded_payload_view")).get("payload")
+    pairs = _payload_diff_pairs(raw, forwarded)
+    if not pairs:
+        return Group(
+            Text("payload diff unavailable", style=THEME.warning_fg),
+            Text("no original or forwarded payload rows", style=THEME.graph_text),
+        )
+
+    selected = max(0, min(state.selected_payload_diff_index, len(pairs) - 1))
+    changed = sum(1 for pair in pairs if pair["state"] != "same")
+    status = "same" if changed == 0 else "changed"
+    grid = Table.grid(expand=True)
+    grid.add_column(ratio=1)
+    grid.add_column(ratio=1)
+    grid.add_row(
+        _payload_diff_column(
+            "original",
+            pairs,
+            side="original",
+            selected=selected,
+            expanded=state.expanded_payload_diff_rows,
+        ),
+        _payload_diff_column(
+            "forwarded",
+            pairs,
+            side="forwarded",
+            selected=selected,
+            expanded=state.expanded_payload_diff_rows,
+        ),
+    )
+    return Group(
+        Text.assemble(
+            "payload diff ",
+            badge(status),
+            "  changed ",
+            str(changed),
+            "/",
+            str(len(pairs)),
+            "  j/k row  e expand",
+        ),
+        grid,
+    )
+
+
+def _payload_diff_column(
+    title: str,
+    pairs: list[dict[str, Any]],
+    *,
+    side: str,
+    selected: int,
+    expanded: set[int],
+) -> RenderableType:
+    table = Table(box=box.SIMPLE, expand=True)
+    table.add_column("kind", overflow="fold")
+    for index, pair in enumerate(pairs):
+        row = as_dict(pair.get(side))
+        change_state = str(pair.get("state") or "same")
+        is_selected = index == selected
+        table.add_row(_payload_diff_kind_cell(row, change_state, side=side, selected=is_selected))
+        if index in expanded:
+            table.add_row(_payload_diff_detail_cell(row, side=side, selected=is_selected))
+    return Group(Text(title, style=f"bold {THEME.warning_fg}"), table)
+
+
+def _payload_diff_kind_cell(
+    row: dict[str, Any],
+    change_state: str,
+    *,
+    side: str,
+    selected: bool,
+) -> Text:
+    marker = {"same": "=", "changed": "±", "added": "+", "removed": "-"}.get(change_state, "?")
+    kind = str(row.get("kind") or "[missing]")
+    label = f"{'>' if selected else ' '} {marker} {kind}"
+    if selected:
+        return Text(label, style=f"bold {THEME.selected_fg} on {THEME.selected_bg}")
+    style = THEME.graph_text
+    if change_state == "changed":
+        style = THEME.warning_fg
+    elif change_state == "added":
+        style = THEME.proc_misc if side == "forwarded" else THEME.div_line
+    elif change_state == "removed":
+        style = THEME.hi_fg if side == "original" else THEME.div_line
+    return Text(label, style=style)
+
+
+def _payload_diff_detail_cell(row: dict[str, Any], *, side: str, selected: bool) -> Text:
+    value = row.get("value") if row else None
+    body = "[missing]" if value is None else clip(_format_raw_payload(value), 900)
+    prefix = f"  {side} detail\n"
+    style = f"{THEME.selected_fg} on {THEME.selected_bg}" if selected else THEME.main_fg
+    return Text(prefix + body, style=style)
+
+
+def _payload_diff_pairs(raw: Any, forwarded: Any) -> list[dict[str, Any]]:
+    original_rows = _payload_wire_rows(raw)
+    forwarded_rows = _payload_wire_rows(forwarded)
+    original_by_key = {row["key"]: row for row in original_rows}
+    forwarded_by_key = {row["key"]: row for row in forwarded_rows}
+    ordered_keys: list[str] = []
+    seen: set[str] = set()
+    for row in (*original_rows, *forwarded_rows):
+        key = str(row.get("key") or "")
+        if key and key not in seen:
+            seen.add(key)
+            ordered_keys.append(key)
+
+    pairs: list[dict[str, Any]] = []
+    for key in ordered_keys:
+        original = original_by_key.get(key)
+        forwarded_row = forwarded_by_key.get(key)
+        if original is None:
+            state = "added"
+        elif forwarded_row is None:
+            state = "removed"
+        elif _stable_payload_string(original.get("value")) == _stable_payload_string(
+            forwarded_row.get("value")
+        ):
+            state = "same"
+        else:
+            state = "changed"
+        pairs.append(
+            {
+                "key": key,
+                "state": state,
+                "original": original,
+                "forwarded": forwarded_row,
+            }
+        )
+    return pairs
+
+
+def _payload_wire_rows(payload: Any) -> list[dict[str, Any]]:
+    if not isinstance(payload, dict):
+        return []
+    rows: list[dict[str, Any]] = []
+    if payload.get("system") is not None:
+        rows.append({"key": "system", "kind": "system", "value": payload.get("system")})
+    for index, tool in enumerate(as_list(payload.get("tools"))):
+        tool_row = as_dict(tool)
+        fn = as_dict(tool_row.get("function"))
+        name = tool_row.get("name") or fn.get("name") or f"#{index + 1}"
+        rows.append(
+            {
+                "key": f"tool:{index}",
+                "kind": f"tool {name}",
+                "value": tool,
+            }
+        )
+    for index, message in enumerate(as_list(payload.get("messages"))):
+        message_row = as_dict(message)
+        role = message_row.get("role") or "message"
+        rows.append(
+            {
+                "key": f"message:{index}",
+                "kind": f"{index + 1:02d} {role}",
+                "value": message,
+            }
+        )
+    return rows
 
 
 def _inspector_pipeline(inspector: dict[str, Any]) -> RenderableType:
@@ -2293,7 +2560,7 @@ def _overlay(state: TuiState) -> Panel | None:
     if state.overlay == "view":
         return _panel(
             Text(
-                "Screens: overview, inspector, hitl. Inspector views: wire, blocks, rewrite, raw, pipeline."
+                "Screens: overview, inspector, hitl. Inspector views: wire, blocks, rewrite, payload, diff, pipeline."
             ),
             title="view menu",
             border_style=THEME.assembly_box,
@@ -2593,6 +2860,10 @@ def _inspector_full_raw_lines(inspector: dict[str, Any]) -> list[tuple[str, str]
 
 def _format_raw_payload(raw: Any) -> str:
     return json.dumps(raw, ensure_ascii=False, indent=2, sort_keys=True, default=str)
+
+
+def _stable_payload_string(raw: Any) -> str:
+    return json.dumps(raw, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
 
 
 def _inspector_full_messages_lines(row: dict[str, Any]) -> list[tuple[str, str]]:

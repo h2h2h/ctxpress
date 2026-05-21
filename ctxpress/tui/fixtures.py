@@ -487,6 +487,31 @@ def demo_snapshot() -> Snapshot:
                 "changed_blocks": ["atom:history:12"],
                 "fallback_reason": "fallback_transparent",
             },
+            "forwarded_payload_view": {
+                "state": "recorded",
+                "source": "auto_memory",
+                "provider_format": "anthropic",
+                "payload": {
+                    "model": "claude-sonnet-4",
+                    "messages": [
+                        {
+                            "role": "user",
+                            "content": [
+                                {
+                                    "type": "text",
+                                    "text": "<ctxpress_memory_context>\nDemo retrieved memory.\n</ctxpress_memory_context>\n\nPlease implement the migration.",
+                                }
+                            ],
+                        }
+                    ],
+                },
+                "exact": True,
+                "body_bytes": 512,
+                "payload_hash": "sha256:demo-forwarded",
+                "created_at": DEMO_TIMESTAMP,
+                "scrubbed": True,
+                "note": None,
+            },
             "raw_request": None,
             "pipeline_trace": {
                 "version": "pipeline_trace_v1",

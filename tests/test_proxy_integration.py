@@ -1547,6 +1547,14 @@ def test_auto_memory_under_turn_threshold_forwards_transparent(upstream_recorder
         assert rec.bodies[-1] == body
         assert b"ctxpress_memory_context" not in rec.bodies[-1]
         assert sqlite._conn.execute("SELECT count(*) FROM materialized_payloads").fetchone()[0] == 0
+        forwarded = sqlite._conn.execute(
+            "SELECT source, body_bytes, payload_hash, payload_json FROM forwarded_payloads"
+        ).fetchone()
+        assert forwarded is not None
+        assert forwarded[0] == "transparent"
+        assert forwarded[1] == len(body)
+        assert forwarded[2].startswith("sha256:")
+        assert json.loads(forwarded[3]) == raw
     finally:
         server.stop()
         server.join(timeout=5.0)
@@ -1622,6 +1630,12 @@ def test_auto_memory_retrieves_assembles_and_forwards_manifest(upstream_recorder
         assert metadata["metadata"]["candidate_set"]["candidate_cards"]
         assert metadata["validation"]["status"] == "ok"
         assert sqlite._conn.execute("SELECT count(*) FROM assembly_plans").fetchone()[0] == 1
+        forwarded = sqlite._conn.execute(
+            "SELECT source, payload_json FROM forwarded_payloads"
+        ).fetchone()
+        assert forwarded is not None
+        assert forwarded[0] == "auto_memory"
+        assert "ctxpress_memory_context" in forwarded[1]
     finally:
         server.stop()
         server.join(timeout=5.0)
