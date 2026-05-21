@@ -17,6 +17,7 @@ from ctxpress.config import MemoryLLMConfig
 _log = logging.getLogger(__name__)
 
 _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.IGNORECASE | re.DOTALL)
+MAX_LOGGED_MEMORY_RESPONSE_CHARS = 4000
 
 
 class MemoryLLMProviderError(Exception):
@@ -107,10 +108,38 @@ class OpenAICompatibleMemoryLLMProvider:
         system: str,
         max_tokens: int = 512,
     ) -> dict[str, Any]:
-        content = await self._complete(prompt, system=system, max_tokens=max_tokens)
-        return parse_json_object(content)
+        task = _memory_task_from_system(system)
+        content = await self._complete(prompt, system=system, max_tokens=max_tokens, task=task)
+        try:
+            parsed = parse_json_object(content)
+        except MemoryLLMProviderResponseError as exc:
+            _log.info(
+                "memory provider JSON parse failed provider=%s model=%s task=%s error=%s "
+                "response_text=%s",
+                self.provider,
+                self.model,
+                task,
+                exc,
+                _log_literal(content),
+            )
+            raise
+        _log.info(
+            "memory provider JSON parsed provider=%s model=%s task=%s keys=%s",
+            self.provider,
+            self.model,
+            task,
+            sorted(parsed.keys()),
+        )
+        return parsed
 
-    async def _complete(self, prompt: str, *, system: str, max_tokens: int) -> str:
+    async def _complete(
+        self,
+        prompt: str,
+        *,
+        system: str,
+        max_tokens: int,
+        task: str,
+    ) -> str:
         if not self.api_key:
             raise MemoryLLMProviderUnavailable(f"missing {self.provider} memory API key")
         payload = {
@@ -133,12 +162,43 @@ class OpenAICompatibleMemoryLLMProvider:
                 transport=self.transport,
             ) as client,
         ):
-            response = await _post_json(client, "/chat/completions", payload, headers)
-        data = _json_response(response)
+            response = await _post_json(
+                client,
+                "/chat/completions",
+                payload,
+                headers,
+                provider=self.provider,
+                model=self.model,
+                base_url=self.base_url,
+                timeout_s=self.timeout_s,
+                task=task,
+                max_tokens=max_tokens,
+                prompt_chars=len(prompt),
+            )
+        data = _json_response(response, provider=self.provider, model=self.model, task=task)
         choices = data.get("choices")
         if not isinstance(choices, list) or not choices:
+            _log.info(
+                "memory provider response invalid provider=%s model=%s task=%s "
+                "reason=missing_choices status=%s body=%s",
+                self.provider,
+                self.model,
+                task,
+                response.status_code,
+                _log_literal(response.text),
+            )
             raise MemoryLLMProviderResponseError(f"{self.provider} response missing choices")
         content = _choice_text(choices[0])
+        _log.info(
+            "memory provider raw response provider=%s model=%s task=%s status=%s "
+            "extracted_text=%s body=%s",
+            self.provider,
+            self.model,
+            task,
+            response.status_code,
+            _log_literal(content),
+            _log_literal(response.text),
+        )
         if not content:
             raise MemoryLLMProviderResponseError(f"{self.provider} response contained no text")
         return content
@@ -222,7 +282,27 @@ async def _post_json(
     path: str,
     payload: dict[str, Any],
     headers: dict[str, str],
+    *,
+    provider: str,
+    model: str,
+    base_url: str,
+    timeout_s: float,
+    task: str,
+    max_tokens: int,
+    prompt_chars: int,
 ) -> httpx.Response:
+    _log.info(
+        "memory provider request start provider=%s model=%s task=%s base_url=%s path=%s "
+        "timeout_s=%s max_tokens=%s prompt_chars=%s",
+        provider,
+        model,
+        task,
+        base_url,
+        path,
+        timeout_s,
+        max_tokens,
+        prompt_chars,
+    )
     try:
         response = await client.post(path, json=payload, headers=headers)
         try:
@@ -232,20 +312,77 @@ async def _post_json(
             message = f"HTTP {response.status_code}"
             if detail:
                 message += f": {detail}"
+            _log.info(
+                "memory provider request failed provider=%s model=%s task=%s base_url=%s "
+                "path=%s timeout_s=%s error=%s",
+                provider,
+                model,
+                task,
+                base_url,
+                path,
+                timeout_s,
+                message,
+            )
             raise MemoryLLMProviderError(message) from exc
+        _log.info(
+            "memory provider request ok provider=%s model=%s task=%s base_url=%s path=%s "
+            "status=%s response_bytes=%s",
+            provider,
+            model,
+            task,
+            base_url,
+            path,
+            response.status_code,
+            len(response.content or b""),
+        )
         return response
     except httpx.HTTPError as exc:
-        _log.info("memory provider request failed: %s", _http_error_message(exc))
+        _log.info(
+            "memory provider request failed provider=%s model=%s task=%s base_url=%s path=%s "
+            "timeout_s=%s error=%s cause=%s",
+            provider,
+            model,
+            task,
+            base_url,
+            path,
+            timeout_s,
+            _http_error_message(exc),
+            _exception_cause_message(exc),
+        )
         _log.debug("memory provider request failed with traceback", exc_info=True)
         raise MemoryLLMProviderError(_http_error_message(exc)) from exc
 
 
-def _json_response(response: httpx.Response) -> dict[str, Any]:
+def _json_response(
+    response: httpx.Response,
+    *,
+    provider: str,
+    model: str,
+    task: str,
+) -> dict[str, Any]:
     try:
         data = response.json()
     except ValueError as exc:
+        _log.info(
+            "memory provider response invalid provider=%s model=%s task=%s "
+            "reason=invalid_http_json status=%s body=%s",
+            provider,
+            model,
+            task,
+            response.status_code,
+            _log_literal(response.text),
+        )
         raise MemoryLLMProviderResponseError("memory provider returned invalid JSON") from exc
     if not isinstance(data, dict):
+        _log.info(
+            "memory provider response invalid provider=%s model=%s task=%s "
+            "reason=non_object_http_json status=%s body=%s",
+            provider,
+            model,
+            task,
+            response.status_code,
+            _log_literal(response.text),
+        )
         raise MemoryLLMProviderResponseError("memory provider returned non-object JSON")
     return data
 
@@ -275,6 +412,43 @@ def _http_error_message(exc: httpx.HTTPError) -> str:
     if detail:
         return f"{type(exc).__name__}: {detail}"
     return type(exc).__name__
+
+
+def _exception_cause_message(exc: BaseException) -> str:
+    cause = exc.__cause__ or exc.__context__
+    if cause is None:
+        return "-"
+    detail = str(cause).strip()
+    if detail:
+        return f"{type(cause).__name__}: {detail}"
+    return type(cause).__name__
+
+
+def _memory_task_from_system(system: str) -> str:
+    lowered = system.lower()
+    if "compact topic signals" in lowered:
+        return "topic_signal"
+    if "separate memoryevents" in lowered or "split into separate" in lowered:
+        return "boundary_decision"
+    if "summarize a memoryevent" in lowered:
+        return "event_summary"
+    if "boundary anchor" in lowered:
+        return "boundary_anchor"
+    return "memory_completion"
+
+
+def _log_literal(text: str) -> str:
+    return json.dumps(_truncate_logged_response(text), ensure_ascii=False)
+
+
+def _truncate_logged_response(text: str) -> str:
+    if len(text) <= MAX_LOGGED_MEMORY_RESPONSE_CHARS:
+        return text
+    omitted = len(text) - MAX_LOGGED_MEMORY_RESPONSE_CHARS
+    return (
+        text[:MAX_LOGGED_MEMORY_RESPONSE_CHARS]
+        + f"\n[ctxpress: truncated logged memory LLM response; {omitted} characters omitted]"
+    )
 
 
 def _first_nonempty_line(text: str) -> str:

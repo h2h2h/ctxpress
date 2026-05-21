@@ -315,7 +315,7 @@ class SemanticEnrichmentScheduler:
                 request_id=start.request_id,
                 session_id=start.session_id,
                 conversation_id=None,
-                allow_llm=True,
+                allow_llm=False,
             )
         )
         self._tasks[start.request_id] = task

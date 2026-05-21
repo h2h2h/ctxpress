@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
@@ -15,6 +16,7 @@ from ctxpress.blocks.semantic_enrichment import (
 from ctxpress.blocks.summarizer import SummaryProviderResponseError
 from ctxpress.config import Config
 from ctxpress.hitl.cards import build_context_cards
+from ctxpress.observe.events import PayloadAnalysis, RequestEnd, RequestStart
 from ctxpress.observe.tokens import EstimateCounter
 from ctxpress.store.memory import MemoryStore
 
@@ -186,6 +188,58 @@ async def test_semantic_enrichment_without_llm_writes_summaries_but_no_fact_card
 
     candidates = store.list_semantic_candidates(session_id="sess_sem", state="candidate")
     assert [candidate for candidate in candidates if candidate.kind == "fact"] == []
+    assert store.list_fact_records(session_id="sess_sem") == []
+
+
+@pytest.mark.asyncio
+async def test_background_request_end_enrichment_does_not_call_llm() -> None:
+    body = _body()
+    store = MemoryStore()
+    provider = FakeCompactor([{"summary": "Should not be used.", "facts": []}])
+    scheduler = SemanticEnrichmentScheduler(
+        Config(),
+        provider=provider,
+        store=store,
+        counter=EstimateCounter(),
+        clock=lambda: 21.0,
+    )
+
+    scheduler.handle_event(
+        RequestStart(
+            request_id="req_sem",
+            timestamp=1.0,
+            session_id="sess_sem",
+            upstream_url="https://upstream.test",
+            format="anthropic",
+            model="claude-sonnet-4",
+            is_streaming=False,
+            payload_analysis=PayloadAnalysis(
+                total_tokens=100,
+                system_tokens=0,
+                tool_definitions_tokens=0,
+                history_messages_tokens=20,
+                current_message_tokens=10,
+                history_message_count=1,
+            ),
+            raw_body=body,
+        )
+    )
+    scheduler.handle_event(
+        RequestEnd(
+            request_id="req_sem",
+            timestamp=2.0,
+            duration_ms=10.0,
+            status_code=200,
+            response_text_chars=20,
+        )
+    )
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+
+    summaries = store.list_summary_artifacts(session_id="sess_sem", status="active")
+    assert summaries
+    assert provider.calls == 0
+    assert all(summary.source == "rule" for summary in summaries)
     assert store.list_fact_records(session_id="sess_sem") == []
 
 

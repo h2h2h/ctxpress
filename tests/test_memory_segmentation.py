@@ -7,7 +7,7 @@ import pytest
 from ctxpress.config import MemorySegmentationConfig
 from ctxpress.memory.embeddings import HashingEmbeddingProvider
 from ctxpress.memory.models import CanonicalTurn
-from ctxpress.memory.segmentation import MemoryEventBuilder
+from ctxpress.memory.segmentation import MemoryEventBuilder, _render_topic_prompt
 from ctxpress.store.sqlite import SqliteStore
 
 
@@ -16,7 +16,11 @@ class FakeMemoryLLM:
     model = "fake-memory"
     model_key = "fake:fake-memory"
 
+    def __init__(self) -> None:
+        self.calls: list[dict[str, object]] = []
+
     async def complete_json(self, prompt: str, *, system: str, max_tokens: int = 512):
+        self.calls.append({"prompt": prompt, "system": system, "max_tokens": max_tokens})
         if "compact retrieval topic" in prompt:
             if "熟悉 ctxpress" in prompt:
                 return {"topic": "ctxpress project familiarization", "keywords": ["ctxpress"]}
@@ -79,10 +83,11 @@ async def test_memory_event_builder_creates_signals_boundaries_and_events(store:
     store.write_canonical_turn(turn1)
     store.write_canonical_turn(turn2)
 
+    llm = FakeMemoryLLM()
     builder = MemoryEventBuilder(
         store=store,
         embedding_provider=HashingEmbeddingProvider(dim=32),
-        llm_provider=FakeMemoryLLM(),
+        llm_provider=llm,
         segmentation=MemorySegmentationConfig(mi_quantile=0.35, boundary_threshold=0.75),
         clock=lambda: 10.0,
     )
@@ -110,7 +115,33 @@ async def test_memory_event_builder_creates_signals_boundaries_and_events(store:
     assert first_raw is not None
     assert first_raw.payload_refs == ("payload:req-1",)
     assert store.get_embedding_record(first_summary.embedding_ref) is not None
+    assert {call["max_tokens"] for call in llm.calls} == {512}
 
     rerun = await builder.process_session("sess-1")
     assert len(rerun.events) == 2
     assert len(store.list_boundary_candidates("sess-1")) == 1
+
+
+def test_topic_signal_prompt_uses_only_full_canonical_text() -> None:
+    turn = CanonicalTurn(
+        turn_id="turn-topic",
+        session_id="sess-1",
+        turn_index=0,
+        timestamp=1.0,
+        request_id="req-topic",
+        user_text="介绍英雄联盟 图奇 的背景故事",
+        assistant_text="图奇是来自祖安下水道的变异老鼠。",
+        tool_outline="read file /tmp/example.md",
+        content_hash="hash-topic",
+        created_at=1.0,
+    )
+
+    prompt = _render_topic_prompt(turn, 6000)
+
+    assert "Full canonical text:" in prompt
+    assert "\nUser:\n" not in prompt
+    assert "\nAssistant:\n" not in prompt
+    assert "Tool outline:" not in prompt
+    assert "User: 介绍英雄联盟 图奇 的背景故事" in prompt
+    assert "Assistant: 图奇是来自祖安下水道的变异老鼠。" in prompt
+    assert "Tools: read file /tmp/example.md" in prompt

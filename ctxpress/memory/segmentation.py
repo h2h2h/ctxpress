@@ -156,7 +156,11 @@ class MemoryEventBuilder:
     async def _extract_topic_signal(self, turn: CanonicalTurn) -> TurnTopicSignal:
         topic = ""
         keywords: tuple[str, ...] = ()
+        llm_attempted = False
+        llm_failed = False
+        llm_keys: tuple[str, ...] = ()
         if _should_use_llm(self.llm_provider):
+            llm_attempted = True
             prompt = _render_topic_prompt(turn, self.segmentation.max_prompt_chars)
             try:
                 data = await self.llm_provider.complete_json(
@@ -165,13 +169,23 @@ class MemoryEventBuilder:
                         "Extract compact topic signals for ctxpress memory segmentation. "
                         "Return only JSON."
                     ),
-                    max_tokens=220,
+                    max_tokens=512,
                 )
+                llm_keys = tuple(sorted(str(key) for key in data))
                 topic = _string(data.get("topic"))[:240]
                 keywords = _keywords(data.get("keywords"))
-            except MemoryLLMProviderError:
-                _log.info("topic signal LLM extraction failed; using deterministic fallback")
+            except MemoryLLMProviderError as exc:
+                llm_failed = True
+                _log.info(
+                    "topic signal LLM extraction failed; using deterministic fallback error=%s",
+                    exc,
+                )
                 _log.debug("topic signal LLM extraction failed", exc_info=True)
+        if llm_attempted and not llm_failed and not topic:
+            _log.info(
+                "topic signal LLM returned no topic; using deterministic fallback keys=%s",
+                list(llm_keys),
+            )
         if not topic:
             topic, keywords = _fallback_topic(turn)
         topic_text = _topic_text(topic, keywords)
@@ -266,6 +280,7 @@ class MemoryEventBuilder:
         low_label = "Continuation"
         low_prob = 0.5
         boundary_probability: float | None = None
+        llm_keys: tuple[str, ...] = ()
 
         if _should_use_llm(self.llm_provider):
             prompt = _render_boundary_prompt(
@@ -283,8 +298,9 @@ class MemoryEventBuilder:
                         "Classify whether two adjacent canonical turns should be split "
                         "into separate MemoryEvents. Return only JSON."
                     ),
-                    max_tokens=260,
+                    max_tokens=512,
                 )
+                llm_keys = tuple(sorted(str(key) for key in data))
                 high_label = _string(data.get("high_label")) or high_label
                 high_prob = _prob(data.get("high_prob"), high_prob)
                 low_label = _string(data.get("low_label")) or low_label
@@ -292,11 +308,22 @@ class MemoryEventBuilder:
                 raw_p = data.get("boundary_probability")
                 if raw_p is not None:
                     boundary_probability = _prob(raw_p, 0.5)
-            except MemoryLLMProviderError:
-                _log.info("boundary LLM refinement failed; using deterministic fallback")
+            except MemoryLLMProviderError as exc:
+                _log.info(
+                    "boundary LLM refinement failed; using deterministic fallback error=%s",
+                    exc,
+                )
                 _log.debug("boundary LLM refinement failed", exc_info=True)
 
         if boundary_probability is None:
+            if _should_use_llm(self.llm_provider) and llm_keys:
+                _log.info(
+                    "boundary LLM returned no boundary_probability; using probability fallback "
+                    "keys=%s high_label=%s low_label=%s",
+                    list(llm_keys),
+                    high_label,
+                    low_label,
+                )
             boundary_probability = _boundary_probability(
                 high_label=high_label,
                 high_prob=high_prob,
@@ -394,18 +421,29 @@ class MemoryEventBuilder:
 
         text = ""
         keywords: tuple[str, ...] = ()
+        llm_attempted = False
+        llm_failed = False
+        llm_keys: tuple[str, ...] = ()
         if _should_use_llm(self.llm_provider):
+            llm_attempted = True
             try:
                 data = await self.llm_provider.complete_json(
                     _render_summary_prompt(turns, self.segmentation.max_prompt_chars),
                     system="Summarize a MemoryEvent for retrieval. Return only JSON.",
-                    max_tokens=360,
+                    max_tokens=512,
                 )
+                llm_keys = tuple(sorted(str(key) for key in data))
                 text = _string(data.get("summary"))[:800]
                 keywords = _keywords(data.get("keywords"))
-            except MemoryLLMProviderError:
-                _log.info("event summary LLM generation failed; using fallback")
+            except MemoryLLMProviderError as exc:
+                llm_failed = True
+                _log.info("event summary LLM generation failed; using fallback error=%s", exc)
                 _log.debug("event summary LLM generation failed", exc_info=True)
+        if llm_attempted and not llm_failed and not text:
+            _log.info(
+                "event summary LLM returned no summary; using fallback keys=%s",
+                list(llm_keys),
+            )
         if not text:
             text, keywords = _fallback_event_summary(turns)
         embedding_ref = await self._embed_and_store(_topic_text(text, keywords))
@@ -436,17 +474,28 @@ class MemoryEventBuilder:
             return existing
 
         text = ""
+        llm_attempted = False
+        llm_failed = False
+        llm_keys: tuple[str, ...] = ()
         if _should_use_llm(self.llm_provider):
+            llm_attempted = True
             try:
                 data = await self.llm_provider.complete_json(
                     _render_anchor_prompt(previous_group, group, self.segmentation.max_prompt_chars),
                     system="Write a boundary anchor for a MemoryEvent. Return only JSON.",
-                    max_tokens=220,
+                    max_tokens=512,
                 )
+                llm_keys = tuple(sorted(str(key) for key in data))
                 text = _string(data.get("anchor"))[:400]
-            except MemoryLLMProviderError:
-                _log.info("boundary anchor LLM generation failed; using fallback")
+            except MemoryLLMProviderError as exc:
+                llm_failed = True
+                _log.info("boundary anchor LLM generation failed; using fallback error=%s", exc)
                 _log.debug("boundary anchor LLM generation failed", exc_info=True)
+        if llm_attempted and not llm_failed and not text:
+            _log.info(
+                "boundary anchor LLM returned no anchor; using fallback keys=%s",
+                list(llm_keys),
+            )
         if not text:
             text = _fallback_anchor(previous_group, group)
         embedding_ref = await self._embed_and_store(text)
@@ -561,9 +610,6 @@ def _render_topic_prompt(turn: CanonicalTurn, max_chars: int) -> str:
         "Extract a compact retrieval topic for this canonical turn.\n"
         'Return JSON: {"topic": "...", "keywords": ["...", "..."]}.\n\n'
         f"Turn id: {turn.turn_id}\n"
-        f"User:\n{turn.user_text}\n\n"
-        f"Assistant:\n{turn.assistant_text}\n\n"
-        f"Tool outline:\n{turn.tool_outline}\n\n"
         f"Full canonical text:\n{body}",
         max_chars,
     )
