@@ -136,17 +136,18 @@ class MemoryEmbeddingConfig(BaseModel):
     provider: Literal["hashing", "sentence-transformers"] = "hashing"
     model: str = "hashing-embedding-v1"
     model_path: str | None = None
+    device: str | None = None
     dim: int = 128
     normalize: bool = True
 
-    @field_validator("model_path")
+    @field_validator("model_path", "device")
     @classmethod
-    def _strip_model_path(cls, v: str | None) -> str | None:
+    def _strip_optional_string(cls, v: str | None) -> str | None:
         if v is None:
             return None
         stripped = v.strip()
         if not stripped:
-            raise ValueError("model_path must not be empty")
+            raise ValueError("value must not be empty")
         return stripped
 
     @field_validator("dim")

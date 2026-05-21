@@ -352,6 +352,7 @@ class TestConfigFromYaml:
             "    provider: sentence-transformers\n"
             "    model: bge-m3\n"
             "    model_path: /Users/huangzhenghao/Code/Models/bge-m3\n"
+            "    device: mps\n"
             "  llm:\n"
             "    provider: deepseek\n"
             "    model: deepseek-v4-flash\n"
@@ -368,6 +369,7 @@ class TestConfigFromYaml:
         assert cfg.memory.enabled is True
         assert cfg.memory.llm.provider == "deepseek"
         assert cfg.memory.embedding.provider == "sentence-transformers"
+        assert cfg.memory.embedding.device == "mps"
         assert cfg.memory.retrieval.anchor_top_k == 8
 
     def test_load_auto_l2_yaml(self, tmp_path) -> None:

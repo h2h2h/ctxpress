@@ -61,12 +61,14 @@ class SentenceTransformersEmbeddingProvider:
         *,
         model_path: str,
         model: str | None = None,
+        device: str | None = None,
         normalize: bool = True,
     ) -> None:
         if not model_path.strip():
             raise ValueError("model_path must not be empty")
         self.model_path = str(Path(model_path).expanduser())
         self.model = model or self.model_path
+        self.device = device
         self.normalize = normalize
         self.model_key = f"{self.provider}:{self.model}"
         self._model = None
@@ -93,7 +95,8 @@ class SentenceTransformersEmbeddingProvider:
                 "sentence-transformers is not installed; install it in the runtime "
                 "environment or use memory.embedding.provider=hashing"
             ) from exc
-        self._model = SentenceTransformer(self.model_path)
+        kwargs = {"device": self.device} if self.device else {}
+        self._model = SentenceTransformer(self.model_path, **kwargs)
         return self._model
 
 
@@ -103,6 +106,7 @@ def build_embedding_provider(config: MemoryEmbeddingConfig) -> EmbeddingProvider
         return SentenceTransformersEmbeddingProvider(
             model_path=model_path,
             model=config.model,
+            device=config.device,
             normalize=config.normalize,
         )
     return HashingEmbeddingProvider(model=config.model, dim=config.dim)

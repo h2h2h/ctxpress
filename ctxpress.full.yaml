@@ -1,0 +1,85 @@
+listen:
+  host: 127.0.0.1
+  port: 5757
+
+upstream:
+  # OpenCode should point its provider baseURL to http://127.0.0.1:5757.
+  # ctxpress appends the incoming request path to this upstream base URL.
+  url: https://token-plan-cn.xiaomimimo.com/v1
+  timeout_s: 600
+
+observe:
+  persist:
+    enabled: true
+    path: ~/.ctxpress/ctxpress-full.db
+    scrub_secrets: true
+    warmup_events: 1000
+
+context_window:
+  default: 1000000
+  per_model_prefix:
+    deepseek-v4-flash: 200000
+
+memory:
+  enabled: true
+  run_after_turns: 2
+  embedding:
+    provider: sentence-transformers
+    model: bge-m3
+    model_path: /Users/huangzhenghao/Code/Models/bge-m3
+    device: mps
+    normalize: true
+  llm:
+    provider: deepseek
+    model: deepseek-v4-flash
+    api_key_env: DEEPSEEK_API_KEY
+    base_url: https://api.deepseek.com
+    timeout_s: 60
+    max_concurrent: 2
+  segmentation:
+    mi_quantile: 0.35
+    boundary_threshold: 0.75
+    max_prompt_chars: 6000
+  retrieval:
+    anchor_top_k: 10
+    expansion_window: 3
+    fusion_alpha: 0.70
+    event_top_k: 10
+
+blocks:
+  summarizer:
+    enabled: true
+    provider: deepseek
+    model: deepseek-v4-flash
+    api_key_env: DEEPSEEK_API_KEY
+    base_url: https://api.deepseek.com/v1
+    eager_threshold: 0.50
+    max_concurrent: 2
+    protected_recent_atoms: 6
+    cache_scope: store
+    daily_budget_usd: 1.0
+    timeout_s: 60
+
+mode:
+  default: auto
+
+auto:
+  enabled: true
+  threshold_soft: 0.70
+  threshold_hard: 0.85
+  allow_l2_summary: true
+  l2_timeout_s: 3.0
+  memory_retrieval_enabled: true
+  memory_retrieval_timeout_s: 30
+  memory_assembly_max_tokens: 8192
+  memory_assembly_safety_margin_tokens: 1024
+
+hitl:
+  enabled: true
+  trigger:
+    threshold: 0.70
+    manual_hold_next: true
+  hold_timeout_seconds: 300
+  ping_interval_seconds: 30
+
+log_level: INFO
