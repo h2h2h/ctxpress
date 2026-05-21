@@ -29,6 +29,7 @@ from ctxpress.observe.events import (
     RequestEnd,
     RequestStart,
 )
+from ctxpress.observe.stage_log import log_stage, stage_started_at
 from ctxpress.observe.tokens import build_counter
 from ctxpress.proxy.formats import detect_format
 from ctxpress.proxy.formats.base import PayloadFormat
@@ -301,6 +302,19 @@ async def _dispatch(
         "y" if is_streaming else "n",
         len(body_bytes),
     )
+    log_stage(
+        pipeline="request",
+        stage="request_received",
+        status="ok",
+        request_id=request_id,
+        session_id=session_id,
+        method=method,
+        path="/" + path if path else "/",
+        fmt=fmt_name,
+        model=model or "-",
+        stream=is_streaming,
+        body_bytes=len(body_bytes),
+    )
 
     bus.emit(
         RequestStart(
@@ -314,6 +328,17 @@ async def _dispatch(
             payload_analysis=analysis,
             raw_body=parsed if parsed is not None else None,
         )
+    )
+    log_stage(
+        pipeline="request",
+        stage="canonicalized",
+        status="ok" if parsed is not None and fmt is not None else "skipped",
+        request_id=request_id,
+        session_id=session_id,
+        reason=None if parsed is not None and fmt is not None else "unknown_or_non_json_payload",
+        total_tokens=analysis.total_tokens,
+        history_messages=analysis.history_message_count,
+        current_message_tokens=analysis.current_message_tokens,
     )
 
     # ---- HITL hold check (M8) ---------------------------------------------
@@ -331,6 +356,17 @@ async def _dispatch(
             usage_ratio = analysis.total_tokens / context_window
             threshold_hold = usage_ratio >= config.hitl.trigger.threshold
         should_hold = manual_hold or threshold_hold
+        log_stage(
+            pipeline="request",
+            stage="hitl_check",
+            status="hold" if should_hold else "skipped",
+            request_id=request_id,
+            session_id=session_id,
+            manual_hold=manual_hold,
+            threshold_hold=threshold_hold,
+            context_window=context_window,
+            total_tokens=analysis.total_tokens,
+        )
 
     if should_hold:
         return await _hold_and_forward(
@@ -656,9 +692,27 @@ async def _auto_memory_assemble_and_forward(
     analysis: PayloadAnalysis,
 ) -> Response | None:
     if not _auto_memory_available(config, store, memory_retrieval):
+        log_stage(
+            pipeline="auto_memory",
+            stage="memory_wait",
+            status="skipped",
+            request_id=request_id,
+            session_id=session_id,
+            reason=_auto_memory_unavailable_reason(config, store, memory_retrieval),
+        )
         return None
     completed_turns = _completed_memory_turn_count(store, session_id, request_id)
     if completed_turns < config.memory.run_after_turns:
+        log_stage(
+            pipeline="auto_memory",
+            stage="memory_wait",
+            status="skipped",
+            request_id=request_id,
+            session_id=session_id,
+            reason="run_after_turns_not_met",
+            completed_turns=completed_turns,
+            run_after_turns=config.memory.run_after_turns,
+        )
         return None
 
     trace: dict[str, object] = {
@@ -667,6 +721,16 @@ async def _auto_memory_assemble_and_forward(
         "run_after_turns": config.memory.run_after_turns,
         "context_window": context_window,
     }
+    wait_started = stage_started_at()
+    log_stage(
+        pipeline="auto_memory",
+        stage="memory_wait",
+        status="start",
+        request_id=request_id,
+        session_id=session_id,
+        completed_turns=completed_turns,
+        run_after_turns=config.memory.run_after_turns,
+    )
     if hasattr(store, "flush"):
         await asyncio.to_thread(store.flush)
     if memory_scheduler is not None and hasattr(memory_scheduler, "wait_idle"):
@@ -676,6 +740,16 @@ async def _auto_memory_assemble_and_forward(
         )
         trace["memory_scheduler_idle"] = idle
         if not idle:
+            log_stage(
+                pipeline="auto_memory",
+                stage="memory_wait",
+                status="fallback",
+                request_id=request_id,
+                session_id=session_id,
+                started_at=wait_started,
+                reason="memory_index_wait_timeout",
+                timeout_s=config.auto.memory_retrieval_timeout_s,
+            )
             return await _auto_memory_fallback_and_forward(
                 request_id=request_id,
                 session_id=session_id,
@@ -697,6 +771,15 @@ async def _auto_memory_assemble_and_forward(
             )
 
     if not _memory_minimum_index_ready(store, session_id):
+        log_stage(
+            pipeline="auto_memory",
+            stage="memory_wait",
+            status="fallback",
+            request_id=request_id,
+            session_id=session_id,
+            started_at=wait_started,
+            reason="memory_minimum_index_missing",
+        )
         return await _auto_memory_fallback_and_forward(
             request_id=request_id,
             session_id=session_id,
@@ -716,9 +799,25 @@ async def _auto_memory_assemble_and_forward(
             reason="memory_minimum_index_missing",
             trace=trace,
         )
+    log_stage(
+        pipeline="auto_memory",
+        stage="memory_wait",
+        status="ok",
+        request_id=request_id,
+        session_id=session_id,
+        started_at=wait_started,
+    )
 
     query_text = _current_user_query_text(parsed, request_id, session_id, fmt_name)
     if not query_text:
+        log_stage(
+            pipeline="auto_memory",
+            stage="retrieval",
+            status="skipped",
+            request_id=request_id,
+            session_id=session_id,
+            reason="current_user_query_empty",
+        )
         return await _auto_memory_fallback_and_forward(
             request_id=request_id,
             session_id=session_id,
@@ -739,6 +838,15 @@ async def _auto_memory_assemble_and_forward(
             trace=trace,
         )
 
+    retrieval_started = stage_started_at()
+    log_stage(
+        pipeline="auto_memory",
+        stage="retrieval",
+        status="start",
+        request_id=request_id,
+        session_id=session_id,
+        query_chars=len(query_text),
+    )
     try:
         candidate_set = await memory_retrieval.retrieve(
             request_id=request_id,
@@ -747,6 +855,15 @@ async def _auto_memory_assemble_and_forward(
         )
     except Exception:
         _log.exception("auto memory retrieval failed for %s", request_id)
+        log_stage(
+            pipeline="auto_memory",
+            stage="retrieval",
+            status="error",
+            request_id=request_id,
+            session_id=session_id,
+            started_at=retrieval_started,
+            reason="memory_retrieval_error",
+        )
         return await _auto_memory_fallback_and_forward(
             request_id=request_id,
             session_id=session_id,
@@ -768,6 +885,26 @@ async def _auto_memory_assemble_and_forward(
         )
     trace["retrieval"] = candidate_set.retrieval_trace.as_dict() if candidate_set.retrieval_trace else {}
     trace["candidate_card_count"] = len(candidate_set.candidate_cards)
+    trace_detail = candidate_set.retrieval_trace
+    log_stage(
+        pipeline="auto_memory",
+        stage="retrieval",
+        status="fallback" if trace_detail and trace_detail.fallback_reason else "ok",
+        request_id=request_id,
+        session_id=session_id,
+        started_at=retrieval_started,
+        retrieved_events=len(candidate_set.retrieved_events),
+        anchor_hits=len(trace_detail.anchor_hits) if trace_detail else 0,
+        fallback_reason=trace_detail.fallback_reason if trace_detail else None,
+    )
+    log_stage(
+        pipeline="auto_memory",
+        stage="card_projection",
+        status="ok" if candidate_set.candidate_cards else "empty",
+        request_id=request_id,
+        session_id=session_id,
+        candidate_cards=len(candidate_set.candidate_cards),
+    )
     if not candidate_set.candidate_cards:
         return await _auto_memory_fallback_and_forward(
             request_id=request_id,
@@ -794,10 +931,32 @@ async def _auto_memory_assemble_and_forward(
     from ctxpress.blocks.grouper import group_atoms
 
     budget = _memory_assembly_budget(config, context_window, analysis)
+    assembly_started = stage_started_at()
+    log_stage(
+        pipeline="auto_memory",
+        stage="assembly",
+        status="start",
+        request_id=request_id,
+        session_id=session_id,
+        available_tokens=budget.available_tokens,
+        context_window=budget.context_window,
+    )
     plan = GreedyAssemblyPlanner().plan_candidate_set(candidate_set, budget=budget)
     cards = projected_cards_from_dicts(candidate_set.candidate_cards)
+    selected_items = [item for item in plan.items if item.depth != "omit"]
     if not any(item.depth != "omit" for item in plan.items):
         trace["assembly_plan"] = plan.as_dict()
+        log_stage(
+            pipeline="auto_memory",
+            stage="assembly",
+            status="fallback",
+            request_id=request_id,
+            session_id=session_id,
+            started_at=assembly_started,
+            reason="memory_assembly_no_selected_cards",
+            item_count=len(plan.items),
+            selected_items=0,
+        )
         return await _auto_memory_fallback_and_forward(
             request_id=request_id,
             session_id=session_id,
@@ -817,7 +976,28 @@ async def _auto_memory_assemble_and_forward(
             reason="memory_assembly_no_selected_cards",
             trace=trace,
         )
+    log_stage(
+        pipeline="auto_memory",
+        stage="assembly",
+        status="ok",
+        request_id=request_id,
+        session_id=session_id,
+        started_at=assembly_started,
+        plan_id=plan.plan_id,
+        item_count=len(plan.items),
+        selected_items=len(selected_items),
+        selected_tokens=sum(item.token_cost for item in selected_items),
+    )
 
+    materialization_started = stage_started_at()
+    log_stage(
+        pipeline="auto_memory",
+        stage="materialization",
+        status="start",
+        request_id=request_id,
+        session_id=session_id,
+        plan_id=plan.plan_id,
+    )
     try:
         atoms = group_atoms(parsed, fmt_name, request_id, session_id, counter)
         materialized = materialize_memory_assembly_plan(
@@ -833,6 +1013,16 @@ async def _auto_memory_assemble_and_forward(
     except Exception:
         _log.exception("auto memory materialization failed for %s", request_id)
         trace["assembly_plan"] = plan.as_dict()
+        log_stage(
+            pipeline="auto_memory",
+            stage="materialization",
+            status="error",
+            request_id=request_id,
+            session_id=session_id,
+            started_at=materialization_started,
+            reason="memory_materialization_error",
+            plan_id=plan.plan_id,
+        )
         return await _auto_memory_fallback_and_forward(
             request_id=request_id,
             session_id=session_id,
@@ -852,6 +1042,18 @@ async def _auto_memory_assemble_and_forward(
             reason="memory_materialization_error",
             trace=trace,
         )
+    log_stage(
+        pipeline="auto_memory",
+        stage="materialization",
+        status="ok",
+        request_id=request_id,
+        session_id=session_id,
+        started_at=materialization_started,
+        plan_id=plan.plan_id,
+        selected_cards=len(materialized.selected_card_ids),
+        token_estimate=materialized.materialized_payload.token_estimate,
+        changed_paths=len(materialized.materialized_payload.changed_paths),
+    )
 
     mat_payload = dataclasses.replace(
         materialized.materialized_payload,
@@ -916,6 +1118,27 @@ def _auto_memory_available(config: Config, store: object | None, memory_retrieva
         and hasattr(store, "list_canonical_turns")
         and hasattr(store, "list_memory_events")
     )
+
+
+def _auto_memory_unavailable_reason(
+    config: Config,
+    store: object | None,
+    memory_retrieval: object | None,
+) -> str:
+    if not config.memory.enabled:
+        return "memory_disabled"
+    if not config.auto.memory_retrieval_enabled:
+        return "memory_retrieval_disabled"
+    if store is None:
+        return "store_missing"
+    if memory_retrieval is None:
+        return "memory_retrieval_service_missing"
+    missing = [
+        method
+        for method in ("list_canonical_turns", "list_memory_events")
+        if not hasattr(store, method)
+    ]
+    return "store_missing_" + "_".join(missing) if missing else "unknown"
 
 
 def _completed_memory_turn_count(
@@ -1035,6 +1258,16 @@ async def _auto_memory_fallback_and_forward(
         trace=trace,
     )
     _record_materialized_payload(materialized, store, session_id=session_id)
+    log_stage(
+        pipeline="auto_memory",
+        stage="materialization",
+        status="fallback",
+        request_id=request_id,
+        session_id=session_id,
+        reason=reason,
+        materialized_payload_id=materialized.materialized_payload_id,
+        token_estimate=materialized.token_estimate,
+    )
     _record_recipe(
         Recipe(
             recipe_id=f"rcp:{uuid.uuid4().hex[:12]}",
@@ -1379,16 +1612,34 @@ def _record_materialized_payload(payload, store, *, session_id: str) -> None:
 
 
 def _make_502(request_id: str, start_time: float, bus: EventBus, exc: Exception) -> Response:
+    duration_ms = (time.monotonic() - start_time) * 1000.0
     bus.emit(
         RequestEnd(
             request_id=request_id,
             timestamp=time.time(),
-            duration_ms=(time.monotonic() - start_time) * 1000.0,
+            duration_ms=duration_ms,
             status_code=502,
             usage=None,
             response_text_chars=0,
             error=f"{type(exc).__name__}: {exc}",
         )
+    )
+    log_stage(
+        pipeline="request",
+        stage="forward",
+        status="error",
+        request_id=request_id,
+        duration_ms=round(duration_ms, 3),
+        status_code=502,
+        error_type=type(exc).__name__,
+    )
+    log_stage(
+        pipeline="request",
+        stage="response_recorded",
+        status="error",
+        request_id=request_id,
+        duration_ms=round(duration_ms, 3),
+        status_code=502,
     )
     return Response(
         content=json.dumps({"error": {"type": "ctxpress_upstream_error", "message": str(exc)}}),
@@ -1773,6 +2024,16 @@ async def _forward_buffered(
     bus: EventBus,
     start_time: float,
 ) -> Response:
+    forward_started = stage_started_at()
+    log_stage(
+        pipeline="request",
+        stage="forward",
+        status="start",
+        request_id=request_id,
+        fmt=fmt_name,
+        stream=False,
+        body_bytes=len(body),
+    )
     resp = await upstream.client.request(method, url, headers=headers, content=body, params=params)
     duration_ms = (time.monotonic() - start_time) * 1000.0
 
@@ -1795,6 +2056,25 @@ async def _forward_buffered(
             response_preview=accum.preview,
             error=None if 200 <= resp.status_code < 400 else f"http_{resp.status_code}",
         )
+    )
+    forward_status = "ok" if 200 <= resp.status_code < 400 else "error"
+    log_stage(
+        pipeline="request",
+        stage="forward",
+        status=forward_status,
+        request_id=request_id,
+        started_at=forward_started,
+        status_code=resp.status_code,
+        response_bytes=len(resp.content),
+    )
+    log_stage(
+        pipeline="request",
+        stage="response_recorded",
+        status=forward_status,
+        request_id=request_id,
+        duration_ms=round(duration_ms, 3),
+        status_code=resp.status_code,
+        response_text_chars=accum.text_chars,
     )
 
     return Response(
@@ -1820,6 +2100,16 @@ async def _forward_streaming(
 ) -> StreamingResponse:
     # Use httpx.send(..., stream=True) so we can read status/headers BEFORE
     # returning the StreamingResponse, then drain the body lazily.
+    forward_started = stage_started_at()
+    log_stage(
+        pipeline="request",
+        stage="forward",
+        status="start",
+        request_id=request_id,
+        fmt=fmt_name,
+        stream=True,
+        body_bytes=len(body),
+    )
     req = upstream.client.build_request(method, url, headers=headers, content=body, params=params)
     resp = await upstream.client.send(req, stream=True)
 
@@ -1856,6 +2146,24 @@ async def _forward_streaming(
                     response_preview=accum.preview,
                     error=(None if 200 <= resp.status_code < 400 else f"http_{resp.status_code}"),
                 )
+            )
+            forward_status = "ok" if 200 <= resp.status_code < 400 else "error"
+            log_stage(
+                pipeline="request",
+                stage="forward",
+                status=forward_status,
+                request_id=request_id,
+                started_at=forward_started,
+                status_code=resp.status_code,
+            )
+            log_stage(
+                pipeline="request",
+                stage="response_recorded",
+                status=forward_status,
+                request_id=request_id,
+                duration_ms=round(duration_ms, 3),
+                status_code=resp.status_code,
+                response_text_chars=accum.text_chars,
             )
 
     return StreamingResponse(

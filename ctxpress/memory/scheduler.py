@@ -7,6 +7,7 @@ import logging
 
 from ctxpress.memory.segmentation import MemoryEventBuilder
 from ctxpress.observe.events import RequestEnd, RequestStart
+from ctxpress.observe.stage_log import log_stage, stage_started_at
 
 _log = logging.getLogger(__name__)
 
@@ -28,6 +29,15 @@ class MemoryEventScheduler:
         if start is None:
             return
         if event.error is not None or event.status_code >= 400:
+            log_stage(
+                pipeline="memory",
+                stage="memory_build",
+                status="skipped",
+                request_id=event.request_id,
+                session_id=start.session_id,
+                reason=event.error or f"http_{event.status_code}",
+                status_code=event.status_code,
+            )
             return
         try:
             loop = asyncio.get_running_loop()
@@ -63,20 +73,58 @@ class MemoryEventScheduler:
         task = self._tasks.get(session_id)
         if task is not None and not task.done():
             self._pending.add(session_id)
+            log_stage(
+                pipeline="memory",
+                stage="memory_build",
+                status="queued",
+                session_id=session_id,
+                reason="build_already_running",
+            )
             return
+        log_stage(
+            pipeline="memory",
+            stage="memory_build",
+            status="scheduled",
+            session_id=session_id,
+        )
         task = loop.create_task(self._run(session_id))
         self._tasks[session_id] = task
         task.add_done_callback(lambda _done, sid=session_id: self._done(sid))
 
     async def _run(self, session_id: str) -> None:
+        started = stage_started_at()
+        log_stage(
+            pipeline="memory",
+            stage="memory_build",
+            status="start",
+            session_id=session_id,
+        )
         try:
             if hasattr(self.builder.store, "flush"):
                 await asyncio.to_thread(self.builder.store.flush)
-            await self.builder.process_session(session_id)
+            result = await self.builder.process_session(session_id)
+            log_stage(
+                pipeline="memory",
+                stage="memory_build",
+                status="ok",
+                session_id=session_id,
+                started_at=started,
+                event_count=len(result.events),
+                signal_count=len(result.signals),
+                boundary_candidate_count=len(result.candidates),
+                boundary_decision_count=len(result.decisions),
+            )
         except asyncio.CancelledError:
             raise
         except Exception:
             _log.exception("memory event construction failed for session_id=%s", session_id)
+            log_stage(
+                pipeline="memory",
+                stage="memory_build",
+                status="error",
+                session_id=session_id,
+                started_at=started,
+            )
 
     def _done(self, session_id: str) -> None:
         self._tasks.pop(session_id, None)
