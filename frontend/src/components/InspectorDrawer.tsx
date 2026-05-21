@@ -9,6 +9,8 @@ import type {
   AtomEntry,
   AppliedRecipeRef,
   InspectorMessageDiff,
+  PipelineAssemblyItem,
+  TurnContextInspectorResponse,
 } from "../api/types";
 
 const PREVIEW_LEN = 150;
@@ -318,7 +320,7 @@ function AtomRow({ atom }: { atom: AtomEntry }) {
   );
 }
 
-type Tab = "structured" | "raw";
+type Tab = "structured" | "assembly" | "raw";
 
 const FOCUS_SECTION_MAP: Record<string, string> = {
   system: "inspector-system",
@@ -334,6 +336,161 @@ function recipeStatusLabel(recipe: AppliedRecipeRef): string {
   return `${recipe.source} · ${recipe.apply_status}`;
 }
 
+function numberValue(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : 0;
+}
+
+function textValue(value: unknown, fallback = "—"): string {
+  if (value === null || value === undefined || value === "") return fallback;
+  return String(value);
+}
+
+function ReadOnlyAssemblyView({
+  inspector,
+}: {
+  inspector: TurnContextInspectorResponse | null;
+}) {
+  const trace = inspector?.pipeline_trace;
+  const assembly = trace?.assembly;
+  const retrieval = trace?.retrieval;
+  const materialization = trace?.materialization;
+
+  if (!trace || !assembly) {
+    return (
+      <section className="text-xs">
+        <div className="font-mono-display text-[10px] uppercase tracking-widest text-text-quaternary">
+          Assembly
+        </div>
+        <p className="mt-2 text-text-quaternary">
+          No assembly trace is available for this request yet.
+        </p>
+      </section>
+    );
+  }
+
+  const items = assembly.items ?? [];
+  const selected = items.filter((item) => item.depth !== "omit");
+  const budget = assembly.budget ?? {};
+  const availableTokens = numberValue(budget.available_tokens);
+  const selectedTokens = numberValue(assembly.selected_tokens);
+  const budgetRatio =
+    availableTokens > 0 ? Math.min(1, selectedTokens / availableTokens) : 0;
+  const materializedStatus = materialization?.status ?? "none";
+
+  return (
+    <section className="text-xs">
+      <div className="border-b border-border pb-2">
+        <div className="flex items-baseline gap-2">
+          <span className="font-mono-display text-[11px] uppercase tracking-widest text-text-tertiary">
+            Read-only Assembly
+          </span>
+          <span className="font-mono-display text-[10px] uppercase text-text-quaternary">
+            {assembly.status ?? "unknown"}
+          </span>
+          <span className="flex-1" />
+          <span className="font-mono-display text-[10px] uppercase text-composition-current">
+            locked
+          </span>
+        </div>
+        <div className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5">
+          <span className="font-mono-display text-[10px] uppercase text-text-quaternary">
+            plan
+          </span>
+          <span className="truncate text-text-secondary">{assembly.plan_id ?? "none"}</span>
+          <span className="font-mono-display text-[10px] uppercase text-text-quaternary">
+            mode
+          </span>
+          <span className="text-text-secondary">{assembly.mode ?? "—"}</span>
+          <span className="font-mono-display text-[10px] uppercase text-text-quaternary">
+            retrieval
+          </span>
+          <span className="text-text-secondary">
+            {numberValue(retrieval?.retrieved_event_count).toLocaleString()} events ·{" "}
+            {numberValue(retrieval?.candidate_card_count).toLocaleString()} cards
+          </span>
+          <span className="font-mono-display text-[10px] uppercase text-text-quaternary">
+            selected
+          </span>
+          <span className="text-text-secondary">
+            {selected.length.toLocaleString()}/{items.length.toLocaleString()} cards ·{" "}
+            {selectedTokens.toLocaleString()} tok
+          </span>
+          <span className="font-mono-display text-[10px] uppercase text-text-quaternary">
+            materialize
+          </span>
+          <span className="text-text-secondary">
+            {materializedStatus} · {textValue(materialization?.materialized_payload_id, "no payload")}
+          </span>
+        </div>
+        <div className="mt-2 h-1.5 w-full overflow-hidden bg-surface">
+          <div
+            className="h-full bg-composition-current"
+            style={{ width: `${Math.round(budgetRatio * 100)}%` }}
+          />
+        </div>
+      </div>
+
+      <div className="mt-3">
+        <div className="font-mono-display text-[10px] uppercase tracking-widest text-text-quaternary">
+          Cards
+        </div>
+        {items.length === 0 ? (
+          <p className="mt-2 text-text-quaternary">
+            {assembly.reason ?? "No selected assembly cards."}
+          </p>
+        ) : (
+          <div className="mt-1">
+            {items.map((item, index) => (
+              <AssemblyItemRow key={`${item.card_id ?? index}-${index}`} item={item} />
+            ))}
+          </div>
+        )}
+      </div>
+
+      {assembly.decision_trace && assembly.decision_trace.length > 0 && (
+        <details className="mt-3">
+          <summary className="cursor-pointer font-mono-display text-[10px] uppercase tracking-wider text-text-quaternary hover:text-text-tertiary">
+            decision trace
+          </summary>
+          <pre className="mt-1 max-h-60 overflow-auto text-text-tertiary">
+            {JSON.stringify(assembly.decision_trace, null, 2)}
+          </pre>
+        </details>
+      )}
+    </section>
+  );
+}
+
+function AssemblyItemRow({ item }: { item: PipelineAssemblyItem }) {
+  const omitted = item.depth === "omit";
+  return (
+    <div className={`border-b border-border py-1.5 ${omitted ? "opacity-55" : ""}`}>
+      <div className="flex min-w-0 items-baseline gap-1.5">
+        <span className="w-16 shrink-0 font-mono-display text-[10px] uppercase text-text-tertiary">
+          {item.card_kind ?? "card"}
+        </span>
+        <span className="min-w-0 flex-1 truncate text-text-secondary">
+          {item.card_id ?? "(unknown card)"}
+        </span>
+        <span className="font-mono-display text-[10px] uppercase text-composition-current">
+          {item.depth ?? "—"}
+        </span>
+        <span className="font-mono-display text-[10px] uppercase text-text-quaternary">
+          {item.placement ?? "—"}
+        </span>
+        <span className="font-mono-display text-[10px] tabular-nums text-text-quaternary">
+          {numberValue(item.token_cost).toLocaleString()}t
+        </span>
+      </div>
+      {item.reason && (
+        <p className="mt-0.5 truncate pl-16 text-[11px] text-text-quaternary">
+          {item.reason}
+        </p>
+      )}
+    </div>
+  );
+}
+
 export default function InspectorDrawer({
   focus,
   onFocusDone,
@@ -344,6 +501,7 @@ export default function InspectorDrawer({
   const {
     inspectorTurnId,
     inspectorMessages,
+    inspectorContext,
     inspectorAtoms,
     inspectorLoading,
     inspectorError,
@@ -454,6 +612,15 @@ export default function InspectorDrawer({
                 }`}
               >
                 Structured
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab("assembly")}
+                className={`px-2 py-0.5 font-mono-display uppercase tracking-wider ${
+                  tab === "assembly" ? "bg-surface-hover text-text-primary" : "text-text-quaternary"
+                }`}
+              >
+                Assembly
               </button>
               <button
                 type="button"
@@ -629,6 +796,9 @@ export default function InspectorDrawer({
                     </section>
                   )}
                 </>
+              )}
+              {tab === "assembly" && (
+                <ReadOnlyAssemblyView inspector={inspectorContext} />
               )}
               {tab === "raw" && (
                 <>

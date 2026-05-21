@@ -125,22 +125,30 @@ def _retrieval_pipeline_trace(materialized: dict | None) -> dict:
     metadata = _materialized_metadata(materialized)
     candidate_set = _as_dict(metadata.get("candidate_set"))
     trace = _as_dict(candidate_set.get("retrieval_trace"))
+    fallback_trace = _as_dict(metadata.get("trace"))
+    if not trace:
+        trace = _as_dict(fallback_trace.get("retrieval"))
     if not candidate_set and not trace:
         fallback = _materialized_fallback(materialized)
         return {
             "status": "unavailable",
-            "reason": fallback.get("reason") or "retrieval_trace_missing",
+            "reason": fallback.get("reason")
+            or fallback_trace.get("fallback_reason")
+            or "retrieval_trace_missing",
         }
     candidate_cards = candidate_set.get("candidate_cards")
     retrieved_events = candidate_set.get("retrieved_events")
+    fallback_reason = trace.get("fallback_reason") or fallback_trace.get("fallback_reason")
     return {
-        "status": "fallback" if trace.get("fallback_reason") else "available",
+        "status": "fallback" if fallback_reason else "available",
         "query_text_hash": candidate_set.get("query_text_hash") or trace.get("query_text_hash"),
         "query_embedding_model": candidate_set.get("query_embedding_model")
         or trace.get("query_embedding_model"),
-        "candidate_card_count": len(candidate_cards) if isinstance(candidate_cards, list) else 0,
+        "candidate_card_count": len(candidate_cards)
+        if isinstance(candidate_cards, list)
+        else int(fallback_trace.get("candidate_card_count") or 0),
         "retrieved_event_count": len(retrieved_events) if isinstance(retrieved_events, list) else 0,
-        "fallback_reason": trace.get("fallback_reason"),
+        "fallback_reason": fallback_reason,
         "trace": trace,
         "top_cards": _top_candidate_cards(candidate_cards),
     }
@@ -149,13 +157,16 @@ def _retrieval_pipeline_trace(materialized: dict | None) -> dict:
 def _assembly_pipeline_trace(materialized: dict | None, assembly_record: dict | None) -> dict:
     metadata = _materialized_metadata(materialized)
     assembly_plan = _as_dict(metadata.get("assembly_plan"))
+    trace = _as_dict(metadata.get("trace"))
+    if not assembly_plan:
+        assembly_plan = _as_dict(trace.get("assembly_plan"))
     if not assembly_plan and assembly_record:
         assembly_plan = assembly_record
     if not assembly_plan:
         fallback = _materialized_fallback(materialized)
         return {
             "status": "unavailable",
-            "reason": fallback.get("reason") or "assembly_plan_missing",
+            "reason": fallback.get("reason") or trace.get("fallback_reason") or "assembly_plan_missing",
         }
     items = [item for item in assembly_plan.get("items") or [] if isinstance(item, dict)]
     selected = [item for item in items if item.get("depth") != "omit"]
@@ -328,4 +339,3 @@ def _clip_compare_text(text: str) -> str:
     if len(text) <= _COMPARE_TEXT_LIMIT:
         return text
     return text[:_COMPARE_TEXT_LIMIT].rstrip() + "\n..."
-

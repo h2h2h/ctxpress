@@ -1154,6 +1154,9 @@ def _pipeline_materialization_detail(materialization: dict[str, Any]) -> str:
 def _hitl_panel(state: TuiState, *, available_height: int | None = None) -> Panel:
     review = as_dict(state.snapshot_data.get("hitl_review"))
     if not review:
+        read_only = _read_only_assembly_panel(state, available_height=available_height)
+        if read_only is not None:
+            return read_only
         return _panel(
             Text("No HITL review selected.", style=THEME.warning_fg),
             title="hitl editor",
@@ -1228,6 +1231,126 @@ def _hitl_panel(state: TuiState, *, available_height: int | None = None) -> Pane
         Group(*sections),
         title="hitl assembly editor",
         border_style=THEME.traffic_box,
+    )
+
+
+def _read_only_assembly_panel(
+    state: TuiState,
+    *,
+    available_height: int | None = None,
+) -> Panel | None:
+    inspector = as_dict(state.snapshot_data.get("inspector"))
+    trace = as_dict(inspector.get("pipeline_trace"))
+    if not trace:
+        return None
+    assembly = as_dict(trace.get("assembly"))
+    if not assembly:
+        return None
+    retrieval = as_dict(trace.get("retrieval"))
+    materialization = as_dict(trace.get("materialization"))
+    budget = as_dict(assembly.get("budget"))
+    items = [as_dict(item) for item in as_list(assembly.get("items"))]
+    selected_items = [item for item in items if str(item.get("depth") or "") != "omit"]
+    available_tokens = integer(budget.get("available_tokens"))
+    selected_tokens = integer(assembly.get("selected_tokens"))
+    ratio = selected_tokens / available_tokens if available_tokens > 0 else 0.0
+    reason = assembly.get("reason") or retrieval.get("fallback_reason") or retrieval.get("reason")
+
+    header = Group(
+        Text.assemble(
+            _label("read-only"),
+            _value(clip(inspector.get("request_id") or trace.get("request_id"), 18), THEME.main_fg),
+            _muted("  plan "),
+            _value(clip(assembly.get("plan_id") or "none", 24), THEME.assembly_box),
+            _muted("  status "),
+            badge(assembly.get("status")),
+            _muted("  locked "),
+            _value("no HITL hold", THEME.graph_text),
+        ),
+        Text.assemble(
+            _label("retrieval"),
+            _value(str(integer(retrieval.get("retrieved_event_count"))), THEME.proc_misc),
+            _muted(" events  "),
+            _value(str(integer(retrieval.get("candidate_card_count"))), THEME.proc_misc),
+            _muted(" cards  model "),
+            _value(clip(retrieval.get("query_embedding_model") or "unknown", 20), THEME.graph_text),
+        ),
+        Text.assemble(
+            _label("assembly"),
+            _value(f"{len(selected_items)}/{len(items)} cards", THEME.proc_misc),
+            _muted("  selected "),
+            _value(tokens(selected_tokens), THEME.proc_misc),
+            _muted(" / budget "),
+            _value(tokens(available_tokens), THEME.graph_text),
+            _muted("  "),
+            meter(ratio, 14),
+        ),
+        Text.assemble(
+            _label("materialized"),
+            _value(str(materialization.get("status") or "none"), THEME.context_box),
+            _muted("  payload "),
+            _value(clip(materialization.get("materialized_payload_id") or "none", 24), THEME.graph_text),
+            _muted("  tokens "),
+            _value(tokens(materialization.get("token_estimate")), THEME.graph_text),
+        ),
+    )
+
+    table = Table(box=box.SIMPLE, expand=True)
+    table.add_column("", width=1)
+    table.add_column("card", ratio=3, min_width=12, overflow="ellipsis", no_wrap=True)
+    table.add_column("kind", width=12, overflow="ellipsis", no_wrap=True)
+    table.add_column("depth", width=8, overflow="ellipsis", no_wrap=True)
+    table.add_column("place", width=10, overflow="ellipsis", no_wrap=True)
+    table.add_column("tokens", width=8, justify="right", no_wrap=True)
+    table.add_column("reason", ratio=4, min_width=14, overflow="ellipsis")
+    for item in items[:12]:
+        omitted = str(item.get("depth") or "") == "omit"
+        style = THEME.graph_text if omitted else ""
+        table.add_row(
+            "-" if omitted else "+",
+            str(item.get("card_id") or ""),
+            str(item.get("card_kind") or ""),
+            str(item.get("depth") or ""),
+            str(item.get("placement") or ""),
+            tokens(item.get("token_cost")),
+            clip(item.get("reason") or "", 72),
+            style=style,
+        )
+    if not items:
+        table.add_row(
+            "",
+            "no assembly plan",
+            str(assembly.get("status") or "unavailable"),
+            "",
+            "",
+            "0",
+            str(reason or assembly.get("reason") or "assembly_plan_missing"),
+        )
+    table.caption = "read-only view: auto assembly result only; enable HITL hold to edit before release"
+
+    decision_trace = [as_dict(row) for row in as_list(assembly.get("decision_trace"))][:5]
+    trace_lines: list[RenderableType] = []
+    if decision_trace:
+        trace_lines.append(_rule(24))
+        trace_lines.append(_muted("decision trace"))
+        for row in decision_trace:
+            trace_lines.append(
+                Text.assemble(
+                    _value(clip(row.get("card_id") or "", 28), THEME.main_fg),
+                    _muted(" rank "),
+                    _value(str(row.get("retrieval_rank") or "?"), THEME.graph_text),
+                    _muted(" depth "),
+                    _value(str(row.get("selected_depth") or ""), THEME.context_box),
+                    _muted(" remaining "),
+                    _value(tokens(row.get("remaining_after")), THEME.graph_text),
+                )
+            )
+
+    return _panel(
+        Group(header, table, *trace_lines),
+        title="read-only assembly view",
+        border_style=THEME.assembly_box,
+        height=available_height,
     )
 
 

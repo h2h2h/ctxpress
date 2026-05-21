@@ -12,6 +12,7 @@ import type {
   ProposalResponse,
   PreviewResponse,
   LevelName,
+  TurnContextInspectorResponse,
 } from "../api/types";
 
 interface SessionsState {
@@ -26,6 +27,7 @@ interface SessionsState {
   inspectorTurnId: string | null;
   inspectorTurnDetail: TurnDetail | null;
   inspectorMessages: TurnMessagesResponse | null;
+  inspectorContext: TurnContextInspectorResponse | null;
   inspectorAtoms: AtomsResponse | null;
   inspectorLoading: boolean;
   inspectorError: string | null;
@@ -112,6 +114,18 @@ async function fetchTurnAtoms(
   }
 }
 
+async function fetchTurnContextInspector(
+  turnId: string,
+): Promise<TurnContextInspectorResponse | null> {
+  try {
+    return await fetchJson<TurnContextInspectorResponse>(
+      `/_api/turns/${encodeURIComponent(turnId)}/inspector`,
+    );
+  } catch {
+    return null;
+  }
+}
+
 async function fetchHealth(): Promise<HealthResponse | null> {
   try {
     return await fetchJson<HealthResponse>("/_api/health");
@@ -184,6 +198,7 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
   inspectorTurnId: null,
   inspectorTurnDetail: null,
   inspectorMessages: null,
+  inspectorContext: null,
   inspectorAtoms: null,
   inspectorLoading: false,
   inspectorError: null,
@@ -371,6 +386,7 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
       inspectorTurnId: turnId,
       inspectorTurnDetail: null,
       inspectorMessages: null,
+      inspectorContext: null,
       inspectorAtoms: null,
       inspectorLoading: true,
       inspectorError: null,
@@ -387,6 +403,10 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
         set({ inspectorLoading: false, inspectorError: "Failed to load messages" });
       }
     });
+    fetchTurnContextInspector(turnId).then((data) => {
+      if (seq !== _inspectorSeq) return;
+      if (data) set({ inspectorContext: data });
+    });
     fetchTurnAtoms(turnId).then((data) => {
       if (seq !== _inspectorSeq) return;
       if (data) set({ inspectorAtoms: data });
@@ -399,6 +419,7 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
       inspectorTurnId: null,
       inspectorTurnDetail: null,
       inspectorMessages: null,
+      inspectorContext: null,
       inspectorAtoms: null,
       inspectorLoading: false,
       inspectorError: null,

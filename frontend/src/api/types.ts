@@ -218,6 +218,69 @@ export interface TurnMessagesResponse {
   };
 }
 
+export interface PipelineStageEntry {
+  stage: string;
+  status: string;
+  ok: boolean;
+  reason?: string | null;
+}
+
+export interface PipelineAssemblyItem {
+  card_id?: string | null;
+  card_kind?: string | null;
+  depth?: string | null;
+  placement?: string | null;
+  token_cost?: number | null;
+  reason?: string | null;
+}
+
+export interface PipelineTrace {
+  version?: string;
+  request_id?: string;
+  session_id?: string;
+  stages?: PipelineStageEntry[];
+  canonicalization?: Record<string, unknown>;
+  memory?: Record<string, unknown>;
+  retrieval?: {
+    status?: string;
+    query_text_hash?: string | null;
+    query_embedding_model?: string | null;
+    candidate_card_count?: number;
+    retrieved_event_count?: number;
+    fallback_reason?: string | null;
+    reason?: string | null;
+    trace?: Record<string, unknown>;
+    top_cards?: Record<string, unknown>[];
+  };
+  assembly?: {
+    status?: string;
+    plan_id?: string | null;
+    mode?: string | null;
+    budget?: Record<string, unknown>;
+    item_count?: number;
+    selected_item_count?: number;
+    selected_tokens?: number;
+    items?: PipelineAssemblyItem[];
+    decision_trace?: Record<string, unknown>[];
+    reason?: string | null;
+  };
+  materialization?: {
+    status?: string;
+    materialized_payload_id?: string | null;
+    plan_id?: string | null;
+    provider_format?: string | null;
+    token_estimate?: number | null;
+    diff_summary?: Record<string, unknown>;
+    changed_paths?: string[];
+    changed_blocks?: string[];
+    validation?: Record<string, unknown>;
+    fallback?: Record<string, unknown>;
+    manifest_plan?: Record<string, unknown>;
+    payload_hash?: string | null;
+    reason?: string | null;
+  };
+}
+
 export interface TurnContextInspectorResponse {
   turn_id: string;
   request_id: string;
@@ -272,6 +335,7 @@ export interface TurnContextInspectorResponse {
     changed_blocks: string[];
     fallback_reason: string | null;
   };
+  pipeline_trace?: PipelineTrace;
 }
 
 export interface AtomEntry {

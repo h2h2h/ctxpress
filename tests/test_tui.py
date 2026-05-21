@@ -90,6 +90,72 @@ def test_inspector_resize_keeps_split_pane_topology() -> None:
         assert "wire" in rendered
 
 
+def test_hitl_screen_shows_read_only_assembly_without_pending_review() -> None:
+    state = TuiState(screen="hitl")
+    state.snapshot_data = {
+        "inspector": {
+            "request_id": "req_auto",
+            "pipeline_trace": {
+                "request_id": "req_auto",
+                "retrieval": {
+                    "status": "available",
+                    "retrieved_event_count": 2,
+                    "candidate_card_count": 3,
+                    "query_embedding_model": "bge-m3",
+                },
+                "assembly": {
+                    "status": "available",
+                    "plan_id": "assembly:req_auto",
+                    "mode": "auto",
+                    "budget": {"available_tokens": 1000},
+                    "item_count": 3,
+                    "selected_item_count": 2,
+                    "selected_tokens": 180,
+                    "items": [
+                        {
+                            "card_id": "event:auth",
+                            "card_kind": "event",
+                            "depth": "summary",
+                            "placement": "manifest",
+                            "token_cost": 140,
+                            "reason": "selected by retrieval rank",
+                        },
+                        {
+                            "card_id": "tool:search",
+                            "card_kind": "tool_cluster",
+                            "depth": "stub",
+                            "placement": "manifest",
+                            "token_cost": 40,
+                            "reason": "downgraded by budget",
+                        },
+                    ],
+                    "decision_trace": [
+                        {
+                            "card_id": "event:auth",
+                            "retrieval_rank": 1,
+                            "selected_depth": "summary",
+                            "remaining_after": 860,
+                        }
+                    ],
+                },
+                "materialization": {
+                    "status": "ok",
+                    "materialized_payload_id": "mat:req_auto",
+                    "token_estimate": 2048,
+                },
+            },
+        }
+    }
+
+    rendered = _render_text(state, 140, 32)
+
+    assert "read-only assembly view" in rendered
+    assert "no HITL hold" in rendered
+    assert "event:auth" in rendered
+    assert "tool:search" in rendered
+    assert "enable HITL hold to edit" in rendered
+
+
 def test_conversation_panel_separates_turn_selection() -> None:
     source = DemoDataSource()
     state = TuiState(demo=True)

@@ -110,6 +110,9 @@ def fallback_memory_materialized_payload(
 ) -> MaterializedPayload:
     raw_json = _stable_json(raw_payload)
     raw_hash = _sha(raw_payload)
+    metadata: dict[str, object] = {"generated_by": "auto_memory", "trace": dict(trace or {})}
+    if isinstance(trace, dict) and isinstance(trace.get("assembly_plan"), dict):
+        metadata["assembly_plan"] = dict(trace["assembly_plan"])
     return MaterializedPayload(
         materialized_payload_id="mat_" + raw_hash,
         plan_id=plan_id,
@@ -135,7 +138,7 @@ def fallback_memory_materialized_payload(
             "reason": reason,
             "fallback_payload_hash": "sha256:raw:" + raw_hash,
         },
-        metadata={"generated_by": "auto_memory", "trace": dict(trace or {})},
+        metadata=metadata,
     )
 
 

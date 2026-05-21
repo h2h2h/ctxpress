@@ -627,6 +627,56 @@ def test_turn_context_inspector_pipeline_trace_from_materialized_payload():
     assert trace["materialization"]["manifest_plan"]["wrapper"] == "ctxpress_memory_context"
 
 
+def test_turn_context_inspector_reads_assembly_plan_from_fallback_trace():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+        token_counter={"type": "estimate"},
+        memory={"enabled": True, "run_after_turns": 2},
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    raw = _inspector_rewrite_raw()
+    request_id = "inspect_fallback_trace"
+    session_id = "sess_fallback_trace"
+    _emit_turn_with_raw(
+        store, request_id, session_id, raw, fmt="anthropic", model="claude-sonnet-4"
+    )
+    materialized = _pipeline_materialized_record(request_id)
+    metadata = materialized["metadata"]
+    assembly_plan = metadata.pop("assembly_plan")
+    candidate_set = metadata.pop("candidate_set")
+    metadata["trace"] = {
+        "retrieval": candidate_set["retrieval_trace"],
+        "candidate_card_count": len(candidate_set["candidate_cards"]),
+        "assembly_plan": assembly_plan,
+        "fallback_reason": "memory_assembly_no_selected_cards",
+    }
+    materialized["fallback"] = {
+        "state": "fallback_transparent",
+        "reason": "memory_assembly_no_selected_cards",
+        "fallback_payload_hash": "sha256:raw:fallback",
+    }
+    store.list_materialized_payload_records = (
+        lambda request_id=None, session_id=None, limit=10: [materialized]
+    )
+    store.list_assembly_plan_records = lambda request_id=None, session_id=None, limit=10: []
+
+    r = c.get(f"/_api/turns/{request_id}/inspector")
+
+    assert r.status_code == 200
+    trace = r.json()["pipeline_trace"]
+    assert trace["retrieval"]["status"] == "fallback"
+    assert trace["retrieval"]["candidate_card_count"] == 1
+    assert trace["assembly"]["plan_id"] == f"assembly:{request_id}"
+    assert trace["assembly"]["selected_item_count"] == 1
+    assert trace["assembly"]["items"][0]["card_id"] == "event:pipeline"
+    assert trace["materialization"]["fallback"]["reason"] == "memory_assembly_no_selected_cards"
+
+
 def _pipeline_materialized_record(request_id: str) -> dict:
     assembly_plan = {
         "plan_id": f"assembly:{request_id}",
