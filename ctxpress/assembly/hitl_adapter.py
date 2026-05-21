@@ -16,10 +16,9 @@ from ctxpress.assembly.models import (
 )
 from ctxpress.assembly.projection import projected_cards_to_context_cards
 from ctxpress.blocks.model import Atom
-from ctxpress.hitl.cards import ContextCards
+from ctxpress.hitl.cards import ContextCards, collections_from_context_cards
 from ctxpress.hitl.model import (
     BudgetEstimate,
-    CardCollectionDto,
     CompiledCardResult,
     CompileResult,
     CompilerHint,
@@ -109,7 +108,10 @@ def context_cards_from_assembly_plan(
         )
         for card in projected_cards_to_context_cards(cards, selected_card_ids=selected)
     )
-    return ContextCards(collections=_collections(context_cards), cards=context_cards)
+    return ContextCards(
+        collections=collections_from_context_cards(context_cards),
+        cards=context_cards,
+    )
 
 
 def patch_assembly_plan_from_logical_draft(
@@ -381,25 +383,4 @@ def _card_result(item: AssemblyItem) -> CompiledCardResult:
         tokens_after=item.token_cost,
         changed=item.placement == "manifest" or item.depth != "full",
         reason=item.reason,
-    )
-
-
-def _collections(cards) -> tuple[CardCollectionDto, ...]:
-    configs = (
-        ("facts", "facts", "Facts"),
-        ("summaries", "summaries", "Summaries"),
-        ("tools", "tools", "Tools"),
-        ("sources", "sources", "Sources"),
-    )
-    return tuple(
-        CardCollectionDto(
-            collection_id=collection_id,
-            kind=kind,  # type: ignore[arg-type]
-            title=title,
-            count=len(rows := [card for card in cards if card.collection_id == collection_id]),
-            loaded_count=sum(1 for card in rows if card.state == "loaded"),
-            issue_count=0,
-            total_tokens=sum(card.tokens_summary or card.tokens_full for card in rows),
-        )
-        for collection_id, kind, title in configs
     )

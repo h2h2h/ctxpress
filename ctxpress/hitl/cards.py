@@ -67,7 +67,7 @@ def build_context_cards(
     tool_clusters = tool_clusters_from_atoms(raw_body or {}, provider_format, atoms)
     cards.extend(_tool_cards(tool_clusters, atoms, selected))
     cards.extend(_source_cards(request_id, atoms, raw_body, selected))
-    collections = _collections(cards)
+    collections = collections_from_context_cards(cards)
     return ContextCards(collections=collections, cards=tuple(cards), tool_clusters=tool_clusters)
 
 
@@ -357,7 +357,9 @@ def _source_cards(
     return cards
 
 
-def _collections(cards: list[ContextCardDto]) -> tuple[CardCollectionDto, ...]:
+def collections_from_context_cards(
+    cards: list[ContextCardDto] | tuple[ContextCardDto, ...],
+) -> tuple[CardCollectionDto, ...]:
     configs = (
         ("facts", "facts", "Facts"),
         ("summaries", "summaries", "Summaries"),

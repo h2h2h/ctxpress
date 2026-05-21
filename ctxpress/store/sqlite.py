@@ -37,6 +37,10 @@ from ctxpress.store.memory import MemoryStore
 _log = logging.getLogger(__name__)
 
 _CURRENT_VERSION = 8
+_JSON_RECORD_COLUMNS = {
+    "assembly_plans": "plan_json",
+    "materialized_payloads": "metadata_json",
+}
 
 _SCHEMA_V1 = """\
 CREATE TABLE IF NOT EXISTS _schema_version (
@@ -1288,24 +1292,13 @@ class SqliteStore:
         session_id: str | None = None,
         limit: int = 10,
     ) -> list[dict]:
-        clauses: list[str] = []
-        params: list[object] = []
-        if request_id:
-            clauses.append("request_id = ?")
-            params.append(request_id)
-        if session_id:
-            clauses.append("session_id = ?")
-            params.append(session_id)
-        where = " WHERE " + " AND ".join(clauses) if clauses else ""
-        params.append(max(1, int(limit)))
-        with self._lock:
-            rows = self._conn.execute(
-                "SELECT plan_json FROM assembly_plans"
-                + where
-                + " ORDER BY created_at DESC LIMIT ?",
-                tuple(params),
-            ).fetchall()
-        return [_json_dict(row[0]) for row in rows]
+        return self._list_json_records(
+            table="assembly_plans",
+            json_column="plan_json",
+            request_id=request_id,
+            session_id=session_id,
+            limit=limit,
+        )
 
     def list_materialized_payload_records(
         self,
@@ -1314,6 +1307,25 @@ class SqliteStore:
         session_id: str | None = None,
         limit: int = 10,
     ) -> list[dict]:
+        return self._list_json_records(
+            table="materialized_payloads",
+            json_column="metadata_json",
+            request_id=request_id,
+            session_id=session_id,
+            limit=limit,
+        )
+
+    def _list_json_records(
+        self,
+        *,
+        table: str,
+        json_column: str,
+        request_id: str | None = None,
+        session_id: str | None = None,
+        limit: int = 10,
+    ) -> list[dict]:
+        if _JSON_RECORD_COLUMNS.get(table) != json_column:
+            raise ValueError(f"unsupported json record query: {table}.{json_column}")
         clauses: list[str] = []
         params: list[object] = []
         if request_id:
@@ -1326,9 +1338,7 @@ class SqliteStore:
         params.append(max(1, int(limit)))
         with self._lock:
             rows = self._conn.execute(
-                "SELECT metadata_json FROM materialized_payloads"
-                + where
-                + " ORDER BY created_at DESC LIMIT ?",
+                f"SELECT {json_column} FROM {table}{where} ORDER BY created_at DESC LIMIT ?",
                 tuple(params),
             ).fetchall()
         return [_json_dict(row[0]) for row in rows]
