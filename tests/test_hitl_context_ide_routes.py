@@ -13,6 +13,7 @@ from ctxpress.config import (
     HitlConfig,
     HitlTriggerConfig,
     ListenConfig,
+    MemoryConfig,
     UpstreamConfig,
 )
 from ctxpress.observe.bus import EventBus
@@ -189,3 +190,189 @@ async def test_hitl_context_routes_compile_and_release_logical_draft() -> None:
     assert result.metadata.source == "hitl_user"
     assert result.materialized_payload is not None
     assert "ctxpress_selected_context" in str(result.materialized_payload)
+
+
+@pytest.mark.asyncio
+async def test_hitl_context_routes_edit_memory_assembly_draft(tmp_path) -> None:
+    from ctxpress.store.sqlite import SqliteStore
+
+    bus = EventBus()
+    store = SqliteStore(tmp_path / "hitl_memory.db")
+    await _write_hitl_memory_fixture(store, session_id="sess_hitl")
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+        context_window=ContextWindowConfig(default=12000),
+        token_counter={"type": "estimate"},
+        auto={
+            "enabled": True,
+            "memory_retrieval_timeout_s": 0.5,
+            "memory_assembly_max_tokens": 1024,
+            "memory_assembly_safety_margin_tokens": 0,
+        },
+        memory=MemoryConfig(enabled=True, run_after_turns=2),
+        hitl=HitlConfig(enabled=True, trigger=HitlTriggerConfig(manual_hold_next=True)),
+    )
+    app = create_app(cfg, bus, store)
+    coordinator = app.state.coordinator
+    review = _context_review("ctx_memory_route")
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as ac:
+        hold_task = asyncio.ensure_future(
+            coordinator.hold(
+                "ctx_memory_route",
+                "sess_hitl",
+                None,
+                review.proposed_recipe,
+                timeout_s=5.0,
+                review=review,
+            )
+        )
+        await asyncio.sleep(0.05)
+
+        dto_response = await ac.get("/_api/tui/hitl-context/ctx_memory_route")
+        assert dto_response.status_code == 200
+        dto = dto_response.json()
+        event_card = next(
+            card
+            for card in dto["available_cards"]
+            if card["metadata"].get("projected_card_kind") == "event"
+        )
+        assert event_card["available_depths"] == ["full", "summary", "preview", "stub", "omit"]
+        assert dto["draft"]["selections"]
+        assert dto["draft"]["selections"][0]["depth"] in {"full", "summary", "preview", "stub"}
+
+        draft = {
+            **dto["draft"],
+            "selections": [
+                {
+                    "selection_id": f"sel:{event_card['card_id']}",
+                    "card_id": event_card["card_id"],
+                    "card_kind": event_card["kind"],
+                    "action": "add",
+                    "depth": "stub",
+                    "source_refs": event_card["source_refs"],
+                }
+            ],
+        }
+        compile_response = await ac.post(
+            "/_api/tui/hitl-context/ctx_memory_route/compile",
+            json={"draft": draft},
+        )
+        assert compile_response.status_code == 200
+        compiled = compile_response.json()
+        assert compiled["status"] == "ok"
+        assert compiled["manifest_plan"]["wrapper"] == "ctxpress_memory_context"
+        assert "ctxpress_memory_context" in str(compiled["preview_payload"])
+        assert next(
+            result
+            for result in compiled["card_results"]
+            if result["card_id"] == event_card["card_id"]
+        )["physical_depth"] == "stub"
+
+        release_response = await ac.post(
+            "/_api/tui/hitl-context/ctx_memory_route/release",
+            json={"draft": draft},
+        )
+        assert release_response.status_code == 200
+        result = await hold_task
+
+    assert result.materialized_payload is not None
+    assert "ctxpress_memory_context" in str(result.materialized_payload)
+    store.close()
+
+
+async def _write_hitl_memory_fixture(sqlite, *, session_id: str) -> None:
+    from ctxpress.memory.embeddings import HashingEmbeddingProvider, make_embedding_record
+    from ctxpress.memory.models import (
+        BoundaryAnchor,
+        CanonicalTurn,
+        EventSummary,
+        MemoryEvent,
+        RawEventContextRef,
+    )
+
+    provider = HashingEmbeddingProvider()
+    query_text = "Patch auth and add tests."
+    vector = (await provider.embed([query_text]))[0]
+    summary_ref = make_embedding_record(
+        text=query_text,
+        vector=vector,
+        provider=provider.provider,
+        model=provider.model,
+    )
+    anchor_ref = make_embedding_record(
+        text=query_text,
+        vector=vector,
+        provider=provider.provider,
+        model=provider.model,
+    )
+    turn1 = CanonicalTurn(
+        turn_id="turn-hitl-memory-1",
+        session_id=session_id,
+        turn_index=0,
+        timestamp=1.0,
+        request_id="req-hitl-memory-1",
+        user_text="Discuss remembered auth design",
+        assistant_text="Remembered auth design: tests are required.",
+        source_refs=("source:memory:hitl1",),
+        content_hash="hash-hitl-memory-1",
+    )
+    turn2 = CanonicalTurn(
+        turn_id="turn-hitl-memory-2",
+        session_id=session_id,
+        turn_index=1,
+        timestamp=2.0,
+        request_id="req-hitl-memory-2",
+        user_text="Continue auth work",
+        assistant_text="Use the existing auth helper before adding regressions.",
+        source_refs=("source:memory:hitl2",),
+        content_hash="hash-hitl-memory-2",
+    )
+    raw_ref = RawEventContextRef(
+        raw_context_ref_id="rawctx-hitl-memory",
+        event_id="event-hitl-memory",
+        canonical_turn_ids=("turn-hitl-memory-1", "turn-hitl-memory-2"),
+        source_refs=("source:memory:hitl1", "source:memory:hitl2"),
+        payload_refs=("payload:req-hitl-memory-1", "payload:req-hitl-memory-2"),
+    )
+    sqlite.write_canonical_turn(turn1)
+    sqlite.write_canonical_turn(turn2)
+    sqlite.write_embedding_record(summary_ref)
+    sqlite.write_embedding_record(anchor_ref)
+    sqlite.write_event_summary(
+        EventSummary(
+            summary_id="summary-hitl-memory",
+            event_id="event-hitl-memory",
+            text="Remembered auth design: tests are required.",
+            embedding_ref=summary_ref.embedding_ref,
+        )
+    )
+    sqlite.write_boundary_anchor(
+        BoundaryAnchor(
+            boundary_anchor_id="anchor-hitl-memory",
+            from_event_id=None,
+            to_event_id="event-hitl-memory",
+            text=query_text,
+            embedding_ref=anchor_ref.embedding_ref,
+        )
+    )
+    sqlite.write_raw_event_context_ref(raw_ref)
+    sqlite.write_memory_event(
+        MemoryEvent(
+            event_id="event-hitl-memory",
+            session_id=session_id,
+            conversation_id=None,
+            event_index=0,
+            start_turn_id="turn-hitl-memory-1",
+            end_turn_id="turn-hitl-memory-2",
+            start_ts=1.0,
+            end_ts=2.0,
+            summary_id="summary-hitl-memory",
+            boundary_anchor_id="anchor-hitl-memory",
+            raw_context_ref_id="rawctx-hitl-memory",
+        ),
+        turn_ids=("turn-hitl-memory-1", "turn-hitl-memory-2"),
+    )

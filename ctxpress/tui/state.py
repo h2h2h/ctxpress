@@ -685,8 +685,11 @@ class TuiState:
         if not request_id or not card_id or not card_kind:
             self.status = "no context card selected"
             return False
-        if representation is None and card_kind == "segment":
-            representation = "summary"
+        depth = _context_card_depth_for_selection(card, representation)
+        if representation is None and depth in {"summary", "full"}:
+            representation = depth
+        elif representation not in {"summary", "full"}:
+            representation = None
         body = {
             "selection": {
                 "selection_id": f"sel:{card_id}",
@@ -694,6 +697,7 @@ class TuiState:
                 "card_kind": card_kind,
                 "action": "add",
                 "representation": representation,
+                "depth": depth,
                 "source_refs": as_list(card.get("source_refs")),
             }
         }
@@ -1611,11 +1615,31 @@ def _available_depths(block: JsonDict) -> set[str]:
     raw = as_list(block.get("available_depths"))
     if raw:
         return {str(depth) for depth in raw}
+    metadata_depths = as_list(as_dict(block.get("metadata")).get("available_depths"))
+    if metadata_depths:
+        return {str(depth) for depth in metadata_depths}
     status = str(block.get("summary_status") or block.get("status") or "")
     depths = {"full", "preview", "metadata", "stub", "omit"}
     if status in {"ready", "summary_ready"}:
         depths.add("summary")
     return depths
+
+
+def _context_card_depth_for_selection(card: JsonDict, representation: str | None) -> str:
+    available = _available_depths(card)
+    if representation in {"summary", "full"} and representation in available:
+        return representation
+    selected_depth = str(card.get("selected_depth") or "")
+    if selected_depth in available:
+        return selected_depth
+    if str(card.get("kind") or "") == "segment" and "summary" in available:
+        return "summary"
+    if "full" in available:
+        return "full"
+    for depth in ("preview", "metadata", "stub", "summary"):
+        if depth in available:
+            return depth
+    return "omit"
 
 
 def _unavailable_depth_code(block: JsonDict, depth: str) -> str:
@@ -1689,10 +1713,16 @@ def _local_context_draft(context: JsonDict, body: JsonDict) -> JsonDict:
     draft["selections"] = selections
     updated["draft"] = draft
     selected = {str(item.get("card_id")) for item in selections}
+    depth_by_card = {
+        str(item.get("card_id")): str(item.get("depth") or item.get("representation") or "")
+        for item in selections
+    }
     cards = []
     for card in as_list(updated.get("available_cards")):
         card_row = dict(as_dict(card))
-        card_row["state"] = "loaded" if str(card_row.get("card_id")) in selected else "available"
+        card_id = str(card_row.get("card_id") or "")
+        card_row["state"] = "loaded" if card_id in selected else "available"
+        card_row["selected_depth"] = depth_by_card.get(card_id) or None
         cards.append(card_row)
     updated["available_cards"] = cards
     return updated

@@ -417,6 +417,7 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
             return JSONResponse({"error": "request not pending", "code": "not_pending"}, 404)
         _queue_tui_on_demand_summaries_once(app, review)
         await _ensure_tui_semantic_enrichment(app, review)
+        await _ensure_hitl_memory_context(app, store, config, review)
         draft = _hitl_context_saved_draft(app, request_id, config)
         return _hitl_context_ide_dto(app, store, config, review, draft)
 
@@ -425,11 +426,12 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
         review = _pending_review(app, request_id)
         if review is None:
             return JSONResponse({"error": "request not pending", "code": "not_pending"}, 404)
+        await _ensure_tui_semantic_enrichment(app, review)
+        await _ensure_hitl_memory_context(app, store, config, review)
         try:
             draft = _hitl_context_draft_from_body(app, request_id, body, config)
         except ValueError as exc:
             return JSONResponse({"error": str(exc), "code": "invalid_draft"}, 400)
-        await _ensure_tui_semantic_enrichment(app, review)
         _hitl_context_save_draft(app, draft)
         return _hitl_context_ide_dto(app, store, config, review, draft)
 
@@ -438,11 +440,12 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
         review = _pending_review(app, request_id)
         if review is None:
             return JSONResponse({"error": "request not pending", "code": "not_pending"}, 404)
+        await _ensure_tui_semantic_enrichment(app, review)
+        await _ensure_hitl_memory_context(app, store, config, review)
         try:
             draft = _hitl_context_draft_from_body(app, request_id, body, config)
         except ValueError as exc:
             return JSONResponse({"error": str(exc), "code": "invalid_draft"}, 400)
-        await _ensure_tui_semantic_enrichment(app, review)
         compile_result = _compile_hitl_context(app, store, config, review, draft)
         return compile_result.as_dict()
 
@@ -456,11 +459,12 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
         review = _pending_review(app, request_id)
         if review is None:
             return JSONResponse({"error": "request not pending", "code": "not_pending"}, 404)
+        await _ensure_tui_semantic_enrichment(app, review)
+        await _ensure_hitl_memory_context(app, store, config, review)
         try:
             draft = _hitl_context_draft_from_body(app, request_id, body, config)
         except ValueError as exc:
             return JSONResponse({"error": str(exc), "code": "invalid_draft"}, 400)
-        await _ensure_tui_semantic_enrichment(app, review)
         compile_result = _compile_hitl_context(app, store, config, review, draft)
         if compile_result.status == "error" or compile_result.preview_payload is None:
             return JSONResponse(
@@ -3466,6 +3470,170 @@ async def _ensure_tui_semantic_enrichment(app, review) -> None:
         _log.warning("failed to enrich HITL context for %s", review.request_id, exc_info=True)
 
 
+async def _ensure_hitl_memory_context(app, store, config: Config, review) -> bool:
+    request_id = str(getattr(review, "request_id", "") or "")
+    if not request_id or _hitl_memory_context(app, request_id) is not None:
+        return True
+    memory_retrieval = getattr(app.state, "memory_retrieval", None)
+    if not _hitl_memory_available(config, store, memory_retrieval, review):
+        return False
+    completed_turns = _hitl_completed_memory_turn_count(store, review.session_id, request_id)
+    if completed_turns < config.memory.run_after_turns:
+        return False
+    if hasattr(store, "flush"):
+        await asyncio.to_thread(store.flush)
+    memory_scheduler = getattr(app.state, "memory_scheduler", None)
+    if memory_scheduler is not None and hasattr(memory_scheduler, "wait_idle"):
+        idle = await memory_scheduler.wait_idle(
+            review.session_id,
+            timeout_s=config.auto.memory_retrieval_timeout_s,
+        )
+        if not idle:
+            return False
+    if not _hitl_memory_minimum_index_ready(store, review.session_id):
+        return False
+    query_text = _hitl_current_user_query_text(review)
+    if not query_text:
+        return False
+    try:
+        candidate_set = await memory_retrieval.retrieve(
+            request_id=request_id,
+            session_id=review.session_id,
+            query_text=query_text,
+            conversation_id=review.conversation_id,
+        )
+    except Exception:
+        _log.warning("HITL memory retrieval failed for %s", request_id, exc_info=True)
+        return False
+    if not candidate_set.candidate_cards:
+        return False
+
+    from ctxpress.assembly.greedy import GreedyAssemblyPlanner, projected_cards_from_dicts
+    from ctxpress.assembly.hitl_adapter import HitlAssemblyContext
+
+    cards = projected_cards_from_dicts(candidate_set.candidate_cards)
+    plan = GreedyAssemblyPlanner().plan_candidate_set(
+        candidate_set,
+        budget=_hitl_memory_assembly_budget(app, config, review),
+        mode="hitl",
+    )
+    contexts = getattr(app.state, "hitl_memory_contexts", None)
+    if contexts is None:
+        contexts = {}
+        app.state.hitl_memory_contexts = contexts
+    contexts[request_id] = HitlAssemblyContext(
+        candidate_set=candidate_set,
+        base_plan=plan,
+        cards=cards,
+    )
+    return True
+
+
+def _hitl_memory_context(app, request_id: str):
+    contexts = getattr(app.state, "hitl_memory_contexts", None)
+    if not isinstance(contexts, dict):
+        return None
+    return contexts.get(request_id)
+
+
+def _hitl_memory_available(config: Config, store, memory_retrieval, review) -> bool:
+    return bool(
+        config.memory.enabled
+        and config.auto.memory_retrieval_enabled
+        and store is not None
+        and memory_retrieval is not None
+        and getattr(review, "raw_body", None) is not None
+        and hasattr(store, "list_canonical_turns")
+        and hasattr(store, "list_memory_events")
+    )
+
+
+def _hitl_completed_memory_turn_count(store, session_id: str, current_request_id: str) -> int:
+    if store is None or not hasattr(store, "list_canonical_turns"):
+        return 0
+    return sum(
+        1
+        for turn in store.list_canonical_turns(session_id)
+        if getattr(turn, "request_id", None) != current_request_id
+        and bool(str(getattr(turn, "assistant_text", "") or "").strip())
+    )
+
+
+def _hitl_memory_minimum_index_ready(store, session_id: str) -> bool:
+    if store is None or not hasattr(store, "list_memory_events"):
+        return False
+    events = [
+        event
+        for event in store.list_memory_events(session_id)
+        if getattr(event, "lifecycle_state", "active") == "active"
+    ]
+    for event in events:
+        if not getattr(event, "summary_id", None) or not getattr(event, "raw_context_ref_id", None):
+            continue
+        if hasattr(store, "get_event_summary") and store.get_event_summary(event.summary_id) is None:
+            continue
+        if (
+            hasattr(store, "get_raw_event_context_ref")
+            and store.get_raw_event_context_ref(event.raw_context_ref_id) is None
+        ):
+            continue
+        return True
+    return False
+
+
+def _hitl_current_user_query_text(review) -> str:
+    from ctxpress.memory.canonical_turns import canonical_turn_from_request
+
+    turn = canonical_turn_from_request(
+        turn_id=review.request_id,
+        session_id=review.session_id,
+        turn_index=0,
+        timestamp=time.time(),
+        provider_format=review.format,
+        raw_body=review.raw_body or {},
+        request_id=review.request_id,
+        conversation_id=review.conversation_id,
+    )
+    return turn.user_text.strip()
+
+
+def _hitl_memory_assembly_budget(app, config: Config, review):
+    from ctxpress.assembly.models import AssemblyBudget
+    from ctxpress.proxy.formats import get_format
+
+    analyzer = getattr(app.state, "analyzer", None)
+    fmt = get_format(review.format)
+    analysis = None
+    if analyzer is not None and fmt is not None and isinstance(review.raw_body, dict):
+        try:
+            analysis = analyzer.analyze(review.raw_body, fmt)
+        except Exception:
+            _log.warning("failed to analyze HITL memory payload for %s", review.request_id, exc_info=True)
+    safety = config.auto.memory_assembly_safety_margin_tokens
+    max_memory = config.auto.memory_assembly_max_tokens
+    context_window = config.context_window.default
+    if analysis is None:
+        reserved_provider = 0
+        reserved_current = 0
+        reserved_recent = sum(int(getattr(atom, "tokens", 0) or 0) for atom in review.atoms)
+        base_window = context_window or reserved_recent + safety + max_memory
+    else:
+        reserved_provider = analysis.system_tokens + analysis.tool_definitions_tokens
+        reserved_current = analysis.current_message_tokens
+        reserved_recent = analysis.history_messages_tokens
+        base_window = context_window or analysis.total_tokens + safety + max_memory
+    available = max(0, base_window - reserved_provider - reserved_current - reserved_recent - safety)
+    if available > max_memory:
+        base_window = reserved_provider + reserved_current + reserved_recent + safety + max_memory
+    return AssemblyBudget(
+        context_window=base_window,
+        reserved_provider_tokens=reserved_provider,
+        reserved_current_user_tokens=reserved_current,
+        reserved_recent_context_tokens=reserved_recent,
+        safety_margin_tokens=safety,
+    )
+
+
 def _recent_error_count(store, *, within_seconds: int) -> int:
     cutoff = time.time() - within_seconds
     count = 0
@@ -3567,6 +3735,15 @@ def _hitl_context_saved_draft(app, request_id: str, config: Config):
     draft = drafts.get(request_id)
     if draft is not None:
         return draft
+    memory_context = _hitl_memory_context(app, request_id)
+    if memory_context is not None:
+        from ctxpress.assembly.hitl_adapter import logical_draft_from_assembly_plan
+
+        return logical_draft_from_assembly_plan(
+            memory_context.base_plan,
+            memory_context.cards,
+            target_window=config.context_window.default,
+        )
     return LogicalContextDraft.initial(
         request_id,
         target_window=config.context_window.default,
@@ -3604,21 +3781,12 @@ def _hitl_context_draft_from_body(app, request_id: str, body: dict, config: Conf
 
 
 def _hitl_context_ide_dto(app, store, config: Config, review, draft) -> dict:
-    from ctxpress.hitl.compiler import compile_logical_draft
     from ctxpress.hitl.model import HitlContextIdeDto
     from ctxpress.observe.tokens import build_counter
 
     counter = build_counter(config.token_counter.type)
     cards = _hitl_context_cards(app, store, config, review, draft, counter)
-    compile_result = compile_logical_draft(
-        raw_payload=review.raw_body or {},
-        provider_format=review.format,
-        model=review.model,
-        atoms=review.atoms,
-        cards=cards,
-        draft=draft,
-        counter=counter,
-    )
+    compile_result = _compile_hitl_context(app, store, config, review, draft)
     return HitlContextIdeDto(
         request_id=review.request_id,
         card_collections=cards.collections,
@@ -3634,6 +3802,21 @@ def _compile_hitl_context(app, store, config: Config, review, draft):
     from ctxpress.observe.tokens import build_counter
 
     counter = build_counter(config.token_counter.type)
+    memory_context = _hitl_memory_context(app, review.request_id)
+    if memory_context is not None:
+        from ctxpress.assembly.hitl_adapter import compile_memory_hitl_draft
+
+        return compile_memory_hitl_draft(
+            raw_payload=review.raw_body or {},
+            provider_format=review.format,
+            model=review.model,
+            atoms=review.atoms,
+            base_plan=memory_context.base_plan,
+            cards=memory_context.cards,
+            draft=draft,
+            counter=counter,
+            store=store,
+        )
     cards = _hitl_context_cards(app, store, config, review, draft, counter)
     return compile_logical_draft(
         raw_payload=review.raw_body or {},
@@ -3649,6 +3832,16 @@ def _compile_hitl_context(app, store, config: Config, review, draft):
 def _hitl_context_cards(app, store, config: Config, review, draft, counter):
     from ctxpress.blocks.segmenter import fallback_segments_from_compact_groups
     from ctxpress.hitl.cards import build_context_cards
+
+    memory_context = _hitl_memory_context(app, review.request_id)
+    if memory_context is not None:
+        from ctxpress.assembly.hitl_adapter import context_cards_from_assembly_plan
+
+        return context_cards_from_assembly_plan(
+            memory_context.base_plan,
+            memory_context.cards,
+            draft=draft,
+        )
 
     summary_statuses = _summary_statuses_for_atoms(app, review.atoms, config)
     summaries = _summary_map_from_statuses(summary_statuses)

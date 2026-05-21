@@ -11,7 +11,7 @@ from typing import Literal
 from ctxpress.assembly.models import AssemblyPlan, CardDepth, ProjectedCard
 from ctxpress.blocks.model import Atom
 from ctxpress.hitl.manifest import build_manifest_plan, materialize_manifest_payload
-from ctxpress.hitl.model import ManifestSection
+from ctxpress.hitl.model import ManifestPlan, ManifestSection
 from ctxpress.hitl.provider_graph import build_provider_graph
 from ctxpress.memory.models import CanonicalTurn, RawEventContextRef
 from ctxpress.observe.tokens import TokenCounter
@@ -23,6 +23,7 @@ class AssemblyMaterialization:
     payload: dict
     materialized_payload: MaterializedPayload
     selected_card_ids: tuple[str, ...]
+    manifest_plan: ManifestPlan
 
 
 def materialize_memory_assembly_plan(
@@ -93,6 +94,7 @@ def materialize_memory_assembly_plan(
         payload=payload,
         materialized_payload=materialized,
         selected_card_ids=selected_card_ids,
+        manifest_plan=manifest_plan,
     )
 
 

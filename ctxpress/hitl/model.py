@@ -9,6 +9,7 @@ from typing import Literal
 JsonDict = dict[str, object]
 
 CardKind = Literal["fact", "segment", "tool_cluster", "source_span"]
+CardDepth = Literal["full", "summary", "preview", "metadata", "stub", "omit"]
 CollectionKind = Literal["facts", "summaries", "tools", "sources"]
 CompileMode = Literal["cache_safe", "balanced", "freeform"]
 SelectionAction = Literal["add", "remove"]
@@ -57,6 +58,9 @@ class ContextCardDto:
     metadata: JsonDict = field(default_factory=dict)
 
     def as_dict(self) -> JsonDict:
+        available_depths = self.metadata.get("available_depths")
+        token_cost_by_depth = self.metadata.get("token_cost_by_depth")
+        selected_depth = self.metadata.get("selected_depth")
         return {
             "card_id": self.card_id,
             "collection_id": self.collection_id,
@@ -73,6 +77,13 @@ class ContextCardDto:
             "retrieval": self.retrieval,
             "summary_status": self.summary_status,
             "representation_options": list(self.representation_options),
+            "available_depths": list(available_depths)
+            if isinstance(available_depths, (list, tuple))
+            else [],
+            "token_cost_by_depth": dict(token_cost_by_depth)
+            if isinstance(token_cost_by_depth, dict)
+            else {},
+            "selected_depth": selected_depth if isinstance(selected_depth, str) else None,
             "metadata": dict(self.metadata),
         }
 
@@ -117,6 +128,7 @@ class DraftSelection:
     card_kind: CardKind
     action: SelectionAction = "add"
     representation: Representation | None = None
+    depth: CardDepth | None = None
     priority: Literal["hard"] = "hard"
     source_refs: tuple[str, ...] = ()
     created_at: float = 0.0
@@ -133,12 +145,17 @@ class DraftSelection:
         representation = str(raw_rep) if raw_rep is not None else None
         if representation not in {None, "summary", "full"}:
             raise ValueError(f"invalid representation: {representation}")
+        raw_depth = value.get("depth")
+        depth = str(raw_depth) if raw_depth is not None else None
+        if depth not in {None, "full", "summary", "preview", "metadata", "stub", "omit"}:
+            raise ValueError(f"invalid depth: {depth}")
         return cls(
             selection_id=str(value.get("selection_id") or ""),
             card_id=str(value.get("card_id") or ""),
             card_kind=kind,  # type: ignore[arg-type]
             action=action,  # type: ignore[arg-type]
             representation=representation,  # type: ignore[arg-type]
+            depth=depth,  # type: ignore[arg-type]
             priority="hard",
             source_refs=tuple(str(ref) for ref in _as_list(value.get("source_refs"))),
             created_at=float(value.get("created_at") or time.time()),
@@ -151,6 +168,7 @@ class DraftSelection:
             "card_kind": self.card_kind,
             "action": self.action,
             "representation": self.representation,
+            "depth": self.depth,
             "priority": self.priority,
             "source_refs": list(self.source_refs),
             "created_at": self.created_at,

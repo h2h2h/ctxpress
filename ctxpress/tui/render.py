@@ -1265,7 +1265,8 @@ def _hitl_available_context_panel(
             mode = _context_card_options(row)
             estimate = _context_card_token_estimate(
                 row,
-                "summary" if str(row.get("kind") or "") == "segment" else "full",
+                str(row.get("selected_depth") or "")
+                or ("summary" if str(row.get("kind") or "") == "segment" else "full"),
             )
             lines.append(
                 Text.assemble(
@@ -1336,14 +1337,14 @@ def _hitl_context_draft_panel(
         lines.append(_rule(24))
         for index, item in enumerate(selections[:8], start=1):
             card = cards.get(str(item.get("card_id"))) or {}
-            representation = str(item.get("representation") or "add")
+            depth = str(item.get("depth") or item.get("representation") or "add")
             estimate = _context_selection_token_estimate(card, item)
             lines.append(
                 Text.assemble(
                     _value(f"{index}. ", THEME.proc_misc),
                     _value(clip(card.get("title") or item.get("card_id"), 34), THEME.main_fg),
                     _muted("  "),
-                    _value(representation, THEME.context_box),
+                    _value(depth, THEME.context_box),
                     _muted("  "),
                     _value(tokens(estimate), THEME.graph_text),
                 )
@@ -1592,6 +1593,15 @@ def _context_card_marker(card: dict[str, Any]) -> str:
 
 
 def _context_card_options(card: dict[str, Any]) -> str:
+    depths = [str(item) for item in as_list(card.get("available_depths")) if item]
+    if not depths:
+        depths = [
+            str(item)
+            for item in as_list(as_dict(card.get("metadata")).get("available_depths"))
+            if item
+        ]
+    if depths:
+        return "/".join(depths)
     options = [str(item) for item in as_list(card.get("representation_options")) if item]
     if not options:
         return "add"
@@ -1601,15 +1611,22 @@ def _context_card_options(card: dict[str, Any]) -> str:
 def _context_selection_token_estimate(card: dict[str, Any], selection: dict[str, Any]) -> int:
     if str(selection.get("action") or "add") == "remove":
         return 0
-    representation = str(selection.get("representation") or "")
-    if not representation or representation == "add":
-        representation = "summary" if str(card.get("kind") or "") == "segment" else "full"
-    return _context_card_token_estimate(card, representation)
+    depth = str(selection.get("depth") or selection.get("representation") or "")
+    if not depth or depth == "add":
+        depth = str(card.get("selected_depth") or "") or (
+            "summary" if str(card.get("kind") or "") == "segment" else "full"
+        )
+    return _context_card_token_estimate(card, depth)
 
 
 def _context_card_token_estimate(card: dict[str, Any], representation: str) -> int:
-    if representation in {"remove", "metadata", "omit"}:
+    if representation in {"remove", "omit"}:
         return 0
+    costs = as_dict(card.get("token_cost_by_depth")) or as_dict(
+        as_dict(card.get("metadata")).get("token_cost_by_depth")
+    )
+    if representation in costs:
+        return integer(costs.get(representation))
     full = integer(card.get("tokens_full"))
     summary = integer(card.get("tokens_summary"))
     if representation == "summary":
