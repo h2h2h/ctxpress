@@ -46,6 +46,14 @@ class PersistConfig(BaseModel):
     path: str = "~/.ctxpress/store.db"
     scrub_secrets: bool = True
     warmup_events: int = 1000
+    response_text_max_chars: int = 200_000
+
+    @field_validator("response_text_max_chars")
+    @classmethod
+    def _non_negative_response_text_max_chars(cls, v: int) -> int:
+        if v < 0:
+            raise ValueError(f"response_text_max_chars must be non-negative, got {v}")
+        return v
 
 
 class ObserveConfig(BaseModel):

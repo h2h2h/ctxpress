@@ -23,6 +23,7 @@ def create_store(cfg, bus=None) -> MemoryStore:
         sqlite = SqliteStore(
             path=cfg.observe.persist.path,
             scrub_secrets=cfg.observe.persist.scrub_secrets,
+            response_text_max_chars=cfg.observe.persist.response_text_max_chars,
         )
         return WriteAheadStore(
             mem=mem,

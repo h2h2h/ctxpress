@@ -145,6 +145,8 @@ def test_accumulator_captures_response_preview():
         accum.feed_event(ev)
     assert accum.text_chars == len("Hello world. Here is your answer.")
     assert accum.preview == "Hello world. Here is your answer."
+    assert accum.response_text == "Hello world. Here is your answer."
+    assert accum.response_text_truncated is False
 
 
 def test_accumulator_caps_preview_at_500_chars():
@@ -162,6 +164,42 @@ def test_accumulator_caps_preview_at_500_chars():
     assert accum.text_chars == 1000
     assert len(accum.preview) == 500
     assert accum.preview == "x" * 500
+
+
+def test_accumulator_caps_full_response_text_independently_from_preview():
+    accum = UsageAccumulator("anthropic", response_text_max_chars=12)
+    parser = SSEParser()
+    payload = (
+        b"event: content_block_delta\n"
+        b'data: {"type":"content_block_delta","delta":{"type":"text_delta",'
+        b'"text":"Hello world. Here is your answer."}}\n\n'
+    )
+
+    for ev in parser.feed(payload):
+        accum.feed_event(ev)
+
+    assert accum.text_chars == len("Hello world. Here is your answer.")
+    assert accum.preview == "Hello world. Here is your answer."
+    assert accum.response_text == "Hello world."
+    assert accum.response_text_truncated is True
+
+
+def test_accumulator_captures_buffered_full_response_text():
+    accum = UsageAccumulator("openai-chat")
+
+    accum.feed_full_response(
+        {
+            "choices": [
+                {"message": {"content": "Buffered answer."}},
+            ],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 3},
+        }
+    )
+
+    assert accum.text_chars == len("Buffered answer.")
+    assert accum.preview == "Buffered answer."
+    assert accum.response_text == "Buffered answer."
+    assert accum.snapshot().output_tokens == 3
 
 
 def test_accumulator_tolerates_garbage():

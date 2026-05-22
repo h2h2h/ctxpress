@@ -61,11 +61,21 @@ def canonical_turn_with_response(
     *,
     assistant_text: str,
     response_id: str | None = None,
+    response_preview: str | None = None,
+    response_text_chars: int | None = None,
+    response_text_truncated: bool = False,
 ) -> CanonicalTurn:
+    metadata = dict(turn.metadata)
+    if response_preview is not None:
+        metadata["assistant_preview"] = response_preview
+    if response_text_chars is not None:
+        metadata["assistant_full_chars"] = max(0, int(response_text_chars))
+    metadata["assistant_truncated"] = bool(response_text_truncated)
     updated = replace(
         turn,
         assistant_text=assistant_text,
         response_id=response_id or turn.response_id,
+        metadata=metadata,
     )
     return replace(updated, content_hash=canonical_turn_content_hash(updated))
 

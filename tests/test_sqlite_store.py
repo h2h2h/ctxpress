@@ -1547,20 +1547,70 @@ def test_end_updates_canonical_turn(store: SqliteStore) -> None:
         _end(
             "r1",
             usage=TokenUsage(input_tokens=100, output_tokens=50),
+            response_text="assistant answer full",
             response_preview="assistant answer",
+            response_text_chars=len("assistant answer full"),
         )
     )
 
     row = store._conn.execute(
-        "SELECT usage_json, assistant_text, response_id, content_hash "
+        "SELECT usage_json, assistant_text, response_id, content_hash, response_text, metadata_json "
         "FROM canonical_turns WHERE turn_id = 'r1'"
     ).fetchone()
     usage = json.loads(row[0])
     assert usage["input_tokens"] == 100
     assert usage["output_tokens"] == 50
-    assert row[1] == "assistant answer"
+    assert row[1] == "assistant answer full"
     assert row[2] == "r1"
     assert row[3] != before.content_hash
+    assert row[4] == "assistant answer full"
+    metadata = json.loads(row[5])
+    assert metadata["assistant_preview"] == "assistant answer"
+    assert metadata["assistant_full_chars"] == len("assistant answer full")
+    assert metadata["assistant_truncated"] is False
+    payload = store._conn.execute(
+        "SELECT payload FROM events WHERE kind = 'request_end' AND request_id = 'r1'"
+    ).fetchone()[0]
+    assert "assistant answer full" not in payload
+    assert "response_text" not in json.loads(payload)
+
+
+def test_end_falls_back_to_preview_for_legacy_response_events(store: SqliteStore) -> None:
+    store.write_event(_start("r_preview", sid="s1"))
+
+    store.write_event(_end("r_preview", response_preview="preview only"))
+
+    row = store._conn.execute(
+        "SELECT response_text, assistant_text FROM canonical_turns WHERE turn_id = 'r_preview'"
+    ).fetchone()
+    assert row[0] == "preview only"
+    assert row[1] == "preview only"
+
+
+def test_end_caps_persisted_response_text_when_configured(db_path: Path) -> None:
+    store = SqliteStore(db_path, response_text_max_chars=8)
+    try:
+        store.write_event(_start("r_cap", sid="s1"))
+        store.write_event(
+            _end(
+                "r_cap",
+                response_text="assistant answer full",
+                response_preview="assistant answer",
+                response_text_chars=len("assistant answer full"),
+            )
+        )
+
+        row = store._conn.execute(
+            "SELECT response_text, assistant_text, metadata_json "
+            "FROM canonical_turns WHERE turn_id = 'r_cap'"
+        ).fetchone()
+        assert row[0] == "assistan"
+        assert row[1] == "assistan"
+        metadata = json.loads(row[2])
+        assert metadata["assistant_full_chars"] == len("assistant answer full")
+        assert metadata["assistant_truncated"] is True
+    finally:
+        store.close()
 
 
 def test_event_serialization_roundtrip(store: SqliteStore) -> None:

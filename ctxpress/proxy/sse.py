@@ -88,11 +88,18 @@ def _parse_block(block: bytes) -> _SSEEvent | None:
 
 
 _RESPONSE_PREVIEW_MAX_CHARS = 500
+_RESPONSE_TEXT_MAX_CHARS = 200_000
 
 
 class UsageAccumulator:
-    def __init__(self, format_name: str) -> None:
+    def __init__(
+        self,
+        format_name: str,
+        *,
+        response_text_max_chars: int = _RESPONSE_TEXT_MAX_CHARS,
+    ) -> None:
         self._fmt = format_name
+        self._response_text_max_chars = max(0, int(response_text_max_chars))
         self._anthropic_input = 0
         self._output = 0
         self._cache_create = 0
@@ -100,6 +107,9 @@ class UsageAccumulator:
         self._text_chars = 0
         self._preview_buf: list[str] = []
         self._preview_len = 0
+        self._response_buf: list[str] = []
+        self._response_len = 0
+        self._response_truncated = False
         # OpenAI-compatible raw fields — deferred until snapshot().
         self._oai_prompt_total = 0
         self._oai_cache_hit = 0
@@ -130,7 +140,7 @@ class UsageAccumulator:
                     if isinstance(blk, dict) and blk.get("type") == "text":
                         text = blk.get("text", "") or ""
                         self._text_chars += len(text)
-                        self._capture_preview(text)
+                        self._capture_text(text)
         elif self._fmt == "openai-chat":
             self._merge_openai_usage(body.get("usage"))
             choices = body.get("choices")
@@ -142,7 +152,7 @@ class UsageAccumulator:
                     content = msg.get("content")
                     if isinstance(content, str):
                         self._text_chars += len(content)
-                        self._capture_preview(content)
+                        self._capture_text(content)
 
     # ----------------------------------------------------------- anthropic
 
@@ -156,7 +166,7 @@ class UsageAccumulator:
             t = delta.get("text")
             if isinstance(t, str):
                 self._text_chars += len(t)
-                self._capture_preview(t)
+                self._capture_text(t)
 
     def _merge_anthropic_usage(self, usage) -> None:
         if not isinstance(usage, dict):
@@ -182,7 +192,7 @@ class UsageAccumulator:
                 content = delta.get("content")
                 if isinstance(content, str):
                     self._text_chars += len(content)
-                    self._capture_preview(content)
+                    self._capture_text(content)
         self._merge_openai_usage(obj.get("usage"))
 
     def _merge_openai_usage(self, usage) -> None:
@@ -238,6 +248,18 @@ class UsageAccumulator:
         # Buffered as separate fragments to avoid quadratic concat in hot path.
         return "".join(self._preview_buf)
 
+    @property
+    def response_text(self) -> str:
+        return "".join(self._response_buf)
+
+    @property
+    def response_text_truncated(self) -> bool:
+        return self._response_truncated
+
+    def _capture_text(self, fragment: str) -> None:
+        self._capture_preview(fragment)
+        self._capture_response_text(fragment)
+
     def _capture_preview(self, fragment: str) -> None:
         if self._preview_len >= _RESPONSE_PREVIEW_MAX_CHARS or not fragment:
             return
@@ -248,6 +270,24 @@ class UsageAccumulator:
         else:
             self._preview_buf.append(fragment[:remaining])
             self._preview_len += remaining
+
+    def _capture_response_text(self, fragment: str) -> None:
+        if not fragment:
+            return
+        if self._response_text_max_chars <= 0:
+            self._response_truncated = True
+            return
+        if self._response_len >= self._response_text_max_chars:
+            self._response_truncated = True
+            return
+        remaining = self._response_text_max_chars - self._response_len
+        if len(fragment) <= remaining:
+            self._response_buf.append(fragment)
+            self._response_len += len(fragment)
+        else:
+            self._response_buf.append(fragment[:remaining])
+            self._response_len += remaining
+            self._response_truncated = True
 
 
 def _as_int(v) -> int:

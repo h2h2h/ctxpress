@@ -99,6 +99,12 @@ class TestPersistenceGate:
         )
         validate_persistence_gate(cfg)
 
+    def test_response_text_persistence_cap_is_validated(self) -> None:
+        cfg = PersistConfig(response_text_max_chars=1234)
+        assert cfg.response_text_max_chars == 1234
+        with pytest.raises(ValidationError):
+            PersistConfig(response_text_max_chars=-1)
+
 
 class TestAutoConfigValidation:
     def test_threshold_soft_out_of_range(self) -> None:
@@ -345,6 +351,19 @@ class TestConfigFromYaml:
         cfg = load_config(p)
         validate_persistence_gate(cfg)
         assert cfg.mode.default == "hitl"
+
+    def test_load_persist_response_text_cap_yaml(self, tmp_path) -> None:
+        from ctxpress.config import load_config
+
+        p = tmp_path / "cfg.yaml"
+        p.write_text(
+            "observe:\n"
+            "  persist:\n"
+            "    enabled: true\n"
+            "    response_text_max_chars: 4096\n"
+        )
+        cfg = load_config(p)
+        assert cfg.observe.persist.response_text_max_chars == 4096
 
     def test_load_summary_yaml(self, tmp_path) -> None:
         from ctxpress.config import load_config

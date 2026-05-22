@@ -126,6 +126,8 @@ class RequestEnd(Event):
     status_code: int
     usage: TokenUsage | None = None
     response_text_chars: int = 0
+    response_text: str = ""
+    response_text_truncated: bool = False
     response_preview: str = ""  # first ~500 chars of assistant text, for inspector
     error: str | None = None
 

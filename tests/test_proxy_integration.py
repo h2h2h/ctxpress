@@ -307,6 +307,8 @@ def test_events_emitted_for_lifecycle(proxy_with_recorder):
     # The streamed text fragments are captured into a preview so the
     # inspector can show what the assistant actually said this turn.
     assert e.response_preview == "hi"
+    assert e.response_text == "hi"
+    assert e.response_text_truncated is False
 
 
 # ---------------------------------------------------------------------------

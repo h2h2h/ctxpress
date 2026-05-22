@@ -739,9 +739,11 @@ class SqliteStore:
         self,
         path: str | Path,
         scrub_secrets: bool = True,
+        response_text_max_chars: int = 200_000,
     ) -> None:
         self._path = Path(path).expanduser()
         self._scrub = scrub_secrets
+        self._response_text_max_chars = max(0, int(response_text_max_chars))
         self._lock = threading.Lock()
         self._conn = self._open()
 
@@ -2830,27 +2832,38 @@ class SqliteStore:
             "VALUES (?, ?, ?, ?, ?)",
             (ev.request_id, sid, "request_end", ev.timestamp, payload),
         )
-        resp_preview = getattr(ev, "response_preview", None)
+        resp_preview = getattr(ev, "response_preview", None) or ""
+        response_text, response_truncated = self._bounded_response_text(
+            getattr(ev, "response_text", None) or resp_preview,
+            bool(getattr(ev, "response_text_truncated", False)),
+        )
         content_hash = ""
+        metadata_json = None
         if turn_row is not None:
             from ctxpress.memory.canonical_turns import canonical_turn_with_response
 
             updated_turn = canonical_turn_with_response(
                 _canonical_turn_from_row(turn_row),
-                assistant_text=resp_preview or "",
+                assistant_text=response_text,
                 response_id=ev.request_id,
+                response_preview=resp_preview,
+                response_text_chars=getattr(ev, "response_text_chars", None),
+                response_text_truncated=response_truncated,
             )
             content_hash = updated_turn.content_hash
+            metadata_json = json.dumps(dict(updated_turn.metadata), ensure_ascii=False, default=str)
         self._conn.execute(
             "UPDATE canonical_turns SET response_text = ?, assistant_text = ?, response_id = ?, "
-            "usage_json = ?, content_hash = COALESCE(NULLIF(?, ''), content_hash) "
+            "usage_json = ?, content_hash = COALESCE(NULLIF(?, ''), content_hash), "
+            "metadata_json = COALESCE(?, metadata_json) "
             "WHERE turn_id = ?",
             (
-                resp_preview,
-                resp_preview or "",
+                response_text,
+                response_text,
                 ev.request_id,
                 _usage_json(ev.usage),
                 content_hash,
+                metadata_json,
                 ev.request_id,
             ),
         )
@@ -2862,6 +2875,13 @@ class SqliteStore:
             (ev.timestamp, ev.request_id),
         )
         self._conn.commit()
+
+    def _bounded_response_text(self, text: str, already_truncated: bool) -> tuple[str, bool]:
+        if self._response_text_max_chars <= 0:
+            return "", bool(already_truncated or text)
+        if len(text) <= self._response_text_max_chars:
+            return text, already_truncated
+        return text[: self._response_text_max_chars], True
 
     def _next_turn_index(self, session_id: str) -> int:
         row = self._conn.execute(
@@ -3491,6 +3511,7 @@ def _decode_atom_id_set(raw) -> set:
 def _serialize_event(event: Event) -> str:
     d = dataclasses.asdict(event)
     d.pop("raw_body", None)
+    d.pop("response_text", None)
     return json.dumps(d, ensure_ascii=False, default=str)
 
 

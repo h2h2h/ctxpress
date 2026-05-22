@@ -95,8 +95,14 @@ def test_canonical_hash_updates_when_response_is_attached() -> None:
         turn,
         assistant_text="hi there",
         response_id="resp-3",
+        response_preview="hi",
+        response_text_chars=8,
+        response_text_truncated=False,
     )
 
     assert updated.assistant_text == "hi there"
     assert updated.response_id == "resp-3"
+    assert updated.metadata["assistant_preview"] == "hi"
+    assert updated.metadata["assistant_full_chars"] == 8
+    assert updated.metadata["assistant_truncated"] is False
     assert updated.content_hash != turn.content_hash
