@@ -63,3 +63,6 @@ class AnthropicFormat:
 
     def system_message_role(self) -> str | None:
         return None  # system is top-level, not a message
+
+    def memory_context_message(self, text: str) -> dict:
+        return {"role": "user", "content": [{"type": "text", "text": text}]}

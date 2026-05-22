@@ -36,3 +36,6 @@ class PayloadFormat(Protocol):
     def system_message_role(self) -> str | None:
         """For chat-style formats where system lives inline as a message,
         return the role name (e.g. 'system'); else None."""
+
+    def memory_context_message(self, text: str) -> dict:
+        """Return a provider-native message carrying ctxpress memory context."""

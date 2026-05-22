@@ -68,3 +68,6 @@ class OpenAIChatFormat:
 
     def system_message_role(self) -> str | None:
         return "system"
+
+    def memory_context_message(self, text: str) -> dict:
+        return {"role": "user", "content": text}

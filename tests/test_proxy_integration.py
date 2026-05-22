@@ -1644,6 +1644,96 @@ def test_auto_memory_retrieves_assembles_and_forwards_manifest(upstream_recorder
         was.close()
 
 
+def test_auto_memory_replacement_omits_closed_history(upstream_recorder, tmp_path):
+    from ctxpress.proxy.formats import detect_format
+    from ctxpress.proxy.session import identify_session
+    from ctxpress.store.memory import MemoryStore
+    from ctxpress.store.sqlite import SqliteStore, WriteAheadStore
+
+    rec, upstream_url = upstream_recorder
+    raw = {
+        "model": "claude-sonnet-4",
+        "system": "you are testing",
+        "messages": [
+            {"role": "user", "content": "phase seven retrieval question prior notes"},
+            {
+                "role": "assistant",
+                "content": "Remembered architecture decision. " + ("legacy payload noise " * 700),
+            },
+            {"role": "user", "content": "another old question"},
+            {"role": "assistant", "content": "another old answer " + ("second legacy noise " * 300)},
+            {"role": "user", "content": "phase seven retrieval question"},
+        ],
+        "max_tokens": 16,
+    }
+    fmt = detect_format(raw, "/v1/messages")
+    assert fmt is not None
+    sqlite = SqliteStore(tmp_path / "auto_memory_replacement.db")
+    _write_visible_auto_memory_fixture(
+        sqlite,
+        raw=raw,
+        session_id=identify_session(raw, fmt),
+        provider_format=fmt.name,
+    )
+    mem = MemoryStore()
+    was = WriteAheadStore(mem=mem, sqlite=sqlite, warmup_events=100)
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=_free_port()),
+        upstream=UpstreamConfig(url=upstream_url),
+        context_window=ContextWindowConfig(default=20_000),
+        auto={
+            "enabled": True,
+            "memory_retrieval_timeout_s": 0.5,
+            "memory_assembly_max_tokens": 1024,
+            "memory_assembly_safety_margin_tokens": 0,
+            "replacement_assembly_enabled": True,
+        },
+        memory=MemoryConfig(enabled=True, run_after_turns=2),
+    )
+    app = create_app(cfg, EventBus(), store=was)
+    server = _ServerThread(app, cfg.listen.host, cfg.listen.port)
+    server.start()
+    _wait_for_port(cfg.listen.host, cfg.listen.port)
+
+    try:
+        r = httpx.post(
+            f"http://{cfg.listen.host}:{cfg.listen.port}/v1/messages",
+            content=json.dumps(raw).encode("utf-8"),
+            headers={"content-type": "application/json"},
+            timeout=10.0,
+        )
+
+        assert r.status_code == 200
+        upstream_payload = json.loads(rec.bodies[-1])
+        upstream_text = json.dumps(upstream_payload, ensure_ascii=False)
+        assert len(upstream_payload["messages"]) == 2
+        assert upstream_payload["system"] == "you are testing"
+        assert upstream_payload["messages"][-1]["content"] == "phase seven retrieval question"
+        assert "ctxpress_memory_context" in upstream_text
+        assert "Remembered architecture decision" in upstream_text
+        assert "legacy payload noise" not in upstream_text
+        assert "second legacy noise" not in upstream_text
+
+        materialized_rows = sqlite._conn.execute(
+            "SELECT metadata_json FROM materialized_payloads"
+        ).fetchall()
+        assert materialized_rows
+        metadata = json.loads(materialized_rows[-1][0])
+        assert metadata["metadata"]["materialization_strategy"] == "replacement"
+        assert metadata["diff_summary"]["estimated_tokens_saved"] > 0
+        assert metadata["validation"]["status"] == "ok"
+        forwarded = sqlite._conn.execute(
+            "SELECT source, payload_json FROM forwarded_payloads"
+        ).fetchone()
+        assert forwarded is not None
+        assert forwarded[0] == "auto_memory"
+        assert "legacy payload noise" not in forwarded[1]
+    finally:
+        server.stop()
+        server.join(timeout=5.0)
+        was.close()
+
+
 def test_auto_memory_index_missing_records_fallback(upstream_recorder, tmp_path):
     from ctxpress.memory.models import CanonicalTurn
     from ctxpress.proxy.formats import detect_format
@@ -1806,6 +1896,95 @@ def _write_auto_memory_fixture(sqlite, *, session_id: str) -> None:
             raw_context_ref_id="rawctx-auto-memory",
         ),
         turn_ids=("turn-memory-1", "turn-memory-2"),
+    )
+
+
+def _write_visible_auto_memory_fixture(
+    sqlite,
+    *,
+    raw: dict,
+    session_id: str,
+    provider_format: str,
+) -> None:
+    from ctxpress.memory.canonical_turns import canonical_turns_from_visible_history
+    from ctxpress.memory.embeddings import HashingEmbeddingProvider, make_embedding_record
+    from ctxpress.memory.models import (
+        BoundaryAnchor,
+        EventSummary,
+        MemoryEvent,
+        RawEventContextRef,
+    )
+
+    turns = canonical_turns_from_visible_history(
+        session_id=session_id,
+        provider_format=provider_format,
+        raw_body=raw,
+        current_request_id="req-visible-fixture",
+        timestamp=1.0,
+    )
+    assert turns
+    provider = HashingEmbeddingProvider()
+    query_text = "phase seven retrieval question"
+    vector = asyncio.run(provider.embed([query_text]))[0]
+    summary_ref = make_embedding_record(
+        text=query_text,
+        vector=vector,
+        provider=provider.provider,
+        model=provider.model,
+    )
+    anchor_ref = make_embedding_record(
+        text=query_text,
+        vector=vector,
+        provider=provider.provider,
+        model=provider.model,
+    )
+    for turn in turns:
+        sqlite.write_canonical_turn(turn)
+    source_refs = tuple(
+        dict.fromkeys(source_ref for turn in turns for source_ref in turn.source_refs)
+    )
+    raw_ref = RawEventContextRef(
+        raw_context_ref_id="rawctx-auto-memory-visible",
+        event_id="event-auto-memory-visible",
+        canonical_turn_ids=tuple(turn.turn_id for turn in turns),
+        source_refs=source_refs,
+        payload_refs=tuple(f"payload:{turn.request_id}" for turn in turns),
+    )
+    sqlite.write_embedding_record(summary_ref)
+    sqlite.write_embedding_record(anchor_ref)
+    sqlite.write_event_summary(
+        EventSummary(
+            summary_id="summary-auto-memory-visible",
+            event_id="event-auto-memory-visible",
+            text="Remembered architecture decision: retrieve cards before assembly.",
+            embedding_ref=summary_ref.embedding_ref,
+        )
+    )
+    sqlite.write_boundary_anchor(
+        BoundaryAnchor(
+            boundary_anchor_id="anchor-auto-memory-visible",
+            from_event_id=None,
+            to_event_id="event-auto-memory-visible",
+            text=query_text,
+            embedding_ref=anchor_ref.embedding_ref,
+        )
+    )
+    sqlite.write_raw_event_context_ref(raw_ref)
+    sqlite.write_memory_event(
+        MemoryEvent(
+            event_id="event-auto-memory-visible",
+            session_id=session_id,
+            conversation_id=None,
+            event_index=0,
+            start_turn_id=turns[0].turn_id,
+            end_turn_id=turns[-1].turn_id,
+            start_ts=turns[0].timestamp,
+            end_ts=turns[-1].timestamp,
+            summary_id="summary-auto-memory-visible",
+            boundary_anchor_id="anchor-auto-memory-visible",
+            raw_context_ref_id="rawctx-auto-memory-visible",
+        ),
+        turn_ids=tuple(turn.turn_id for turn in turns),
     )
 
 

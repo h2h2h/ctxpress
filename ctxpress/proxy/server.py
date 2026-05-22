@@ -988,9 +988,19 @@ async def _auto_memory_assemble_and_forward(
 
     from ctxpress.assembly.greedy import GreedyAssemblyPlanner, projected_cards_from_dicts
     from ctxpress.assembly.materializer import materialize_memory_assembly_plan
+    from ctxpress.assembly.replacement import materialize_replacement_assembly_plan
     from ctxpress.blocks.grouper import group_atoms
 
-    budget = _memory_assembly_budget(config, context_window, analysis)
+    materialization_strategy = (
+        "replacement" if config.auto.replacement_assembly_enabled else "manifest"
+    )
+    trace["materialization_strategy"] = materialization_strategy
+    budget = _memory_assembly_budget(
+        config,
+        context_window,
+        analysis,
+        replacement_enabled=config.auto.replacement_assembly_enabled,
+    )
     assembly_started = stage_started_at()
     log_stage(
         pipeline="auto_memory",
@@ -1000,6 +1010,7 @@ async def _auto_memory_assemble_and_forward(
         session_id=session_id,
         available_tokens=budget.available_tokens,
         context_window=budget.context_window,
+        materialization_strategy=materialization_strategy,
     )
     plan = GreedyAssemblyPlanner().plan_candidate_set(candidate_set, budget=budget)
     cards = projected_cards_from_dicts(candidate_set.candidate_cards)
@@ -1060,16 +1071,29 @@ async def _auto_memory_assemble_and_forward(
     )
     try:
         atoms = group_atoms(parsed, fmt_name, request_id, session_id, counter)
-        materialized = materialize_memory_assembly_plan(
-            raw_payload=parsed,
-            provider_format=fmt_name,
-            model=model,
-            atoms=atoms,
-            plan=plan,
-            cards=cards,
-            counter=counter,
-            store=store,
-        )
+        if config.auto.replacement_assembly_enabled:
+            materialized = materialize_replacement_assembly_plan(
+                raw_payload=parsed,
+                provider_format=fmt_name,
+                model=model,
+                atoms=atoms,
+                plan=plan,
+                cards=cards,
+                counter=counter,
+                store=store,
+                mandatory_policy={"recent_complete_turns": 0},
+            )
+        else:
+            materialized = materialize_memory_assembly_plan(
+                raw_payload=parsed,
+                provider_format=fmt_name,
+                model=model,
+                atoms=atoms,
+                plan=plan,
+                cards=cards,
+                counter=counter,
+                store=store,
+            )
     except Exception:
         _log.exception("auto memory materialization failed for %s", request_id)
         trace["assembly_plan"] = plan.as_dict()
@@ -1113,6 +1137,7 @@ async def _auto_memory_assemble_and_forward(
         selected_cards=len(materialized.selected_card_ids),
         token_estimate=materialized.materialized_payload.token_estimate,
         changed_paths=len(materialized.materialized_payload.changed_paths),
+        materialization_strategy=materialization_strategy,
     )
 
     mat_payload = dataclasses.replace(
@@ -1368,6 +1393,8 @@ def _memory_assembly_budget(
     config: Config,
     context_window: int,
     analysis: PayloadAnalysis,
+    *,
+    replacement_enabled: bool = False,
 ):
     from ctxpress.assembly.models import AssemblyBudget
 
@@ -1376,7 +1403,7 @@ def _memory_assembly_budget(
     base_window = context_window if context_window > 0 else analysis.total_tokens + safety + max_memory
     reserved_provider = analysis.system_tokens + analysis.tool_definitions_tokens
     reserved_current = analysis.current_message_tokens
-    reserved_recent = analysis.history_messages_tokens
+    reserved_recent = 0 if replacement_enabled else analysis.history_messages_tokens
     available = max(0, base_window - reserved_provider - reserved_current - reserved_recent - safety)
     if available > max_memory:
         base_window = reserved_provider + reserved_current + reserved_recent + safety + max_memory

@@ -38,7 +38,7 @@ def materialize_memory_assembly_plan(
     store,
 ) -> AssemblyMaterialization:
     card_by_id = {card.card_id: card for card in cards}
-    sections = _manifest_sections(plan, card_by_id, counter, store)
+    sections = memory_manifest_sections(plan, card_by_id, counter, store)
     graph = build_provider_graph(raw_payload, provider_format, atoms, model)
     manifest_plan = build_manifest_plan(sections, graph)
     manifest_plan = dataclasses.replace(manifest_plan, wrapper="ctxpress_memory_context")
@@ -142,12 +142,14 @@ def fallback_memory_materialized_payload(
     )
 
 
-def _manifest_sections(
+def memory_manifest_sections(
     plan: AssemblyPlan,
     card_by_id: dict[str, ProjectedCard],
     counter: TokenCounter,
     store,
 ) -> list[ManifestSection]:
+    """Render selected assembly cards into provider-neutral manifest sections."""
+
     grouped: dict[str, list[str]] = {
         "facts": [],
         "summaries": [],
