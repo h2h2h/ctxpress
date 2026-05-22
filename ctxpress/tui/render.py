@@ -15,7 +15,7 @@ from rich.table import Table
 from rich.text import Text
 
 from ctxpress.tui.dto import as_dict, as_list, collect_state_codes, integer, number, text
-from ctxpress.tui.layout import LayoutMode, layout_mode
+from ctxpress.tui.layout import LayoutMode, clamp_index, layout_mode
 from ctxpress.tui.state import HITL_BLOCK_PAGE_SIZE, TuiState
 from ctxpress.tui.theme import APP_STYLE, THEME
 from ctxpress.tui.widgets import badge, clip, meter, pct, tokens
@@ -751,16 +751,13 @@ def _inspector_panel(state: TuiState) -> Panel:
     elif view == "payload_diff":
         body = _inspector_payload_diff(state, inspector)
     elif view == "pipeline":
-        body = _inspector_pipeline(inspector)
+        body = _inspector_pipeline(state, inspector)
     else:
         body = _inspector_wire(inspector)
-    meta = Text.assemble(
-        "request ",
-        clip(inspector.get("request_id"), 24),
-        " raw ",
-        badge(inspector.get("raw_state")),
-        " format ",
-        text(inspector.get("provider_format"), "unknown"),
+    meta = Group(
+        Text.assemble("request ", clip(inspector.get("request_id"), 24)),
+        Text.assemble("raw ", badge(inspector.get("raw_state"))),
+        Text.assemble("format ", text(inspector.get("provider_format"), "unknown")),
     )
     parts: list[RenderableType] = [tabs]
     if view not in {"payload", "payload_diff"}:
@@ -1312,7 +1309,7 @@ def _payload_wire_rows(payload: Any) -> list[dict[str, Any]]:
     return rows
 
 
-def _inspector_pipeline(inspector: dict[str, Any]) -> RenderableType:
+def _inspector_pipeline(state: TuiState, inspector: dict[str, Any]) -> RenderableType:
     trace = as_dict(inspector.get("pipeline_trace"))
     stages = [as_dict(stage) for stage in as_list(trace.get("stages"))]
     canonical = as_dict(trace.get("canonicalization"))
@@ -1371,7 +1368,52 @@ def _inspector_pipeline(inspector: dict[str, Any]) -> RenderableType:
             _value(str(assembly.get("selected_item_count") or 0), THEME.proc_misc),
         ),
         *(card_lines or [Text("  no selected assembly cards", style=THEME.graph_text)]),
+        _rule(24),
+        _pipeline_memory_tree(state, memory),
     )
+
+
+def _pipeline_memory_tree(state: TuiState, memory: dict[str, Any]) -> RenderableType:
+    nodes = state.pipeline_tree_nodes()
+    header = Text.assemble(
+        _label("MemoryEvents"),
+        _value(
+            f"{memory.get('ready_event_count') or 0}/{memory.get('event_count') or 0}",
+            THEME.proc_misc,
+        ),
+        _muted("  j/k move  e/Enter expand"),
+    )
+    if not nodes:
+        return Group(header, Text("  no memory events", style=THEME.graph_text))
+    lines: list[Text] = [header]
+    selected_index = clamp_index(state.selected_pipeline_node_index, len(nodes))
+    for index, node in enumerate(nodes[:12]):
+        node = as_dict(node)
+        depth = int(node.get("depth") or 0)
+        expandable = bool(node.get("expandable"))
+        expanded = bool(node.get("expanded"))
+        marker = "-" if expandable and expanded else "+" if expandable else " "
+        cursor = ">" if index == selected_index else " "
+        kind = str(node.get("kind") or "")
+        label = str(node.get("label") or "")
+        detail = str(node.get("detail") or "")
+        style = THEME.context_box if index == selected_index else THEME.main_fg
+        lines.append(
+            Text.assemble(
+                _value(cursor, THEME.proc_misc if index == selected_index else THEME.graph_text),
+                _muted("  " * depth),
+                _value(marker, THEME.proc_misc if expandable else THEME.graph_text),
+                _muted(" "),
+                _value(kind, THEME.proc_misc),
+                _muted(" "),
+                _value(label, style),
+                _muted("  "),
+                _value(detail, THEME.graph_text),
+            )
+        )
+    if len(nodes) > 12:
+        lines.append(Text(f"  ... +{len(nodes) - 12} more", style=THEME.graph_text))
+    return Group(*lines)
 
 
 def _pipeline_canonical_detail(canonical: dict[str, Any]) -> str:

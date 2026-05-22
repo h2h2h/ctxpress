@@ -96,14 +96,14 @@ def _memory_pipeline_trace(store, config: Config, session_id: str, request_id: s
         for event in active_events
         if getattr(event, "summary_id", None) and getattr(event, "raw_context_ref_id", None)
     ]
-    return {
-        "status": "available" if ready_events else "index_missing",
-        "enabled": True,
-        "completed_turn_count": completed_turns,
-        "run_after_turns": config.memory.run_after_turns,
-        "event_count": len(active_events),
-        "ready_event_count": len(ready_events),
-        "events": [
+    event_rows = []
+    for event in active_events[:8]:
+        turn_ids = tuple(_memory_event_turn_ids(store, event.event_id))
+        summary = _event_summary_trace(store, getattr(event, "summary_id", None))
+        anchor = _boundary_anchor_trace(store, getattr(event, "boundary_anchor_id", None))
+        raw_context = _raw_event_context_trace(store, getattr(event, "raw_context_ref_id", None))
+        facts = _memory_event_fact_traces(store, event, raw_context, turn_ids)
+        event_rows.append(
             {
                 "event_id": event.event_id,
                 "event_index": event.event_index,
@@ -114,10 +114,21 @@ def _memory_pipeline_trace(store, config: Config, session_id: str, request_id: s
                 "summary_id": event.summary_id,
                 "boundary_anchor_id": event.boundary_anchor_id,
                 "raw_context_ref_id": event.raw_context_ref_id,
-                "turn_ids": list(_memory_event_turn_ids(store, event.event_id)),
+                "turn_ids": list(turn_ids),
+                "summary": summary,
+                "boundary_anchor": anchor,
+                "raw_context": raw_context,
+                "facts": facts,
             }
-            for event in active_events[:8]
-        ],
+        )
+    return {
+        "status": "available" if ready_events else "index_missing",
+        "enabled": True,
+        "completed_turn_count": completed_turns,
+        "run_after_turns": config.memory.run_after_turns,
+        "event_count": len(active_events),
+        "ready_event_count": len(ready_events),
+        "events": event_rows,
     }
 
 
@@ -272,6 +283,129 @@ def _memory_event_turn_ids(store, event_id: str) -> tuple[str, ...]:
         return tuple(str(turn_id) for turn_id in store.list_memory_event_turn_ids(event_id))
     except Exception:
         return ()
+
+
+def _event_summary_trace(store, summary_id: str | None) -> dict | None:
+    if not summary_id or store is None or not hasattr(store, "get_event_summary"):
+        return None
+    try:
+        summary = store.get_event_summary(summary_id)
+    except Exception:
+        return None
+    if summary is None:
+        return None
+    text = str(getattr(summary, "text", "") or "")
+    return {
+        "summary_id": getattr(summary, "summary_id", summary_id),
+        "event_id": getattr(summary, "event_id", None),
+        "summary_status": getattr(summary, "summary_status", None),
+        "keywords": list(getattr(summary, "keywords", ()) or ()),
+        "text": text,
+        "text_preview": _clip_compare_text(text)[:240],
+        "embedding_ref": getattr(summary, "embedding_ref", None),
+        "model": getattr(summary, "model", ""),
+        "prompt_version": getattr(summary, "prompt_version", ""),
+        "content_hash": getattr(summary, "content_hash", ""),
+    }
+
+
+def _boundary_anchor_trace(store, anchor_id: str | None) -> dict | None:
+    if not anchor_id or store is None or not hasattr(store, "get_boundary_anchor"):
+        return None
+    try:
+        anchor = store.get_boundary_anchor(anchor_id)
+    except Exception:
+        return None
+    if anchor is None:
+        return None
+    text = str(getattr(anchor, "text", "") or "")
+    return {
+        "boundary_anchor_id": getattr(anchor, "boundary_anchor_id", anchor_id),
+        "from_event_id": getattr(anchor, "from_event_id", None),
+        "to_event_id": getattr(anchor, "to_event_id", None),
+        "text": text,
+        "text_preview": _clip_compare_text(text)[:240],
+        "embedding_ref": getattr(anchor, "embedding_ref", None),
+        "boundary_turn_ids": list(getattr(anchor, "boundary_turn_ids", ()) or ()),
+        "model": getattr(anchor, "model", ""),
+        "prompt_version": getattr(anchor, "prompt_version", ""),
+    }
+
+
+def _raw_event_context_trace(store, raw_context_ref_id: str | None) -> dict | None:
+    if not raw_context_ref_id or store is None or not hasattr(store, "get_raw_event_context_ref"):
+        return None
+    try:
+        raw_ref = store.get_raw_event_context_ref(raw_context_ref_id)
+    except Exception:
+        return None
+    if raw_ref is None:
+        return None
+    return {
+        "raw_context_ref_id": getattr(raw_ref, "raw_context_ref_id", raw_context_ref_id),
+        "event_id": getattr(raw_ref, "event_id", None),
+        "canonical_turn_ids": list(getattr(raw_ref, "canonical_turn_ids", ()) or ()),
+        "source_refs": list(getattr(raw_ref, "source_refs", ()) or ()),
+        "atom_ids": list(getattr(raw_ref, "atom_ids", ()) or ()),
+        "payload_refs": list(getattr(raw_ref, "payload_refs", ()) or ()),
+    }
+
+
+def _memory_event_fact_traces(
+    store,
+    event,
+    raw_context: dict | None,
+    fallback_turn_ids: tuple[str, ...],
+) -> list[dict]:
+    if store is None or not hasattr(store, "list_fact_records"):
+        return []
+    try:
+        facts = list(store.list_fact_records(session_id=event.session_id) or [])
+    except Exception:
+        return []
+    raw_context = raw_context or {}
+    turn_ids = set(raw_context.get("canonical_turn_ids") or fallback_turn_ids)
+    source_refs = set(raw_context.get("source_refs") or ())
+    rows = []
+    for fact in facts:
+        status = str(getattr(fact, "status", "") or "")
+        if status not in {"active", "candidate", "conflict"}:
+            continue
+        if event.conversation_id and getattr(fact, "conversation_id", None) not in {
+            event.conversation_id,
+            None,
+        }:
+            continue
+        fact_turn_id_list = [str(turn_id) for turn_id in getattr(fact, "source_turn_ids", ()) or ()]
+        fact_source_ref_list = [str(ref) for ref in getattr(fact, "source_refs", ()) or ()]
+        fact_turn_ids = set(fact_turn_id_list)
+        fact_source_refs = set(fact_source_ref_list)
+        if (turn_ids or source_refs) and not (
+            turn_ids & fact_turn_ids or source_refs & fact_source_refs
+        ):
+            continue
+        rows.append(
+            {
+                "fact_id": getattr(fact, "fact_id", ""),
+                "subject": getattr(fact, "subject", ""),
+                "verb": getattr(fact, "verb", ""),
+                "object": getattr(fact, "object", ""),
+                "what": getattr(fact, "what", ""),
+                "fact_type": getattr(fact, "fact_type", ""),
+                "status": status,
+                "source": getattr(fact, "source", ""),
+                "confidence": getattr(fact, "confidence", None),
+                "importance": getattr(fact, "importance", None),
+                "source_segment_id": getattr(fact, "source_segment_id", None),
+                "source_turn_ids": fact_turn_id_list,
+                "source_refs": fact_source_ref_list,
+                "content_hash": getattr(fact, "content_hash", ""),
+                "rationale": getattr(fact, "rationale", ""),
+                "superseded_by": getattr(fact, "superseded_by", None),
+            }
+        )
+    rows.sort(key=lambda row: (str(row.get("fact_type") or ""), str(row.get("fact_id") or "")))
+    return rows[:12]
 
 
 def _latest_materialized_payload_record(store, request_id: str) -> dict | None:

@@ -360,7 +360,7 @@ def test_inspector_views_render_wire_blocks_rewrite_payload_and_pipeline() -> No
     state.dispatch_key("j")
     assert state.selected_inspector_block_index == 2
     state.dispatch_key("enter")
-    tools_tree = _render_text(state, 140, 40)
+    tools_tree = _render_text(state, 140, 43)
     assert "· tree" in tools_tree
     assert "t full" in tools_tree
     assert "... +" in tools_tree
@@ -400,7 +400,28 @@ def test_inspector_views_render_wire_blocks_rewrite_payload_and_pipeline() -> No
     assert "canonicalization" in pipeline
     assert "retrieval" in pipeline
     assert "assembly:req_demo_hitl" in pipeline
+    assert "MemoryEvents" in pipeline
+    assert "MemoryEvent 1" in pipeline
     assert "ctxpress_memory_context" not in pipeline
+
+    state.dispatch_key("enter")
+    expanded_event = _render_text(state, 160, 48)
+    assert "summary" in expanded_event
+    assert "boundary" in expanded_event
+    assert "raw context" in expanded_event
+    assert "facts" in expanded_event
+
+    for _ in range(4):
+        state.dispatch_key("j")
+    state.dispatch_key("enter")
+    expanded_facts = _render_text(state, 160, 48)
+    assert "demo-auth-tests" in expanded_facts
+
+    state.dispatch_key("j")
+    state.dispatch_key("enter")
+    expanded_fact = _render_text(state, 160, 48)
+    assert "what" in expanded_fact
+    assert "ctxpress keeps raw state transitions visible" in expanded_fact
 
 
 def test_payload_view_switches_forwarded_original_and_diff() -> None:

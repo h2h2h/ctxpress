@@ -339,12 +339,14 @@ class TuiState:
     selected_block_index: int = 0
     selected_context_collection_index: int = 0
     selected_inspector_block_index: int = 0
+    selected_pipeline_node_index: int = 0
     selected_payload_diff_index: int = 0
     snapshot_data: Snapshot = field(default_factory=dict)
     hitl_drafts: dict[str, HitlDraftState] = field(default_factory=dict)
     expanded_hitl_blocks: set[str] = field(default_factory=set)
     expanded_context_cards: set[str] = field(default_factory=set)
     expanded_inspector_blocks: set[str] = field(default_factory=set)
+    expanded_pipeline_nodes: set[str] = field(default_factory=set)
     expanded_payload_diff_rows: set[int] = field(default_factory=set)
     collapsed_turn_nodes: set[str] = field(default_factory=set)
     status: str = ""
@@ -527,6 +529,112 @@ class TuiState:
             return {}
         index = clamp_index(self.selected_inspector_block_index, len(blocks))
         return blocks[index]
+
+    def pipeline_tree_nodes(self) -> list[JsonDict]:
+        inspector = as_dict(self.snapshot_data.get("inspector"))
+        trace = as_dict(inspector.get("pipeline_trace"))
+        memory = as_dict(trace.get("memory"))
+        nodes: list[JsonDict] = []
+        for index, event in enumerate(as_list(memory.get("events"))):
+            event = as_dict(event)
+            event_id = str(event.get("event_id") or f"event-{index + 1}")
+            event_node_id = f"memory_event:{event_id}"
+            expanded = event_node_id in self.expanded_pipeline_nodes
+            nodes.append(
+                {
+                    "node_id": event_node_id,
+                    "kind": "event",
+                    "depth": 0,
+                    "expandable": True,
+                    "expanded": expanded,
+                    "label": f"MemoryEvent {event.get('event_index', index)}",
+                    "detail": _event_node_detail(event),
+                }
+            )
+            if not expanded:
+                continue
+            nodes.extend(self._pipeline_event_child_nodes(event_node_id, event))
+        return nodes
+
+    def selected_pipeline_node(self) -> JsonDict:
+        nodes = self.pipeline_tree_nodes()
+        if not nodes:
+            return {}
+        index = clamp_index(self.selected_pipeline_node_index, len(nodes))
+        return nodes[index]
+
+    def _pipeline_event_child_nodes(self, event_node_id: str, event: JsonDict) -> list[JsonDict]:
+        nodes: list[JsonDict] = []
+        summary = as_dict(event.get("summary"))
+        anchor = as_dict(event.get("boundary_anchor"))
+        raw_context = as_dict(event.get("raw_context"))
+        facts = [as_dict(fact) for fact in as_list(event.get("facts"))]
+        turn_ids = [str(turn_id) for turn_id in as_list(event.get("turn_ids"))]
+        nodes.extend(
+            _pipeline_asset_nodes(
+                self.expanded_pipeline_nodes,
+                parent_id=event_node_id,
+                asset_id="summary",
+                kind="summary",
+                label="summary",
+                detail=_summary_node_detail(summary),
+                rows=_summary_detail_rows(summary),
+            )
+        )
+        nodes.extend(
+            _pipeline_asset_nodes(
+                self.expanded_pipeline_nodes,
+                parent_id=event_node_id,
+                asset_id="boundary",
+                kind="boundary",
+                label="boundary",
+                detail=_boundary_node_detail(anchor),
+                rows=_boundary_detail_rows(anchor),
+            )
+        )
+        nodes.extend(
+            _pipeline_asset_nodes(
+                self.expanded_pipeline_nodes,
+                parent_id=event_node_id,
+                asset_id="raw",
+                kind="raw",
+                label="raw context",
+                detail=_raw_context_node_detail(raw_context, turn_ids),
+                rows=_raw_context_detail_rows(raw_context, turn_ids),
+            )
+        )
+        facts_node_id = f"{event_node_id}:facts"
+        facts_expanded = facts_node_id in self.expanded_pipeline_nodes
+        nodes.append(
+            {
+                "node_id": facts_node_id,
+                "kind": "facts",
+                "depth": 1,
+                "expandable": bool(facts),
+                "expanded": facts_expanded,
+                "label": "facts",
+                "detail": f"{len(facts)} facts",
+            }
+        )
+        if facts and facts_expanded:
+            for index, fact in enumerate(facts):
+                fact_id = str(fact.get("fact_id") or f"fact-{index + 1}")
+                fact_node_id = f"{facts_node_id}:{fact_id}"
+                fact_expanded = fact_node_id in self.expanded_pipeline_nodes
+                nodes.append(
+                    {
+                        "node_id": fact_node_id,
+                        "kind": "fact",
+                        "depth": 2,
+                        "expandable": True,
+                        "expanded": fact_expanded,
+                        "label": fact_id,
+                        "detail": _fact_node_detail(fact),
+                    }
+                )
+                if fact_expanded:
+                    nodes.extend(_fact_detail_nodes(fact_node_id, fact))
+        return nodes
 
     def selected_hitl_block(self) -> JsonDict:
         blocks = self.hitl_blocks()
@@ -837,6 +945,12 @@ class TuiState:
             self.toggle_selected_inspector_block_expansion()
         elif (
             self.screen == "inspector"
+            and self.inspector_view == "pipeline"
+            and key in {"e", "enter"}
+        ):
+            self.toggle_selected_pipeline_node_expansion()
+        elif (
+            self.screen == "inspector"
             and self.inspector_view == "blocks"
             and key in {"g", "m", "t"}
         ):
@@ -892,6 +1006,18 @@ class TuiState:
             self._move_inspector_block(1)
         elif key in {"k", "up"} and self.screen == "inspector" and self.inspector_view == "blocks":
             self._move_inspector_block(-1)
+        elif (
+            key in {"j", "down"}
+            and self.screen == "inspector"
+            and self.inspector_view == "pipeline"
+        ):
+            self._move_pipeline_node(1)
+        elif (
+            key in {"k", "up"}
+            and self.screen == "inspector"
+            and self.inspector_view == "pipeline"
+        ):
+            self._move_pipeline_node(-1)
         elif (
             key in {"j", "down"}
             and self.screen == "inspector"
@@ -1163,6 +1289,25 @@ class TuiState:
             self.expanded_payload_diff_rows.add(index)
             state = "expanded"
         self.status = f"payload diff row {index + 1} {state}"
+        return True
+
+    def toggle_selected_pipeline_node_expansion(self) -> bool:
+        node = self.selected_pipeline_node()
+        node_id = str(node.get("node_id") or "")
+        if not node_id or not bool(node.get("expandable")):
+            self.status = "pipeline node has no children"
+            return False
+        if node_id in self.expanded_pipeline_nodes:
+            self.expanded_pipeline_nodes.remove(node_id)
+            state = "collapsed"
+        else:
+            self.expanded_pipeline_nodes.add(node_id)
+            state = "expanded"
+        self.selected_pipeline_node_index = clamp_index(
+            self.selected_pipeline_node_index,
+            len(self.pipeline_tree_nodes()),
+        )
+        self.status = f"{node_id} {state}"
         return True
 
     def open_inspector_detail_overlay(self, kind: str) -> bool:
@@ -1537,6 +1682,12 @@ class TuiState:
             len(self.inspector_blocks()),
         )
 
+    def _move_pipeline_node(self, delta: int) -> None:
+        self.selected_pipeline_node_index = clamp_index(
+            self.selected_pipeline_node_index + delta,
+            len(self.pipeline_tree_nodes()),
+        )
+
     def _clamp_selection(self) -> None:
         self.selected_request_index = clamp_index(
             self.selected_request_index, len(self.visible_requests())
@@ -1550,6 +1701,9 @@ class TuiState:
         self.selected_block_index = clamp_index(self.selected_block_index, len(hitl_rows))
         self.selected_inspector_block_index = clamp_index(
             self.selected_inspector_block_index, len(self.inspector_blocks())
+        )
+        self.selected_pipeline_node_index = clamp_index(
+            self.selected_pipeline_node_index, len(self.pipeline_tree_nodes())
         )
 
     def _apply_context_draft(
@@ -1736,6 +1890,180 @@ def _depth_cost(costs: JsonDict, depth: str, fallback: object) -> int:
         return int(value)
     except (TypeError, ValueError):
         return 0
+
+
+def _event_node_detail(event: JsonDict) -> str:
+    turn_count = len(as_list(event.get("turn_ids")))
+    fact_count = len(as_list(event.get("facts")))
+    status = str(event.get("status") or "unknown")
+    return f"{status} turns={turn_count} facts={fact_count} {event.get('event_id') or ''}".strip()
+
+
+def _summary_node_detail(summary: JsonDict) -> str:
+    if not summary:
+        return "missing"
+    keywords = as_list(summary.get("keywords"))
+    status = str(summary.get("summary_status") or "unknown")
+    return f"{status} keywords={len(keywords)} {summary.get('summary_id') or ''}".strip()
+
+
+def _boundary_node_detail(anchor: JsonDict) -> str:
+    if not anchor:
+        return "missing"
+    turn_count = len(as_list(anchor.get("boundary_turn_ids")))
+    return f"turns={turn_count} {anchor.get('boundary_anchor_id') or ''}".strip()
+
+
+def _raw_context_node_detail(raw_context: JsonDict, fallback_turn_ids: list[str]) -> str:
+    if not raw_context:
+        return f"turns={len(fallback_turn_ids)} raw ref missing"
+    turn_count = len(as_list(raw_context.get("canonical_turn_ids")) or fallback_turn_ids)
+    ref_count = len(as_list(raw_context.get("source_refs")))
+    return f"turns={turn_count} refs={ref_count} {raw_context.get('raw_context_ref_id') or ''}".strip()
+
+
+def _fact_node_detail(fact: JsonDict) -> str:
+    bits = [
+        str(fact.get("fact_type") or "fact"),
+        str(fact.get("status") or "unknown"),
+    ]
+    score_bits = []
+    if fact.get("confidence") is not None:
+        score_bits.append(f"conf={fact.get('confidence')}")
+    if fact.get("importance") is not None:
+        score_bits.append(f"imp={fact.get('importance')}")
+    if score_bits:
+        bits.append(" ".join(score_bits))
+    what = _short(str(fact.get("what") or ""), 80)
+    if what:
+        bits.append(what)
+    return " ".join(bits)
+
+
+def _pipeline_asset_nodes(
+    expanded_nodes: set[str],
+    *,
+    parent_id: str,
+    asset_id: str,
+    kind: str,
+    label: str,
+    detail: str,
+    rows: list[tuple[str, str]],
+) -> list[JsonDict]:
+    node_id = f"{parent_id}:{asset_id}"
+    expanded = node_id in expanded_nodes
+    nodes: list[JsonDict] = [
+        {
+            "node_id": node_id,
+            "kind": kind,
+            "depth": 1,
+            "expandable": bool(rows),
+            "expanded": expanded,
+            "label": label,
+            "detail": detail,
+        }
+    ]
+    if expanded:
+        for key, value in rows:
+            nodes.append(
+                {
+                    "node_id": f"{node_id}:{key}",
+                    "kind": "detail",
+                    "depth": 2,
+                    "expandable": False,
+                    "expanded": False,
+                    "label": key,
+                    "detail": value,
+                }
+            )
+    return nodes
+
+
+def _summary_detail_rows(summary: JsonDict) -> list[tuple[str, str]]:
+    if not summary:
+        return []
+    return _compact_detail_rows(
+        [
+            ("text", str(summary.get("text") or summary.get("text_preview") or "")),
+            ("keywords", ", ".join(str(item) for item in as_list(summary.get("keywords")))),
+            ("model", str(summary.get("model") or "")),
+            ("embedding", str(summary.get("embedding_ref") or "")),
+            ("hash", str(summary.get("content_hash") or "")),
+        ]
+    )
+
+
+def _boundary_detail_rows(anchor: JsonDict) -> list[tuple[str, str]]:
+    if not anchor:
+        return []
+    return _compact_detail_rows(
+        [
+            ("text", str(anchor.get("text") or anchor.get("text_preview") or "")),
+            ("from", str(anchor.get("from_event_id") or "")),
+            ("to", str(anchor.get("to_event_id") or "")),
+            ("turns", ", ".join(str(item) for item in as_list(anchor.get("boundary_turn_ids")))),
+            ("model", str(anchor.get("model") or "")),
+            ("embedding", str(anchor.get("embedding_ref") or "")),
+        ]
+    )
+
+
+def _raw_context_detail_rows(raw_context: JsonDict, fallback_turn_ids: list[str]) -> list[tuple[str, str]]:
+    if not raw_context and not fallback_turn_ids:
+        return []
+    turn_ids = as_list(raw_context.get("canonical_turn_ids")) or fallback_turn_ids
+    return _compact_detail_rows(
+        [
+            ("turns", ", ".join(str(item) for item in turn_ids)),
+            ("source refs", ", ".join(str(item) for item in as_list(raw_context.get("source_refs")))),
+            ("atoms", ", ".join(str(item) for item in as_list(raw_context.get("atom_ids")))),
+            ("payloads", ", ".join(str(item) for item in as_list(raw_context.get("payload_refs")))),
+        ]
+    )
+
+
+def _fact_detail_nodes(parent_id: str, fact: JsonDict) -> list[JsonDict]:
+    rows = _compact_detail_rows(
+        [
+            ("what", str(fact.get("what") or "")),
+            (
+                "triple",
+                " ".join(
+                    str(fact.get(key) or "")
+                    for key in ("subject", "verb", "object")
+                    if str(fact.get(key) or "")
+                ),
+            ),
+            ("source", str(fact.get("source") or "")),
+            ("turns", ", ".join(str(item) for item in as_list(fact.get("source_turn_ids")))),
+            ("refs", ", ".join(str(item) for item in as_list(fact.get("source_refs")))),
+            ("rationale", str(fact.get("rationale") or "")),
+            ("hash", str(fact.get("content_hash") or "")),
+        ]
+    )
+    return [
+        {
+            "node_id": f"{parent_id}:{key}",
+            "kind": "detail",
+            "depth": 3,
+            "expandable": False,
+            "expanded": False,
+            "label": key,
+            "detail": value,
+        }
+        for key, value in rows
+    ]
+
+
+def _compact_detail_rows(rows: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    return [(key, _short(value, 220)) for key, value in rows if value.strip()]
+
+
+def _short(value: str, limit: int) -> str:
+    value = " ".join(value.split())
+    if len(value) <= limit:
+        return value
+    return value[: max(0, limit - 3)].rstrip() + "..."
 
 
 def _action_body_for_state(action: str, state: TuiState) -> JsonDict:

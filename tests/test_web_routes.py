@@ -594,7 +594,14 @@ def test_turn_context_inspector_rewrite_and_block_overlay():
 
 
 def test_turn_context_inspector_pipeline_trace_from_materialized_payload():
-    from ctxpress.memory.models import CanonicalTurn, MemoryEvent
+    from ctxpress.feedback.model import FactRecord
+    from ctxpress.memory.models import (
+        BoundaryAnchor,
+        CanonicalTurn,
+        EventSummary,
+        MemoryEvent,
+        RawEventContextRef,
+    )
 
     bus = EventBus()
     store = MemoryStore()
@@ -636,11 +643,58 @@ def test_turn_context_inspector_pipeline_trace_from_materialized_payload():
         boundary_anchor_id="anchor-pipeline",
         raw_context_ref_id="rawctx-pipeline",
     )
+    summary = EventSummary(
+        summary_id="summary-pipeline",
+        event_id="event-pipeline",
+        text="Pipeline event summary.",
+        keywords=("pipeline", "memory"),
+        summary_status="ready",
+    )
+    anchor = BoundaryAnchor(
+        boundary_anchor_id="anchor-pipeline",
+        from_event_id=None,
+        to_event_id="event-pipeline",
+        text="Shifted into pipeline debugging.",
+        boundary_turn_ids=("turn-1",),
+    )
+    raw_ref = RawEventContextRef(
+        raw_context_ref_id="rawctx-pipeline",
+        event_id="event-pipeline",
+        canonical_turn_ids=("turn-1", "turn-2"),
+        source_refs=("source:turn-1:/messages/0",),
+        atom_ids=("atom:turn-1",),
+        payload_refs=("payload:req-1",),
+    )
+    fact = FactRecord(
+        fact_id="fact-pipeline",
+        subject="ctxpress",
+        verb="shows",
+        object="memory event facts",
+        what="Pipeline Inspector shows MemoryEvent facts in a nested tree.",
+        fact_type="decision",
+        status="active",
+        source="llm",
+        confidence=0.9,
+        importance=0.8,
+        source_segment_id=None,
+        source_turn_ids=("turn-1",),
+        source_refs=("source:turn-1:/messages/0",),
+        content_hash="hash-fact-pipeline",
+        session_id=session_id,
+    )
     materialized = _pipeline_materialized_record(request_id)
     store.list_canonical_turns = lambda sid: [canonical] if sid == session_id else []
     store.list_memory_events = lambda sid: [event] if sid == session_id else []
     store.list_memory_event_turn_ids = (
         lambda eid: ("turn-1", "turn-2") if eid == "event-pipeline" else ()
+    )
+    store.get_event_summary = lambda sid: summary if sid == "summary-pipeline" else None
+    store.get_boundary_anchor = lambda aid: anchor if aid == "anchor-pipeline" else None
+    store.get_raw_event_context_ref = (
+        lambda rid: raw_ref if rid == "rawctx-pipeline" else None
+    )
+    store.list_fact_records = (
+        lambda session_id=None, **kwargs: [fact] if session_id == "sess_pipeline" else []
     )
     store.list_materialized_payload_records = (
         lambda request_id=None, session_id=None, limit=10: [materialized]
@@ -662,6 +716,12 @@ def test_turn_context_inspector_pipeline_trace_from_materialized_payload():
     assert trace["canonicalization"]["source"] == "store"
     assert trace["memory"]["ready_event_count"] == 1
     assert trace["memory"]["events"][0]["turn_ids"] == ["turn-1", "turn-2"]
+    assert trace["memory"]["events"][0]["summary"]["text"] == "Pipeline event summary."
+    assert trace["memory"]["events"][0]["boundary_anchor"]["text"] == (
+        "Shifted into pipeline debugging."
+    )
+    assert trace["memory"]["events"][0]["raw_context"]["atom_ids"] == ["atom:turn-1"]
+    assert trace["memory"]["events"][0]["facts"][0]["fact_id"] == "fact-pipeline"
     assert trace["retrieval"]["candidate_card_count"] == 1
     assert trace["retrieval"]["trace"]["fusion_alpha"] == 0.7
     assert trace["assembly"]["selected_item_count"] == 1
