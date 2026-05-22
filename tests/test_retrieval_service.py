@@ -6,7 +6,14 @@ import pytest
 
 from ctxpress.config import MemoryRetrievalConfig
 from ctxpress.memory.embeddings import text_sha256
-from ctxpress.memory.models import BoundaryAnchor, EmbeddingRecord, EventSummary, MemoryEvent
+from ctxpress.memory.models import (
+    BoundaryAnchor,
+    CanonicalTurn,
+    EmbeddingRecord,
+    EventSummary,
+    MemoryEvent,
+    RawEventContextRef,
+)
 from ctxpress.retrieval.service import MemoryRetrievalService
 from ctxpress.store.sqlite import SqliteStore
 
@@ -163,6 +170,159 @@ async def test_retrieval_limits_expansion_to_requested_conversation(store: Sqlit
     assert [event.event_id for event in candidates.retrieved_events] == ["event-a"]
 
 
+@pytest.mark.asyncio
+async def test_turn_rerank_expands_top_events_into_ranked_turns(store: SqliteStore) -> None:
+    _write_turn_event(
+        store,
+        index=0,
+        event_id="event-parent-high",
+        summary_vec=(0.8, 0.6),
+        turns=(
+            CanonicalTurn(
+                turn_id="turn-unrelated",
+                session_id="sess",
+                conversation_id="conv",
+                turn_index=0,
+                timestamp=1.0,
+                request_id="req-unrelated",
+                user_text="Discuss deployment weather",
+                assistant_text="No auth persistence details here.",
+                content_hash="hash-unrelated",
+            ),
+        ),
+    )
+    _write_turn_event(
+        store,
+        index=1,
+        event_id="event-parent-lower",
+        summary_vec=(0.7, 0.7),
+        turns=(
+            CanonicalTurn(
+                turn_id="turn-match",
+                session_id="sess",
+                conversation_id="conv",
+                turn_index=1,
+                timestamp=2.0,
+                request_id="req-match",
+                user_text="How should auth persistence work?",
+                assistant_text="Auth persistence belongs in the memory history sync.",
+                content_hash="hash-match",
+            ),
+        ),
+    )
+    service = MemoryRetrievalService(
+        store=store,
+        embedding_provider=MapEmbeddingProvider(
+            {
+                "auth persistence question": (1.0, 0.0),
+                "User: Discuss deployment weather\nAssistant: No auth persistence details here.": (
+                    0.0,
+                    1.0,
+                ),
+                (
+                    "User: How should auth persistence work?\n"
+                    "Assistant: Auth persistence belongs in the memory history sync."
+                ): (1.0, 0.0),
+            }
+        ),
+        config=MemoryRetrievalConfig(
+            anchor_top_k=10,
+            expansion_window=1,
+            event_top_k=2,
+            turn_rerank_enabled=True,
+            turn_top_k=4,
+        ),
+    )
+
+    candidates = await service.retrieve(
+        request_id="req-turn-rerank",
+        session_id="sess",
+        conversation_id="conv",
+        query_text="auth persistence question",
+    )
+
+    assert [event.event_id for event in candidates.retrieved_events] == [
+        "event-parent-high",
+        "event-parent-lower",
+    ]
+    assert [turn.turn_id for turn in candidates.retrieved_turns] == [
+        "turn-match",
+        "turn-unrelated",
+    ]
+    assert candidates.retrieved_turns[0].parent_event_score < candidates.retrieved_events[0].event_score
+    assert candidates.retrieved_turns[0].turn_score != pytest.approx(
+        candidates.retrieved_turns[1].turn_score
+    )
+    assert candidates.retrieval_trace is not None
+    assert candidates.retrieval_trace.turn_scores == candidates.retrieved_turns
+    assert candidates.metadata["card_projection"] == "memory_turn_assets_v1"
+    assert candidates.candidate_cards[0]["card_id"] == "turn:event-parent-lower:turn-match"
+    assert candidates.candidate_cards[0]["card_kind"] == "turn"
+
+
+@pytest.mark.asyncio
+async def test_turn_rerank_uses_typed_evidence_for_tool_and_path_queries(
+    store: SqliteStore,
+) -> None:
+    _write_turn_event(
+        store,
+        index=0,
+        event_id="event-tools",
+        summary_vec=(1.0, 0.0),
+        turns=(
+            CanonicalTurn(
+                turn_id="turn-tool",
+                session_id="sess",
+                conversation_id="conv",
+                turn_index=0,
+                timestamp=1.0,
+                request_id="req-tool",
+                user_text="Inspect retrieval implementation.",
+                assistant_text="The retrieval service owns event recall.",
+                tool_outline="tool_use Read (toolu_1)\ntool_result ctxpress/retrieval/service.py",
+                source_refs=("source:turn-tool:/messages/1/content/0",),
+                content_hash="hash-tool",
+            ),
+            CanonicalTurn(
+                turn_id="turn-plain",
+                session_id="sess",
+                conversation_id="conv",
+                turn_index=1,
+                timestamp=2.0,
+                request_id="req-plain",
+                user_text="Discuss service objects.",
+                assistant_text="No tool output was needed.",
+                content_hash="hash-plain",
+            ),
+        ),
+    )
+    service = MemoryRetrievalService(
+        store=store,
+        embedding_provider=MapEmbeddingProvider(
+            {
+                "Read ctxpress/retrieval/service.py": (1.0, 0.0),
+                "User: Inspect retrieval implementation.\nAssistant: The retrieval service owns event recall.": (
+                    0.0,
+                    1.0,
+                ),
+                "User: Discuss service objects.\nAssistant: No tool output was needed.": (0.0, 1.0),
+            }
+        ),
+        config=MemoryRetrievalConfig(turn_rerank_enabled=True, turn_top_k=2),
+    )
+
+    candidates = await service.retrieve(
+        request_id="req-tool-query",
+        session_id="sess",
+        conversation_id="conv",
+        query_text="Read ctxpress/retrieval/service.py",
+    )
+
+    assert candidates.retrieved_turns[0].turn_id == "turn-tool"
+    assert candidates.retrieved_turns[0].evidence_score > 0.0
+    assert candidates.retrieved_turns[0].lexical_score == 0.0
+
+
 def _write_event(
     store: SqliteStore,
     *,
@@ -210,6 +370,53 @@ def _write_event(
             start_ts=float(index),
             end_ts=float(index),
         )
+    )
+
+
+def _write_turn_event(
+    store: SqliteStore,
+    *,
+    index: int,
+    event_id: str,
+    summary_vec: tuple[float, ...],
+    turns: tuple[CanonicalTurn, ...],
+) -> None:
+    summary_id = f"summary-{event_id}"
+    raw_id = f"rawctx-{event_id}"
+    summary_ref = f"emb:summary-{event_id}"
+    store.write_embedding_record(_embedding(summary_ref, summary_vec))
+    store.write_event_summary(
+        EventSummary(
+            summary_id=summary_id,
+            event_id=event_id,
+            text=f"summary {event_id}",
+            embedding_ref=summary_ref,
+        )
+    )
+    for turn in turns:
+        store.write_canonical_turn(turn)
+    store.write_raw_event_context_ref(
+        RawEventContextRef(
+            raw_context_ref_id=raw_id,
+            event_id=event_id,
+            canonical_turn_ids=tuple(turn.turn_id for turn in turns),
+            source_refs=tuple(ref for turn in turns for ref in turn.source_refs),
+        )
+    )
+    store.write_memory_event(
+        MemoryEvent(
+            event_id=event_id,
+            session_id="sess",
+            conversation_id="conv",
+            event_index=index,
+            start_turn_id=turns[0].turn_id,
+            end_turn_id=turns[-1].turn_id,
+            summary_id=summary_id,
+            raw_context_ref_id=raw_id,
+            start_ts=turns[0].timestamp,
+            end_ts=turns[-1].timestamp,
+        ),
+        turn_ids=tuple(turn.turn_id for turn in turns),
     )
 
 

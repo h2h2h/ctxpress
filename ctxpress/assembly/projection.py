@@ -18,7 +18,11 @@ from ctxpress.memory.models import (
 )
 
 if TYPE_CHECKING:
-    from ctxpress.retrieval.models import CandidateSet, RetrievedMemoryEvent
+    from ctxpress.retrieval.models import (
+        CandidateSet,
+        RetrievedCanonicalTurn,
+        RetrievedMemoryEvent,
+    )
 
 _KIND_ORDER = {
     "event": 0,
@@ -37,9 +41,17 @@ class CardProjectionService:
         self.store = store
 
     def project_candidate_set(self, candidate_set: CandidateSet) -> CandidateSet:
-        cards = self.project_retrieved_events(candidate_set.retrieved_events)
+        if candidate_set.retrieved_turns:
+            cards = self.project_retrieved_turns(
+                candidate_set.retrieved_events,
+                candidate_set.retrieved_turns,
+            )
+            projection = "memory_turn_assets_v1"
+        else:
+            cards = self.project_retrieved_events(candidate_set.retrieved_events)
+            projection = "memory_event_assets_v1"
         metadata = dict(candidate_set.metadata)
-        metadata["card_projection"] = "memory_event_assets_v1"
+        metadata["card_projection"] = projection
         return dataclasses.replace(
             candidate_set,
             candidate_cards=tuple(card.as_dict() for card in cards),
@@ -65,6 +77,34 @@ class CardProjectionService:
             if tool_card is not None:
                 cards.append(tool_card)
             cards.extend(self._source_span_cards(retrieved, event, raw_ref))
+        return _rank_cards(_dedupe_cards(cards, retrieved_by_id))
+
+    def project_retrieved_turns(
+        self,
+        retrieved_events: Sequence[RetrievedMemoryEvent],
+        retrieved_turns: Sequence[RetrievedCanonicalTurn],
+    ) -> tuple[ProjectedCard, ...]:
+        retrieved_by_id = {row.event_id: row for row in retrieved_events}
+        cards: list[ProjectedCard] = []
+        for retrieved in retrieved_events:
+            event = self._event(retrieved.event_id)
+            if event is None:
+                continue
+            summary = self._summary(event)
+            raw_ref = self._raw_ref(event)
+            turns = self._turns(raw_ref)
+            cards.append(self._event_card(retrieved, event, summary, raw_ref, turns))
+        for retrieved in retrieved_turns:
+            event = self._event(retrieved.event_id)
+            turn = self._turn(retrieved.turn_id)
+            if event is None or turn is None:
+                continue
+            cards.append(self._turn_card(retrieved, event, turn))
+            cards.extend(self._fact_cards_for_turn(retrieved, event, turn))
+            tool_card = self._tool_evidence_card(retrieved, event, turn)
+            if tool_card is not None:
+                cards.append(tool_card)
+            cards.extend(self._source_span_cards_for_turn(retrieved, event, turn))
         return _rank_cards(_dedupe_cards(cards, retrieved_by_id))
 
     def _event_card(
@@ -164,6 +204,89 @@ class CardProjectionService:
             )
         return cards
 
+    def _turn_card(
+        self,
+        retrieved: RetrievedCanonicalTurn,
+        event: MemoryEvent,
+        turn: CanonicalTurn,
+    ) -> ProjectedCard:
+        text = _turn_summary_text(turn)
+        title = _clip(f"Turn {turn.turn_index}: {turn.user_text or text}", 96)
+        summary_tokens = _tokens(text)
+        return ProjectedCard(
+            card_id=f"turn:{event.event_id}:{turn.turn_id}",
+            card_kind="turn",
+            origin_event_id=event.event_id,
+            title=title,
+            preview_text=_clip(text, 600),
+            source_refs=turn.source_refs,
+            backing_turn_ids=(turn.turn_id,),
+            available_depths=("summary", "preview", "stub", "omit"),
+            token_cost_by_depth={
+                "summary": summary_tokens,
+                "preview": min(summary_tokens, 80),
+                "stub": 8,
+                "omit": 0,
+            },
+            retrieval_score=retrieved.turn_score,
+            score_breakdown=_turn_score_breakdown(retrieved),
+            provenance={
+                "projection": "turn",
+                "logical_kind": "turn_summary",
+                "turn_id": turn.turn_id,
+                "turn_index": turn.turn_index,
+                "parent_event_score": retrieved.parent_event_score,
+            },
+        )
+
+    def _fact_cards_for_turn(
+        self,
+        retrieved: RetrievedCanonicalTurn,
+        event: MemoryEvent,
+        turn: CanonicalTurn,
+    ) -> list[ProjectedCard]:
+        if not hasattr(self.store, "list_fact_records"):
+            return []
+        facts = list(self.store.list_fact_records(session_id=event.session_id) or [])
+        cards: list[ProjectedCard] = []
+        for fact in facts:
+            if not isinstance(fact, FactRecord):
+                continue
+            if fact.status not in {"active", "candidate", "conflict"}:
+                continue
+            if event.conversation_id and fact.conversation_id not in {event.conversation_id, None}:
+                continue
+            if turn.turn_id not in set(fact.source_turn_ids):
+                continue
+            text = fact.what.strip()
+            if not text:
+                continue
+            cards.append(
+                ProjectedCard(
+                    card_id=f"fact:{fact.fact_id}",
+                    card_kind="fact",
+                    origin_event_id=event.event_id,
+                    title=_clip(text, 96),
+                    preview_text=_clip(text, 600),
+                    source_refs=fact.source_refs,
+                    backing_turn_ids=fact.source_turn_ids,
+                    available_depths=("full", "stub", "omit"),
+                    token_cost_by_depth={"full": _tokens(text), "stub": 8, "omit": 0},
+                    retrieval_score=retrieved.turn_score,
+                    score_breakdown=_turn_score_breakdown(retrieved),
+                    provenance={
+                        "projection": "fact",
+                        "fact_id": fact.fact_id,
+                        "fact_type": fact.fact_type,
+                        "fact_status": fact.status,
+                        "confidence": fact.confidence,
+                        "importance": fact.importance,
+                        "source_turn_id": turn.turn_id,
+                    },
+                )
+            )
+        return cards
+
     def _tool_card(
         self,
         retrieved: RetrievedMemoryEvent,
@@ -192,6 +315,38 @@ class CardProjectionService:
                 "projection": "tool_cluster",
                 "raw_context_ref_id": event.raw_context_ref_id,
                 "summary_depth_available": False,
+            },
+        )
+
+    def _tool_evidence_card(
+        self,
+        retrieved: RetrievedCanonicalTurn,
+        event: MemoryEvent,
+        turn: CanonicalTurn,
+    ) -> ProjectedCard | None:
+        text = turn.tool_outline.strip()
+        if not text:
+            return None
+        return ProjectedCard(
+            card_id=f"tool_evidence:{event.event_id}:{turn.turn_id}:{_stable_id(text)}",
+            card_kind="tool_evidence",
+            origin_event_id=event.event_id,
+            title="Tool evidence",
+            preview_text=_clip(text, 600),
+            source_refs=turn.source_refs,
+            backing_turn_ids=(turn.turn_id,),
+            available_depths=("summary", "full", "stub", "omit"),
+            token_cost_by_depth={
+                "summary": min(_tokens(text), 80),
+                "full": _tokens(text),
+                "stub": 8,
+                "omit": 0,
+            },
+            retrieval_score=retrieved.turn_score,
+            score_breakdown=_turn_score_breakdown(retrieved),
+            provenance={
+                "projection": "tool_evidence",
+                "turn_id": turn.turn_id,
             },
         )
 
@@ -228,6 +383,36 @@ class CardProjectionService:
             )
         return cards
 
+    def _source_span_cards_for_turn(
+        self,
+        retrieved: RetrievedCanonicalTurn,
+        event: MemoryEvent,
+        turn: CanonicalTurn,
+    ) -> list[ProjectedCard]:
+        cards: list[ProjectedCard] = []
+        for source_ref in turn.source_refs:
+            cards.append(
+                ProjectedCard(
+                    card_id=f"source_span:{event.event_id}:{turn.turn_id}:{_stable_id(source_ref)}",
+                    card_kind="source_span",
+                    origin_event_id=event.event_id,
+                    title=source_ref,
+                    preview_text=source_ref,
+                    full_text_ref=source_ref,
+                    source_refs=(source_ref,),
+                    backing_turn_ids=(turn.turn_id,),
+                    available_depths=("full", "preview", "stub", "omit"),
+                    token_cost_by_depth={"full": 64, "preview": 16, "stub": 8, "omit": 0},
+                    retrieval_score=retrieved.turn_score,
+                    score_breakdown=_turn_score_breakdown(retrieved),
+                    provenance={
+                        "projection": "source_span",
+                        "turn_id": turn.turn_id,
+                    },
+                )
+            )
+        return cards
+
     def _event(self, event_id: str) -> MemoryEvent | None:
         if not hasattr(self.store, "get_memory_event"):
             return None
@@ -255,6 +440,12 @@ class CardProjectionService:
             if isinstance(turn, CanonicalTurn):
                 turns.append(turn)
         return tuple(turns)
+
+    def _turn(self, turn_id: str) -> CanonicalTurn | None:
+        if not hasattr(self.store, "get_canonical_turn"):
+            return None
+        turn = self.store.get_canonical_turn(turn_id)
+        return turn if isinstance(turn, CanonicalTurn) else None
 
 
 def projected_card_to_context_card(
@@ -320,6 +511,18 @@ def _score_breakdown(retrieved: RetrievedMemoryEvent) -> dict[str, object]:
     }
 
 
+def _turn_score_breakdown(retrieved: RetrievedCanonicalTurn) -> dict[str, object]:
+    return {
+        "turn_score": retrieved.turn_score,
+        "parent_event_score": retrieved.parent_event_score,
+        "semantic_score": retrieved.semantic_score,
+        "lexical_score": retrieved.lexical_score,
+        "evidence_score": retrieved.evidence_score,
+        "retrieval_rank": retrieved.rank,
+        **dict(retrieved.score_breakdown),
+    }
+
+
 def _dedupe_cards(
     cards: Sequence[ProjectedCard],
     retrieved_by_id: dict[str, RetrievedMemoryEvent],
@@ -382,6 +585,15 @@ def _turn_tokens(turns: Sequence[CanonicalTurn]) -> int:
 
 def _turn_preview(turns: Sequence[CanonicalTurn]) -> str:
     return "\n".join(_turn_text(turn) for turn in turns if _turn_text(turn))
+
+
+def _turn_summary_text(turn: CanonicalTurn) -> str:
+    parts = []
+    if turn.user_text:
+        parts.append(f"User: {turn.user_text}")
+    if turn.assistant_text:
+        parts.append(f"Assistant: {turn.assistant_text}")
+    return "\n".join(parts) or _turn_text(turn)
 
 
 def _turn_text(turn: CanonicalTurn) -> str:

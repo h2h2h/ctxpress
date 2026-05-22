@@ -13,7 +13,7 @@ from ctxpress.memory.models import (
     MemoryEvent,
     RawEventContextRef,
 )
-from ctxpress.retrieval.models import CandidateSet, RetrievedMemoryEvent
+from ctxpress.retrieval.models import CandidateSet, RetrievedCanonicalTurn, RetrievedMemoryEvent
 from ctxpress.store.sqlite import SqliteStore
 
 
@@ -99,6 +99,50 @@ def test_projection_updates_candidate_set_with_ranked_card_dicts(store: SqliteSt
         "stub",
         "omit",
     ]
+
+
+def test_projection_uses_turn_scoped_cards_when_retrieved_turns_exist(store: SqliteStore) -> None:
+    _write_memory_event_assets(store)
+    retrieved_event = RetrievedMemoryEvent(
+        event_id="event-1",
+        rank=1,
+        event_score=0.91,
+        score_boundary=0.8,
+        score_summary=0.95,
+    )
+    retrieved_turn = RetrievedCanonicalTurn(
+        turn_id="turn-1",
+        event_id="event-1",
+        rank=1,
+        turn_score=0.97,
+        parent_event_score=0.91,
+        semantic_score=0.8,
+        lexical_score=0.5,
+        evidence_score=1.0,
+        score_breakdown={"normalized_rrf": 1.0},
+    )
+    candidate_set = CandidateSet(
+        request_id="req-1",
+        query_text_hash="hash-query",
+        query_embedding_model="test:embed",
+        retrieved_events=(retrieved_event,),
+        retrieved_turns=(retrieved_turn,),
+        metadata={"source": "es_mem_coarse_to_fine"},
+    )
+
+    projected = CardProjectionService(store).project_candidate_set(candidate_set)
+    by_id = {card["card_id"]: card for card in projected.candidate_cards}
+
+    assert projected.metadata["card_projection"] == "memory_turn_assets_v1"
+    assert "event:event-1" in by_id
+    assert "turn:event-1:turn-1" in by_id
+    assert "fact:fact-1" in by_id
+    assert any(card["card_kind"] == "tool_evidence" for card in projected.candidate_cards)
+    assert any(card["card_kind"] == "source_span" for card in projected.candidate_cards)
+    assert "tool_cluster:event-1" not in by_id
+    assert by_id["turn:event-1:turn-1"]["retrieval_score"] == pytest.approx(0.97)
+    assert by_id["fact:fact-1"]["score_breakdown"]["turn_score"] == pytest.approx(0.97)
+    assert by_id["fact:fact-1"]["backing_turn_ids"] == ["turn-1"]
 
 
 def test_projected_card_adapter_is_compatible_with_hitl_context_card(store: SqliteStore) -> None:

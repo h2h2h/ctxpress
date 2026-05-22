@@ -40,6 +40,24 @@ class RetrievedMemoryEvent:
 
 
 @dataclass(frozen=True)
+class RetrievedCanonicalTurn:
+    turn_id: str
+    event_id: str
+    rank: int
+    turn_score: float
+    parent_event_score: float
+    semantic_score: float
+    lexical_score: float
+    evidence_score: float
+    score_breakdown: JsonDict = field(default_factory=dict)
+
+    def as_dict(self) -> JsonDict:
+        data = dataclasses.asdict(self)
+        data["score_breakdown"] = dict(self.score_breakdown)
+        return data
+
+
+@dataclass(frozen=True)
 class RetrievalTrace:
     query_text_hash: str
     query_embedding_model: str
@@ -48,6 +66,7 @@ class RetrievalTrace:
     fusion_alpha: float
     anchor_hits: tuple[AnchorHit, ...] = ()
     event_scores: tuple[RetrievedMemoryEvent, ...] = ()
+    turn_scores: tuple[RetrievedCanonicalTurn, ...] = ()
     fallback_reason: str | None = None
 
     def as_dict(self) -> JsonDict:
@@ -59,6 +78,7 @@ class RetrievalTrace:
             "fusion_alpha": self.fusion_alpha,
             "anchor_hits": [hit.as_dict() for hit in self.anchor_hits],
             "event_scores": [event.as_dict() for event in self.event_scores],
+            "turn_scores": [turn.as_dict() for turn in self.turn_scores],
             "fallback_reason": self.fallback_reason,
         }
 
@@ -69,6 +89,7 @@ class CandidateSet:
     query_text_hash: str
     query_embedding_model: str
     retrieved_events: tuple[RetrievedMemoryEvent, ...] = ()
+    retrieved_turns: tuple[RetrievedCanonicalTurn, ...] = ()
     candidate_cards: tuple[JsonDict, ...] = ()
     retrieval_trace: RetrievalTrace | None = None
     metadata: JsonDict = field(default_factory=dict)
@@ -79,6 +100,7 @@ class CandidateSet:
             "query_text_hash": self.query_text_hash,
             "query_embedding_model": self.query_embedding_model,
             "retrieved_events": [event.as_dict() for event in self.retrieved_events],
+            "retrieved_turns": [turn.as_dict() for turn in self.retrieved_turns],
             "candidate_cards": [dict(card) for card in self.candidate_cards],
             "retrieval_trace": self.retrieval_trace.as_dict()
             if self.retrieval_trace is not None

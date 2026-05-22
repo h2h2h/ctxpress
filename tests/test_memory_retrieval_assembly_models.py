@@ -11,6 +11,7 @@ from ctxpress.retrieval.models import (
     AnchorHit,
     CandidateSet,
     RetrievalTrace,
+    RetrievedCanonicalTurn,
     RetrievedMemoryEvent,
 )
 
@@ -53,6 +54,17 @@ def test_retrieval_candidate_set_records_scores_without_depth_decisions() -> Non
         generating_anchor_ids=("anchor-1",),
         expansion_distance=1,
     )
+    retrieved_turn = RetrievedCanonicalTurn(
+        turn_id="turn-1",
+        event_id="event-1",
+        rank=1,
+        turn_score=0.88,
+        parent_event_score=0.74,
+        semantic_score=0.9,
+        lexical_score=0.4,
+        evidence_score=0.0,
+        score_breakdown={"normalized_rrf": 1.0},
+    )
     trace = RetrievalTrace(
         query_text_hash="hash-query",
         query_embedding_model="test-embed",
@@ -61,21 +73,25 @@ def test_retrieval_candidate_set_records_scores_without_depth_decisions() -> Non
         fusion_alpha=0.70,
         anchor_hits=(anchor,),
         event_scores=(retrieved,),
+        turn_scores=(retrieved_turn,),
     )
     candidates = CandidateSet(
         request_id="req-1",
         query_text_hash="hash-query",
         query_embedding_model="test-embed",
         retrieved_events=(retrieved,),
+        retrieved_turns=(retrieved_turn,),
         candidate_cards=({"card_id": "event:event-1", "retrieval_score": 0.74},),
         retrieval_trace=trace,
     )
 
     data = candidates.as_dict()
     assert data["retrieved_events"][0]["event_id"] == "event-1"
+    assert data["retrieved_turns"][0]["turn_id"] == "turn-1"
     assert data["candidate_cards"][0]["card_id"] == "event:event-1"
     assert "depth" not in data["candidate_cards"][0]
     assert data["retrieval_trace"]["fusion_alpha"] == 0.70
+    assert data["retrieval_trace"]["turn_scores"][0]["turn_score"] == 0.88
 
 
 def test_assembly_models_keep_card_depth_and_budget_separate_from_retrieval() -> None:

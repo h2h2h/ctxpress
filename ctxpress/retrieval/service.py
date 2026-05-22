@@ -82,6 +82,18 @@ class MemoryRetrievalService:
             fallback_reason = "anchor_index_missing_summary_scan" if scores else "retrieval_index_missing"
 
         retrieved = self._rank_scores(scores)
+        retrieved_turns = ()
+        if self.config.turn_rerank_enabled and retrieved:
+            from ctxpress.retrieval.turn_rerank import rerank_turns
+
+            retrieved_turns = await rerank_turns(
+                store=self.store,
+                embedding_provider=self.embedding_provider,
+                config=self.config,
+                query_text=query_text,
+                query_vector=query_record.vector,
+                retrieved_events=tuple(retrieved),
+            )
         trace = RetrievalTrace(
             query_text_hash=query_hash,
             query_embedding_model=self.embedding_provider.model_key,
@@ -90,6 +102,7 @@ class MemoryRetrievalService:
             fusion_alpha=self.config.fusion_alpha,
             anchor_hits=tuple(anchor_hits),
             event_scores=tuple(retrieved),
+            turn_scores=tuple(retrieved_turns),
             fallback_reason=fallback_reason,
         )
         candidate_set = CandidateSet(
@@ -97,12 +110,14 @@ class MemoryRetrievalService:
             query_text_hash=query_hash,
             query_embedding_model=self.embedding_provider.model_key,
             retrieved_events=tuple(retrieved),
+            retrieved_turns=tuple(retrieved_turns),
             candidate_cards=(),
             retrieval_trace=trace,
             metadata={
                 "source": "es_mem_coarse_to_fine",
                 "session_id": session_id,
                 "conversation_id": conversation_id,
+                "turn_rerank_enabled": self.config.turn_rerank_enabled,
             },
         )
         return self.card_projector.project_candidate_set(candidate_set)
