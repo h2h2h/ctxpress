@@ -125,7 +125,9 @@ def _memory_pipeline_trace(store, config: Config, session_id: str, request_id: s
         "status": "available" if ready_events else "index_missing",
         "enabled": True,
         "completed_turn_count": completed_turns,
-        "run_after_turns": config.memory.run_after_turns,
+        "auto_trigger": "token_pressure",
+        "assembly_threshold": config.auto.assembly_threshold,
+        "run_after_turns_compat": config.memory.run_after_turns,
         "event_count": len(active_events),
         "ready_event_count": len(ready_events),
         "events": event_rows,
@@ -183,6 +185,9 @@ def _assembly_pipeline_trace(materialized: dict | None, assembly_record: dict | 
     selected = [item for item in items if item.get("depth") != "omit"]
     return {
         "status": "available",
+        "auto_context_state": _as_dict(trace.get("auto_context_state")),
+        "materialization_strategy": metadata.get("materialization_strategy")
+        or trace.get("materialization_strategy"),
         "plan_id": assembly_plan.get("plan_id"),
         "mode": assembly_plan.get("mode"),
         "budget": _as_dict(assembly_plan.get("budget")),
@@ -222,6 +227,8 @@ def _materialization_pipeline_trace(materialized: dict | None, recipe, turn) -> 
         }
     fallback = _materialized_fallback(materialized)
     validation = _as_dict(materialized.get("validation"))
+    metadata = _materialized_metadata(materialized)
+    trace = _as_dict(metadata.get("trace"))
     return {
         "status": str(fallback.get("state") or validation.get("status") or "available"),
         "materialized_payload_id": materialized.get("materialized_payload_id"),
@@ -233,7 +240,10 @@ def _materialization_pipeline_trace(materialized: dict | None, recipe, turn) -> 
         "changed_blocks": list(materialized.get("changed_blocks") or []),
         "validation": validation,
         "fallback": fallback,
-        "manifest_plan": _as_dict(_materialized_metadata(materialized).get("manifest_plan")),
+        "manifest_plan": _as_dict(metadata.get("manifest_plan")),
+        "auto_context_state": _as_dict(trace.get("auto_context_state")),
+        "materialization_strategy": metadata.get("materialization_strategy")
+        or trace.get("materialization_strategy"),
         "payload_hash": materialized.get("materialized_payload_hash"),
     }
 

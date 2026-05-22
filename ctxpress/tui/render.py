@@ -1427,9 +1427,11 @@ def _pipeline_canonical_detail(canonical: dict[str, Any]) -> str:
 def _pipeline_memory_detail(memory: dict[str, Any]) -> str:
     if not bool(memory.get("enabled", True)):
         return "disabled"
+    threshold = memory.get("assembly_threshold")
+    threshold_text = f"{float(threshold):.2f}" if isinstance(threshold, int | float) else "?"
     return (
-        f"turns={memory.get('completed_turn_count') or 0}/"
-        f"{memory.get('run_after_turns') or 0} "
+        f"trigger=token@{threshold_text} "
+        f"turns={memory.get('completed_turn_count') or 0} "
         f"events={memory.get('ready_event_count') or 0}/{memory.get('event_count') or 0}"
     )
 
@@ -1445,18 +1447,25 @@ def _pipeline_retrieval_detail(retrieval: dict[str, Any]) -> str:
 
 
 def _pipeline_assembly_detail(assembly: dict[str, Any]) -> str:
+    state = as_dict(assembly.get("auto_context_state"))
+    suffix = f" state={state.get('state')}" if state else ""
     return (
         f"plan={assembly.get('plan_id') or 'none'} "
         f"items={assembly.get('selected_item_count') or 0}/{assembly.get('item_count') or 0} "
         f"tokens={tokens(assembly.get('selected_tokens'))}"
+        f"{suffix}"
     )
 
 
 def _pipeline_materialization_detail(materialization: dict[str, Any]) -> str:
+    state = as_dict(materialization.get("auto_context_state"))
+    state_reason = state.get("reason") if state else None
+    suffix = f" state={state_reason}" if state_reason else ""
     return (
         f"payload={materialization.get('materialized_payload_id') or 'none'} "
         f"tokens={tokens(materialization.get('token_estimate'))} "
         f"fallback={as_dict(materialization.get('fallback')).get('reason') or 'none'}"
+        f"{suffix}"
     )
 
 

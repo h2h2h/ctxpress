@@ -1589,9 +1589,11 @@ def test_auto_memory_retrieves_assembles_and_forwards_manifest(upstream_recorder
         context_window=ContextWindowConfig(default=20_000),
         auto={
             "enabled": True,
+            "assembly_threshold": 0.00001,
             "memory_retrieval_timeout_s": 0.5,
             "memory_assembly_max_tokens": 1024,
             "memory_assembly_safety_margin_tokens": 0,
+            "legacy_manifest_assembly_enabled": True,
         },
         memory=MemoryConfig(enabled=True, run_after_turns=2),
     )
@@ -1644,6 +1646,65 @@ def test_auto_memory_retrieves_assembles_and_forwards_manifest(upstream_recorder
         was.close()
 
 
+def test_auto_memory_context_assembly_requires_materializer_flag(upstream_recorder, tmp_path):
+    from ctxpress.proxy.formats import detect_format
+    from ctxpress.proxy.session import identify_session
+    from ctxpress.store.memory import MemoryStore
+    from ctxpress.store.sqlite import SqliteStore, WriteAheadStore
+
+    rec, upstream_url = upstream_recorder
+    raw = {
+        "model": "claude-sonnet-4",
+        "system": "you are testing",
+        "messages": [{"role": "user", "content": "phase seven retrieval question"}],
+        "max_tokens": 16,
+    }
+    fmt = detect_format(raw, "/v1/messages")
+    assert fmt is not None
+    sqlite = SqliteStore(tmp_path / "auto_memory_materializer_disabled.db")
+    _write_auto_memory_fixture(sqlite, session_id=identify_session(raw, fmt))
+    mem = MemoryStore()
+    was = WriteAheadStore(mem=mem, sqlite=sqlite, warmup_events=100)
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=_free_port()),
+        upstream=UpstreamConfig(url=upstream_url),
+        context_window=ContextWindowConfig(default=20_000),
+        auto={
+            "enabled": True,
+            "assembly_threshold": 0.00001,
+            "memory_retrieval_timeout_s": 0.5,
+            "memory_assembly_safety_margin_tokens": 0,
+        },
+        memory=MemoryConfig(enabled=True, run_after_turns=2),
+    )
+    app = create_app(cfg, EventBus(), store=was)
+    server = _ServerThread(app, cfg.listen.host, cfg.listen.port)
+    server.start()
+    _wait_for_port(cfg.listen.host, cfg.listen.port)
+    body = json.dumps(raw).encode("utf-8")
+
+    try:
+        r = httpx.post(
+            f"http://{cfg.listen.host}:{cfg.listen.port}/v1/messages",
+            content=body,
+            headers={"content-type": "application/json"},
+            timeout=10.0,
+        )
+
+        assert r.status_code == 200
+        assert rec.bodies[-1] == body
+        metadata = json.loads(
+            sqlite._conn.execute("SELECT metadata_json FROM materialized_payloads").fetchone()[0]
+        )
+        assert metadata["fallback"]["reason"] == "context_assembly_materializer_disabled"
+        assert metadata["metadata"]["trace"]["auto_context_state"]["state"] == "context_assembly"
+        assert metadata["metadata"]["trace"]["materialization_strategy"] == "disabled"
+    finally:
+        server.stop()
+        server.join(timeout=5.0)
+        was.close()
+
+
 def test_auto_memory_replacement_omits_closed_history(upstream_recorder, tmp_path):
     from ctxpress.proxy.formats import detect_format
     from ctxpress.proxy.session import identify_session
@@ -1683,6 +1744,7 @@ def test_auto_memory_replacement_omits_closed_history(upstream_recorder, tmp_pat
         context_window=ContextWindowConfig(default=20_000),
         auto={
             "enabled": True,
+            "assembly_threshold": 0.01,
             "memory_retrieval_timeout_s": 0.5,
             "memory_assembly_max_tokens": 1024,
             "memory_assembly_safety_margin_tokens": 0,
@@ -1772,8 +1834,10 @@ def test_auto_memory_index_missing_records_fallback(upstream_recorder, tmp_path)
         upstream=UpstreamConfig(url=upstream_url),
         auto={
             "enabled": True,
+            "assembly_threshold": 0.00001,
             "memory_retrieval_timeout_s": 0.1,
             "memory_assembly_safety_margin_tokens": 0,
+            "replacement_assembly_enabled": True,
         },
         memory=MemoryConfig(enabled=True, run_after_turns=2),
     )

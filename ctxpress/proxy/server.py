@@ -713,37 +713,55 @@ async def _auto_memory_assemble_and_forward(
     analysis: PayloadAnalysis,
     visible_history_turn_ids: tuple[str, ...] = (),
 ) -> Response | None:
-    if not _auto_memory_available(config, store, memory_retrieval):
-        log_stage(
-            pipeline="auto_memory",
-            stage="memory_wait",
-            status="skipped",
-            request_id=request_id,
-            session_id=session_id,
-            reason=_auto_memory_unavailable_reason(config, store, memory_retrieval),
-        )
-        return None
-    completed_turns = _completed_memory_turn_count(store, session_id, request_id)
-    if completed_turns < config.memory.run_after_turns:
-        log_stage(
-            pipeline="auto_memory",
-            stage="memory_wait",
-            status="skipped",
-            request_id=request_id,
-            session_id=session_id,
-            reason="run_after_turns_not_met",
-            completed_turns=completed_turns,
-            run_after_turns=config.memory.run_after_turns,
-        )
-        return None
+    from ctxpress.proxy.auto_policy import choose_auto_context_state
 
+    completed_turns = _completed_memory_turn_count(store, session_id, request_id)
+    raw_payload_tokens = int(analysis.total_tokens or 0)
+    decision = choose_auto_context_state(
+        raw_payload_tokens,
+        context_window,
+        config.auto.assembly_threshold,
+        "caught_up",
+    )
     trace: dict[str, object] = {
         "source": "auto_memory_request_path",
         "completed_turn_count": completed_turns,
-        "run_after_turns": config.memory.run_after_turns,
+        "run_after_turns_compat": config.memory.run_after_turns,
         "context_window": context_window,
+        "raw_payload_tokens": raw_payload_tokens,
+        "assembly_threshold": config.auto.assembly_threshold,
         "visible_history_turn_ids": list(visible_history_turn_ids),
+        "auto_context_state": decision.as_dict(),
     }
+    if decision.state == "transport":
+        log_stage(
+            pipeline="auto_memory",
+            stage="context_state",
+            status="transport",
+            request_id=request_id,
+            session_id=session_id,
+            reason=decision.reason,
+            raw_payload_tokens=raw_payload_tokens,
+            context_window=context_window,
+            assembly_threshold=config.auto.assembly_threshold,
+            threshold_tokens=decision.threshold_tokens,
+        )
+        return None
+
+    if not _auto_memory_available(config, store, memory_retrieval):
+        log_stage(
+            pipeline="auto_memory",
+            stage="context_state",
+            status="transport",
+            request_id=request_id,
+            session_id=session_id,
+            reason=_auto_memory_unavailable_reason(config, store, memory_retrieval),
+            raw_payload_tokens=raw_payload_tokens,
+            context_window=context_window,
+            assembly_threshold=config.auto.assembly_threshold,
+        )
+        return None
+
     wait_started = stage_started_at()
     log_stage(
         pipeline="auto_memory",
@@ -752,7 +770,7 @@ async def _auto_memory_assemble_and_forward(
         request_id=request_id,
         session_id=session_id,
         completed_turns=completed_turns,
-        run_after_turns=config.memory.run_after_turns,
+        run_after_turns_compat=config.memory.run_after_turns,
     )
     if hasattr(store, "flush"):
         await asyncio.to_thread(store.flush)
@@ -799,16 +817,26 @@ async def _auto_memory_assemble_and_forward(
         visible_history_turn_ids=visible_history_turn_ids,
     )
     trace["memory_index_state"] = index_status.as_dict()
-    if index_status.state != "caught_up":
+    decision = choose_auto_context_state(
+        raw_payload_tokens,
+        context_window,
+        config.auto.assembly_threshold,
+        index_status.state,
+    )
+    trace["auto_context_state"] = decision.as_dict()
+    if decision.state == "transport":
         log_stage(
             pipeline="auto_memory",
-            stage="memory_wait",
-            status="fallback",
+            stage="context_state",
+            status="transport",
             request_id=request_id,
             session_id=session_id,
             started_at=wait_started,
-            reason=f"memory_index_{index_status.state}",
+            reason=decision.reason,
             memory_index_reason=index_status.reason,
+            raw_payload_tokens=raw_payload_tokens,
+            context_window=context_window,
+            threshold_tokens=decision.threshold_tokens,
         )
         return await _auto_memory_fallback_and_forward(
             request_id=request_id,
@@ -826,14 +854,15 @@ async def _auto_memory_assemble_and_forward(
             start_time=start_time,
             counter=counter,
             store=store,
-            reason=f"memory_index_{index_status.state}",
+            reason=f"memory_{decision.reason}",
             trace=trace,
         )
 
     if not _memory_minimum_index_ready(store, session_id):
+        trace["memory_minimum_index_ready"] = False
         log_stage(
             pipeline="auto_memory",
-            stage="memory_wait",
+            stage="context_state",
             status="fallback",
             request_id=request_id,
             session_id=session_id,
@@ -859,6 +888,52 @@ async def _auto_memory_assemble_and_forward(
             reason="memory_minimum_index_missing",
             trace=trace,
         )
+    trace["memory_minimum_index_ready"] = True
+    materialization_strategy = _auto_memory_materialization_strategy(config)
+    trace["materialization_strategy"] = materialization_strategy or "disabled"
+    if materialization_strategy is None:
+        log_stage(
+            pipeline="auto_memory",
+            stage="context_state",
+            status="transport",
+            request_id=request_id,
+            session_id=session_id,
+            started_at=wait_started,
+            reason="context_assembly_materializer_disabled",
+            replacement_assembly_enabled=config.auto.replacement_assembly_enabled,
+            legacy_manifest_assembly_enabled=config.auto.legacy_manifest_assembly_enabled,
+        )
+        return await _auto_memory_fallback_and_forward(
+            request_id=request_id,
+            session_id=session_id,
+            parsed=parsed,
+            fmt_name=fmt_name,
+            body_bytes=body_bytes,
+            method=method,
+            url=url,
+            headers=headers,
+            params=params,
+            is_streaming=is_streaming,
+            upstream=upstream,
+            bus=bus,
+            start_time=start_time,
+            counter=counter,
+            store=store,
+            reason="context_assembly_materializer_disabled",
+            trace=trace,
+        )
+    log_stage(
+        pipeline="auto_memory",
+        stage="context_state",
+        status="context_assembly",
+        request_id=request_id,
+        session_id=session_id,
+        reason=decision.reason,
+        raw_payload_tokens=raw_payload_tokens,
+        context_window=context_window,
+        threshold_tokens=decision.threshold_tokens,
+        materialization_strategy=materialization_strategy,
+    )
     log_stage(
         pipeline="auto_memory",
         stage="memory_wait",
@@ -991,15 +1066,11 @@ async def _auto_memory_assemble_and_forward(
     from ctxpress.assembly.replacement import materialize_replacement_assembly_plan
     from ctxpress.blocks.grouper import group_atoms
 
-    materialization_strategy = (
-        "replacement" if config.auto.replacement_assembly_enabled else "manifest"
-    )
-    trace["materialization_strategy"] = materialization_strategy
     budget = _memory_assembly_budget(
         config,
         context_window,
         analysis,
-        replacement_enabled=config.auto.replacement_assembly_enabled,
+        replacement_enabled=materialization_strategy == "replacement",
     )
     assembly_started = stage_started_at()
     log_stage(
@@ -1071,7 +1142,7 @@ async def _auto_memory_assemble_and_forward(
     )
     try:
         atoms = group_atoms(parsed, fmt_name, request_id, session_id, counter)
-        if config.auto.replacement_assembly_enabled:
+        if materialization_strategy == "replacement":
             materialized = materialize_replacement_assembly_plan(
                 raw_payload=parsed,
                 provider_format=fmt_name,
@@ -1308,6 +1379,14 @@ def _auto_memory_available(config: Config, store: object | None, memory_retrieva
         and hasattr(store, "list_canonical_turns")
         and hasattr(store, "list_memory_events")
     )
+
+
+def _auto_memory_materialization_strategy(config: Config) -> str | None:
+    if config.auto.replacement_assembly_enabled:
+        return "replacement"
+    if config.auto.legacy_manifest_assembly_enabled:
+        return "manifest"
+    return None
 
 
 def _auto_memory_unavailable_reason(

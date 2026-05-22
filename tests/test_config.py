@@ -130,6 +130,7 @@ class TestAutoConfigValidation:
         assert cfg.l2_timeout_s == 3.0
         assert cfg.assembly_threshold == 0.50
         assert cfg.replacement_assembly_enabled is False
+        assert cfg.legacy_manifest_assembly_enabled is False
         assert cfg.internal_detail_tools_enabled is False
         assert cfg.detail_tool_turn_list_threshold == 80
 
@@ -434,6 +435,7 @@ class TestConfigFromYaml:
             "  memory_assembly_max_tokens: 2048\n"
             "  assembly_threshold: 0.55\n"
             "  replacement_assembly_enabled: true\n"
+            "  legacy_manifest_assembly_enabled: true\n"
             "  internal_detail_tools_enabled: true\n"
             "  detail_tool_turn_list_threshold: 40\n"
         )
@@ -444,6 +446,7 @@ class TestConfigFromYaml:
         assert cfg.auto.memory_assembly_max_tokens == 2048
         assert cfg.auto.assembly_threshold == 0.55
         assert cfg.auto.replacement_assembly_enabled is True
+        assert cfg.auto.legacy_manifest_assembly_enabled is True
         assert cfg.auto.internal_detail_tools_enabled is True
         assert cfg.auto.detail_tool_turn_list_threshold == 40
 

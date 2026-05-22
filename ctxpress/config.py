@@ -282,6 +282,7 @@ class AutoConfig(BaseModel):
     memory_assembly_max_tokens: int = 8192
     memory_assembly_safety_margin_tokens: int = 1024
     replacement_assembly_enabled: bool = False
+    legacy_manifest_assembly_enabled: bool = False
     internal_detail_tools_enabled: bool = False
     detail_tool_turn_list_threshold: int = 80
     # Backward-compatible spelling from early Phase 3 architecture notes.
