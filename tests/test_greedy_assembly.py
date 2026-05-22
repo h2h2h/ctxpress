@@ -140,6 +140,7 @@ def test_candidate_set_to_assembly_plan_preserves_trace_metadata() -> None:
         "query_text_hash": "hash-query",
         "query_embedding_model": "test:embed",
         "retrieved_event_count": 1,
+        "retrieved_turn_count": 0,
         "candidate_card_count": 1,
         "source": "es_mem_coarse_to_fine",
         "card_projection": "memory_event_assets_v1",
@@ -214,6 +215,59 @@ def test_phase_zero_card_kinds_round_trip_and_plan() -> None:
     assert [(item.card_id, item.depth, item.placement) for item in plan.items] == [
         ("turn:event-1:turn-1", "summary", "manifest"),
         ("tool_evidence:event-1:turn-1:read", "summary", "manifest"),
+    ]
+
+
+def test_phase_four_sort_uses_card_score_before_parent_event_rank() -> None:
+    high_rank_event = _card(
+        "event:high-parent",
+        "event",
+        score=0.91,
+        rank=1,
+        costs={"full": 50, "summary": 20, "preview": 10, "stub": 4, "omit": 0},
+    )
+    lower_parent_turn = _card(
+        "turn:lower-parent:important",
+        "turn",
+        score=0.97,
+        rank=2,
+        full_text_ref="turn:important",
+        costs={"full": 50, "summary": 12, "preview": 8, "stub": 4, "omit": 0},
+    )
+
+    plan = GreedyAssemblyPlanner().plan_cards(
+        request_id="req-turn-score",
+        cards=(high_rank_event, lower_parent_turn),
+        budget=AssemblyBudget(context_window=28),
+    )
+
+    assert [(item.card_id, item.depth) for item in plan.items] == [
+        ("turn:lower-parent:important", "summary"),
+        ("event:high-parent", "preview"),
+    ]
+
+
+def test_phase_four_kind_order_is_explicit_for_equal_scores() -> None:
+    cards = (
+        _card("event:orientation", "event", score=0.8, rank=1),
+        _card("source_span:event:path", "source_span", score=0.8, rank=1),
+        _card("tool_evidence:event:turn:read", "tool_evidence", score=0.8, rank=1),
+        _card("fact:event:decision", "fact", score=0.8, rank=1),
+        _card("turn:event:turn", "turn", score=0.8, rank=1),
+    )
+
+    plan = GreedyAssemblyPlanner().plan_cards(
+        request_id="req-kind-order",
+        cards=cards,
+        budget=AssemblyBudget(context_window=500),
+    )
+
+    assert [item.card_id for item in plan.items] == [
+        "turn:event:turn",
+        "fact:event:decision",
+        "tool_evidence:event:turn:read",
+        "source_span:event:path",
+        "event:orientation",
     ]
 
 

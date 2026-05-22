@@ -53,6 +53,7 @@ class GreedyAssemblyPlanner:
                     "query_text_hash": candidate_set.query_text_hash,
                     "query_embedding_model": candidate_set.query_embedding_model,
                     "retrieved_event_count": len(candidate_set.retrieved_events),
+                    "retrieved_turn_count": len(candidate_set.retrieved_turns),
                     "candidate_card_count": len(candidate_set.candidate_cards),
                     "source": candidate_set.metadata.get("source"),
                     "card_projection": candidate_set.metadata.get("card_projection"),
@@ -284,14 +285,14 @@ def _retrieval_rank(card: ProjectedCard) -> int:
 
 def _kind_order(kind: CardKind) -> int:
     return {
-        "event": 0,
         "turn": 0,
-        "segment": 0,
         "fact": 1,
-        "tool_cluster": 2,
         "tool_evidence": 2,
+        "tool_cluster": 2,
         "source_span": 3,
-        "atom": 4,
+        "event": 4,
+        "segment": 4,
+        "atom": 5,
     }[kind]
 
 

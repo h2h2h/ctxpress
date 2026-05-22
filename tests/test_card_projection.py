@@ -88,11 +88,11 @@ def test_projection_updates_candidate_set_with_ranked_card_dicts(store: SqliteSt
     )
 
     projected = CardProjectionService(store).project_candidate_set(candidate_set)
+    by_id = {card["card_id"]: card for card in projected.candidate_cards}
 
     assert projected.metadata["card_projection"] == "memory_event_assets_v1"
-    assert projected.candidate_cards[0]["card_id"] == "event:event-1"
-    assert projected.candidate_cards[0]["retrieval_score"] == pytest.approx(0.91)
-    assert projected.candidate_cards[0]["available_depths"] == [
+    assert by_id["event:event-1"]["retrieval_score"] == pytest.approx(0.91)
+    assert by_id["event:event-1"]["available_depths"] == [
         "full",
         "summary",
         "preview",
@@ -141,13 +141,21 @@ def test_projection_uses_turn_scoped_cards_when_retrieved_turns_exist(store: Sql
     assert any(card["card_kind"] == "source_span" for card in projected.candidate_cards)
     assert "tool_cluster:event-1" not in by_id
     assert by_id["turn:event-1:turn-1"]["retrieval_score"] == pytest.approx(0.97)
+    assert by_id["turn:event-1:turn-1"]["available_depths"] == [
+        "full",
+        "summary",
+        "preview",
+        "stub",
+        "omit",
+    ]
+    assert by_id["turn:event-1:turn-1"]["full_text_ref"] == "turn:turn-1"
     assert by_id["fact:fact-1"]["score_breakdown"]["turn_score"] == pytest.approx(0.97)
     assert by_id["fact:fact-1"]["backing_turn_ids"] == ["turn-1"]
 
 
 def test_projected_card_adapter_is_compatible_with_hitl_context_card(store: SqliteStore) -> None:
     _write_memory_event_assets(store)
-    card = CardProjectionService(store).project_retrieved_events(
+    cards = CardProjectionService(store).project_retrieved_events(
         (
             RetrievedMemoryEvent(
                 event_id="event-1",
@@ -157,7 +165,8 @@ def test_projected_card_adapter_is_compatible_with_hitl_context_card(store: Sqli
                 score_summary=0.95,
             ),
         )
-    )[0]
+    )
+    card = next(card for card in cards if card.card_id == "event:event-1")
 
     dto = projected_card_to_context_card(card)
 

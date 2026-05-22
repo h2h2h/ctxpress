@@ -12,6 +12,7 @@ from ctxpress.assembly.hitl_adapter import (
 from ctxpress.assembly.models import AssemblyBudget, ProjectedCard
 from ctxpress.blocks.grouper import group_atoms
 from ctxpress.hitl.model import DraftSelection
+from ctxpress.memory.models import CanonicalTurn
 from ctxpress.observe.tokens import EstimateCounter
 
 
@@ -114,6 +115,73 @@ def test_memory_hitl_compile_materializes_depth_from_draft() -> None:
     assert "Remembered auth design: tests are required." in str(result.preview_payload)
 
 
+def test_tool_evidence_full_materializes_only_backing_turn_tools() -> None:
+    raw = {
+        "model": "claude-sonnet-4",
+        "messages": [{"role": "user", "content": "Use the relevant tool evidence."}],
+        "max_tokens": 16,
+    }
+    counter = EstimateCounter()
+    atoms = group_atoms(raw, "anthropic", "req-tool-evidence", "sess", counter)
+    cards = (
+        ProjectedCard(
+            card_id="tool_evidence:event-auth:turn-selected:read",
+            card_kind="tool_evidence",
+            origin_event_id="event-auth",
+            title="Tool evidence",
+            preview_text="selected tool preview",
+            full_text_ref="turn:turn-selected:tools",
+            backing_turn_ids=("turn-selected",),
+            available_depths=("full", "stub", "omit"),
+            token_cost_by_depth={"full": 20, "stub": 8, "omit": 0},
+            retrieval_score=0.9,
+            score_breakdown={"retrieval_rank": 1},
+        ),
+    )
+    base_plan = GreedyAssemblyPlanner().plan_cards(
+        request_id="req-tool-evidence",
+        cards=cards,
+        budget=AssemblyBudget(context_window=100),
+        mode="hitl",
+    )
+    draft = logical_draft_from_assembly_plan(base_plan, cards, target_window=12000)
+
+    result = compile_memory_hitl_draft(
+        raw_payload=raw,
+        provider_format="anthropic",
+        model="claude-sonnet-4",
+        atoms=atoms,
+        base_plan=base_plan,
+        cards=cards,
+        draft=draft,
+        counter=counter,
+        store=_TurnStore(
+            {
+                "turn-selected": CanonicalTurn(
+                    turn_id="turn-selected",
+                    session_id="sess",
+                    turn_index=1,
+                    timestamp=1.0,
+                    tool_outline="tool_use Read selected.py\ntool_result selected contents",
+                ),
+                "turn-other": CanonicalTurn(
+                    turn_id="turn-other",
+                    session_id="sess",
+                    turn_index=2,
+                    timestamp=2.0,
+                    tool_outline="tool_use Read unrelated.py\ntool_result unrelated contents",
+                ),
+            }
+        ),
+    )
+
+    payload_text = str(result.preview_payload)
+    assert result.status == "ok"
+    assert result.card_results[0].physical_depth == "full"
+    assert "selected.py" in payload_text
+    assert "unrelated.py" not in payload_text
+
+
 def _event_card() -> ProjectedCard:
     return ProjectedCard(
         card_id="event:auth",
@@ -144,3 +212,11 @@ def _tool_card() -> ProjectedCard:
         retrieval_score=0.80,
         score_breakdown={"retrieval_rank": 2},
     )
+
+
+class _TurnStore:
+    def __init__(self, turns: dict[str, CanonicalTurn]) -> None:
+        self.turns = turns
+
+    def get_canonical_turn(self, turn_id: str):
+        return self.turns.get(turn_id)

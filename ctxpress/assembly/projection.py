@@ -25,12 +25,12 @@ if TYPE_CHECKING:
     )
 
 _KIND_ORDER = {
-    "event": 0,
     "turn": 0,
     "fact": 1,
-    "tool_cluster": 2,
     "tool_evidence": 2,
+    "tool_cluster": 2,
     "source_span": 3,
+    "event": 4,
     "segment": 4,
     "atom": 5,
 }
@@ -219,10 +219,12 @@ class CardProjectionService:
             origin_event_id=event.event_id,
             title=title,
             preview_text=_clip(text, 600),
+            full_text_ref=f"turn:{turn.turn_id}",
             source_refs=turn.source_refs,
             backing_turn_ids=(turn.turn_id,),
-            available_depths=("summary", "preview", "stub", "omit"),
+            available_depths=("full", "summary", "preview", "stub", "omit"),
             token_cost_by_depth={
+                "full": _tokens(_turn_text(turn)),
                 "summary": summary_tokens,
                 "preview": min(summary_tokens, 80),
                 "stub": 8,
@@ -333,6 +335,7 @@ class CardProjectionService:
             origin_event_id=event.event_id,
             title="Tool evidence",
             preview_text=_clip(text, 600),
+            full_text_ref=f"turn:{turn.turn_id}:tools",
             source_refs=turn.source_refs,
             backing_turn_ids=(turn.turn_id,),
             available_depths=("summary", "full", "stub", "omit"),

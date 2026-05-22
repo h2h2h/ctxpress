@@ -217,6 +217,8 @@ def _text_for_depth(card: ProjectedCard, depth: CardDepth, store) -> str:
         return card.preview_text
     if card.card_kind in {"tool_cluster", "tool_evidence"}:
         return _tool_cluster_text(card, store) or card.preview_text
+    if card.card_kind == "turn":
+        return _turn_card_text(card, store) or card.preview_text
     if card.card_kind == "source_span":
         return card.preview_text
     return _raw_event_text(card.full_text_ref, store) or card.preview_text
@@ -229,6 +231,23 @@ def _tool_cluster_text(card: ProjectedCard, store) -> str:
         if turn is not None and turn.tool_outline.strip():
             rows.append(turn.tool_outline.strip())
     return "\n".join(rows)
+
+
+def _turn_card_text(card: ProjectedCard, store) -> str:
+    rows: list[str] = []
+    for turn_id in card.backing_turn_ids:
+        turn = _turn(store, turn_id)
+        if turn is None:
+            continue
+        parts = [f"Turn {turn.turn_index}"]
+        if turn.user_text:
+            parts.append(f"User: {turn.user_text}")
+        if turn.assistant_text:
+            parts.append(f"Assistant: {turn.assistant_text}")
+        if turn.tool_outline:
+            parts.append(f"Tools: {turn.tool_outline}")
+        rows.append("\n".join(parts))
+    return "\n\n".join(rows)
 
 
 def _raw_event_text(raw_context_ref_id: str | None, store) -> str:
