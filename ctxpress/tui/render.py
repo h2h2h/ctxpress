@@ -1356,6 +1356,7 @@ def _inspector_pipeline(state: TuiState, inspector: dict[str, Any]) -> Renderabl
         )
         for card in selected_cards
     ]
+    retrieval_lines = _pipeline_retrieval_trace_lines(retrieval)
     return Group(
         table,
         _rule(24),
@@ -1367,6 +1368,7 @@ def _inspector_pipeline(state: TuiState, inspector: dict[str, Any]) -> Renderabl
             _muted("  selected "),
             _value(str(assembly.get("selected_item_count") or 0), THEME.proc_misc),
         ),
+        *retrieval_lines,
         *(card_lines or [Text("  no selected assembly cards", style=THEME.graph_text)]),
         _rule(24),
         _pipeline_memory_tree(state, memory),
@@ -1439,9 +1441,13 @@ def _pipeline_memory_detail(memory: dict[str, Any]) -> str:
 def _pipeline_retrieval_detail(retrieval: dict[str, Any]) -> str:
     reason = retrieval.get("fallback_reason") or retrieval.get("reason")
     suffix = f" fallback={reason}" if reason else ""
+    projection = as_dict(retrieval.get("card_projection")).get("projection")
+    projection_suffix = f" projection={projection}" if projection else ""
     return (
         f"events={retrieval.get('retrieved_event_count') or 0} "
+        f"turns={retrieval.get('retrieved_turn_count') or 0} "
         f"cards={retrieval.get('candidate_card_count') or 0}"
+        f"{projection_suffix}"
         f"{suffix}"
     )
 
@@ -1461,12 +1467,79 @@ def _pipeline_materialization_detail(materialization: dict[str, Any]) -> str:
     state = as_dict(materialization.get("auto_context_state"))
     state_reason = state.get("reason") if state else None
     suffix = f" state={state_reason}" if state_reason else ""
+    strategy = materialization.get("materialization_strategy") or "unknown"
     return (
         f"payload={materialization.get('materialized_payload_id') or 'none'} "
+        f"strategy={strategy} "
         f"tokens={tokens(materialization.get('token_estimate'))} "
         f"fallback={as_dict(materialization.get('fallback')).get('reason') or 'none'}"
         f"{suffix}"
     )
+
+
+def _pipeline_retrieval_trace_lines(retrieval: dict[str, Any]) -> list[RenderableType]:
+    projection = as_dict(retrieval.get("card_projection"))
+    events = [as_dict(row) for row in as_list(retrieval.get("event_recall"))]
+    turns = [as_dict(row) for row in as_list(retrieval.get("turn_rerank"))]
+    lines: list[RenderableType] = []
+    if projection:
+        by_kind = as_dict(projection.get("cards_by_kind"))
+        kind_text = ", ".join(f"{key}:{value}" for key, value in sorted(by_kind.items()))
+        lines.append(
+            Text.assemble(
+                _label("projection"),
+                _value(str(projection.get("projection") or "unknown"), THEME.context_box),
+                _muted("  cards "),
+                _value(str(projection.get("candidate_card_count") or 0), THEME.proc_misc),
+                _muted("  "),
+                _value(kind_text or "no card kinds", THEME.graph_text),
+            )
+        )
+    if events:
+        lines.append(_muted("event recall"))
+        for row in events[:3]:
+            lines.append(
+                Text.assemble(
+                    _muted("  #"),
+                    _value(str(row.get("rank") or "?"), THEME.proc_misc),
+                    _muted(" "),
+                    _value(clip(row.get("event_id") or "", 26), THEME.main_fg),
+                    _muted(" score "),
+                    _value(_score(row.get("event_score")), THEME.graph_text),
+                    _muted(" b/s "),
+                    _value(_score(row.get("score_boundary")), THEME.graph_text),
+                    _muted("/"),
+                    _value(_score(row.get("score_summary")), THEME.graph_text),
+                )
+            )
+    if turns:
+        lines.append(_muted("turn rerank"))
+        for row in turns[:3]:
+            lines.append(
+                Text.assemble(
+                    _muted("  #"),
+                    _value(str(row.get("rank") or "?"), THEME.proc_misc),
+                    _muted(" "),
+                    _value(clip(row.get("turn_id") or "", 24), THEME.main_fg),
+                    _muted(" event "),
+                    _value(clip(row.get("event_id") or "", 18), THEME.graph_text),
+                    _muted(" score "),
+                    _value(_score(row.get("turn_score")), THEME.context_box),
+                    _muted(" sem/lex/ev "),
+                    _value(_score(row.get("semantic_score")), THEME.graph_text),
+                    _muted("/"),
+                    _value(_score(row.get("lexical_score")), THEME.graph_text),
+                    _muted("/"),
+                    _value(_score(row.get("evidence_score")), THEME.graph_text),
+                )
+            )
+    return lines
+
+
+def _score(value: object) -> str:
+    if isinstance(value, int | float):
+        return f"{float(value):.2f}"
+    return "?"
 
 
 def _hitl_panel(state: TuiState, *, available_height: int | None = None) -> Panel:
@@ -1573,6 +1646,10 @@ def _read_only_assembly_panel(
     selected_tokens = integer(assembly.get("selected_tokens"))
     ratio = selected_tokens / available_tokens if available_tokens > 0 else 0.0
     reason = assembly.get("reason") or retrieval.get("fallback_reason") or retrieval.get("reason")
+    auto_state = as_dict(assembly.get("auto_context_state")) or as_dict(
+        materialization.get("auto_context_state")
+    )
+    projection = as_dict(retrieval.get("card_projection"))
 
     header = Group(
         Text.assemble(
@@ -1586,12 +1663,30 @@ def _read_only_assembly_panel(
             _value("no HITL hold", THEME.graph_text),
         ),
         Text.assemble(
+            _label("auto"),
+            _value(str(auto_state.get("state") or assembly.get("mode") or "unknown"), THEME.context_box),
+            _muted("  reason "),
+            _value(clip(auto_state.get("reason") or "none", 24), THEME.graph_text),
+            _muted("  index "),
+            _value(clip(auto_state.get("index_state") or "unknown", 16), THEME.graph_text),
+        ),
+        Text.assemble(
             _label("retrieval"),
             _value(str(integer(retrieval.get("retrieved_event_count"))), THEME.proc_misc),
             _muted(" events  "),
+            _value(str(integer(retrieval.get("retrieved_turn_count"))), THEME.proc_misc),
+            _muted(" turns  "),
             _value(str(integer(retrieval.get("candidate_card_count"))), THEME.proc_misc),
             _muted(" cards  model "),
             _value(clip(retrieval.get("query_embedding_model") or "unknown", 20), THEME.graph_text),
+        ),
+        Text.assemble(
+            _label("projection"),
+            _value(str(projection.get("projection") or "unknown"), THEME.context_box),
+            _muted("  turn-scoped "),
+            _value(str(integer(projection.get("turn_scoped_card_count"))), THEME.proc_misc),
+            _muted("  event-scoped "),
+            _value(str(integer(projection.get("event_scoped_card_count"))), THEME.proc_misc),
         ),
         Text.assemble(
             _label("assembly"),
@@ -1663,6 +1758,10 @@ def _read_only_assembly_panel(
                     _value(tokens(row.get("remaining_after")), THEME.graph_text),
                 )
             )
+    retrieval_trace_lines = _pipeline_retrieval_trace_lines(retrieval)
+    if retrieval_trace_lines:
+        trace_lines.append(_rule(24))
+        trace_lines.extend(retrieval_trace_lines)
 
     return _panel(
         Group(header, table, *trace_lines),
@@ -1742,7 +1841,7 @@ def _hitl_context_workspace_panel(
         _hitl_compile_preview_panel(context, panel_height=inner_panel_height),
     )
     footer = Text(
-        "z/n collection  j/k card  PgUp/PgDn page  e detail  s add summary  f add full  "
+        "J/K event  l load event  z/n collection  j/k card  e detail  s summary  f full  "
         "o remove  P compile  Enter release  u auto  x original",
         style=THEME.graph_text,
     )
@@ -1769,6 +1868,7 @@ def _hitl_available_context_panel(
     issue_cards = sum(integer(row.get("issue_count")) for row in collections)
     total_tokens = sum(integer(row.get("total_tokens")) for row in collections)
     lines: list[RenderableType] = [
+        _hitl_memory_event_browser(state, context),
         Text.assemble(
             _label("library"),
             _value(f"{loaded_cards}/{total_cards} loaded", THEME.proc_misc),
@@ -1813,7 +1913,6 @@ def _hitl_available_context_panel(
             style = (
                 f"bold {THEME.selected_fg} on {THEME.selected_bg}" if idx == selected_index else ""
             )
-            mode = _context_card_options(row)
             estimate = _context_card_token_estimate(
                 row,
                 str(row.get("selected_depth") or "")
@@ -1824,24 +1923,67 @@ def _hitl_available_context_panel(
                     Text("> " if idx == selected_index else "  ", style=style),
                     Text(_context_card_marker(row), style=style or _state_color(row.get("state"))),
                     Text(" "),
-                    Text(f"{_context_kind_label(row):<7}", style=style),
-                    Text(clip(row.get("title") or row.get("card_id"), 30), style=style),
+                    Text(f"{_context_kind_label(row):<5}", style=style),
+                    Text(clip(row.get("title") or row.get("card_id"), 18), style=style),
                     Text("  "),
                     _value(tokens(estimate), style if style else THEME.proc_misc),
-                    Text("  "),
-                    _muted(clip(mode, 18)),
                 )
             )
         if selected:
             lines.extend(_hitl_context_card_detail_lines(state, selected, panel_height))
     if not cards:
-        lines.append(Text("No cards in selected collection.", style=THEME.warning_fg))
+        events = [as_dict(row) for row in as_list(context.get("memory_events"))]
+        if events:
+            lines.append(
+                Text(
+                    "No cards in selected collection. Move to a MemoryEvent with J/K, then press l to lazy-load its cards.",
+                    style=THEME.warning_fg,
+                )
+            )
+        else:
+            lines.append(Text("No cards in selected collection.", style=THEME.warning_fg))
     return _panel(
         Group(*lines),
         title="1 Available Context",
         border_style=THEME.context_box,
         height=panel_height,
     )
+
+
+def _hitl_memory_event_browser(state: TuiState, context: dict[str, Any]) -> RenderableType:
+    events = [as_dict(row) for row in as_list(context.get("memory_events"))]
+    index_state = as_dict(context.get("memory_events_index_state")) or as_dict(
+        context.get("memory_index")
+    )
+    header = Text.assemble(
+        _label("MemoryEvents"),
+        _value(str(index_state.get("state") or "unknown"), _state_color(index_state.get("state"))),
+        _muted("  "),
+        _value(f"{len(events)} events", THEME.proc_misc if events else THEME.graph_text),
+    )
+    if not events:
+        reason = str(index_state.get("reason") or "memory browser unavailable")
+        return Group(header, Text(f"  {reason}", style=THEME.graph_text))
+
+    selected_index = clamp_index(state.selected_memory_event_index, len(events))
+    table = Table.grid(expand=True)
+    table.add_column(width=1, no_wrap=True)
+    table.add_column(ratio=3, min_width=12, overflow="ellipsis", no_wrap=True)
+    table.add_column(width=7, overflow="ellipsis", no_wrap=True)
+    for idx, row in enumerate(events[:3]):
+        selected = idx == selected_index
+        style = f"bold {THEME.selected_fg} on {THEME.selected_bg}" if selected else ""
+        loaded_count = integer(row.get("loaded_card_count"))
+        loaded = "loaded" if bool(row.get("cards_loaded")) or loaded_count else "lazy"
+        table.add_row(
+            ">" if selected else " ",
+            clip(row.get("event_id") or row.get("summary"), 22),
+            loaded,
+            style=style,
+        )
+    if len(events) > 3:
+        table.add_row("", f"... +{len(events) - 3}", "", style=THEME.graph_text)
+    return Group(header, table)
 
 
 def _hitl_context_draft_panel(

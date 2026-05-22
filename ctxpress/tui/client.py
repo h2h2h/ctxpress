@@ -113,6 +113,14 @@ class TuiClient:
                 snapshot["hitl_review"] = hitl
                 hitl_context = self._maybe_get(f"/_api/tui/hitl-context/{request_id}")
                 if "error" not in hitl_context:
+                    events = self._maybe_get(
+                        f"/_api/tui/hitl-context/{request_id}/events",
+                        params={"limit": 50},
+                    )
+                    if "error" not in events:
+                        hitl_context["memory_events"] = events.get("events")
+                        hitl_context["memory_events_next_cursor"] = events.get("next_cursor")
+                        hitl_context["memory_events_index_state"] = events.get("index_state")
                     snapshot["hitl_context"] = hitl_context
                 block_id = selected_block_id or _first_block_id(hitl)
                 if block_id:
@@ -137,6 +145,21 @@ class TuiClient:
 
     def hitl_context_release(self, request_id: str, body: JsonDict) -> JsonDict:
         return self.post_json(f"/_api/tui/hitl-context/{request_id}/release", body)
+
+    def hitl_context_events(
+        self,
+        request_id: str,
+        *,
+        cursor: str | None = None,
+        limit: int = 50,
+    ) -> JsonDict:
+        params: dict[str, Any] = {"limit": limit}
+        if cursor:
+            params["cursor"] = cursor
+        return self.get_json(f"/_api/tui/hitl-context/{request_id}/events", params=params)
+
+    def hitl_context_event_cards(self, request_id: str, event_id: str) -> JsonDict:
+        return self.get_json(f"/_api/tui/hitl-context/{request_id}/events/{event_id}/cards")
 
     def action_preview(
         self,

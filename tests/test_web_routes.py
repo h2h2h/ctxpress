@@ -723,10 +723,17 @@ def test_turn_context_inspector_pipeline_trace_from_materialized_payload():
     assert trace["memory"]["events"][0]["raw_context"]["atom_ids"] == ["atom:turn-1"]
     assert trace["memory"]["events"][0]["facts"][0]["fact_id"] == "fact-pipeline"
     assert trace["retrieval"]["candidate_card_count"] == 1
+    assert trace["retrieval"]["retrieved_turn_count"] == 1
+    assert trace["retrieval"]["event_recall"][0]["event_id"] == "event-pipeline"
+    assert trace["retrieval"]["turn_rerank"][0]["turn_id"] == "turn-1"
+    assert trace["retrieval"]["card_projection"]["projection"] == "memory_turn_assets_v1"
     assert trace["retrieval"]["trace"]["fusion_alpha"] == 0.7
     assert trace["assembly"]["selected_item_count"] == 1
     assert trace["assembly"]["items"][0]["depth"] == "summary"
     assert trace["materialization"]["manifest_plan"]["wrapper"] == "ctxpress_memory_context"
+    assert trace["materialization"]["materialization_strategy"] == "replacement"
+    assert trace["materialization"]["replacement"]["strategy"] == "replacement"
+    assert trace["materialization"]["internal_detail_tools"]["enabled"] is True
     forwarded = data["forwarded_payload_view"]
     assert forwarded["state"] == "recovered"
     assert forwarded["source"] == "materialized_payload"
@@ -822,6 +829,19 @@ def _pipeline_materialized_record(request_id: str) -> dict:
                 "score_summary": 0.95,
             }
         ],
+        "retrieved_turns": [
+            {
+                "turn_id": "turn-1",
+                "event_id": "event-pipeline",
+                "rank": 1,
+                "turn_score": 0.88,
+                "parent_event_score": 0.91,
+                "semantic_score": 0.72,
+                "lexical_score": 0.4,
+                "evidence_score": 0.3,
+                "score_breakdown": {"rrf": 0.88},
+            }
+        ],
         "candidate_cards": [
             {
                 "card_id": "event:pipeline",
@@ -829,6 +849,8 @@ def _pipeline_materialized_record(request_id: str) -> dict:
                 "origin_event_id": "event-pipeline",
                 "retrieval_score": 0.91,
                 "available_depths": ["full", "summary", "preview", "stub", "omit"],
+                "backing_turn_ids": ["turn-1"],
+                "provenance": {"projection": "turn", "turn_id": "turn-1"},
             }
         ],
         "retrieval_trace": {
@@ -837,8 +859,31 @@ def _pipeline_materialized_record(request_id: str) -> dict:
             "anchor_top_k": 10,
             "expansion_window": 3,
             "fusion_alpha": 0.7,
+            "event_scores": [
+                {
+                    "event_id": "event-pipeline",
+                    "rank": 1,
+                    "event_score": 0.91,
+                    "score_boundary": 0.8,
+                    "score_summary": 0.95,
+                }
+            ],
+            "turn_scores": [
+                {
+                    "turn_id": "turn-1",
+                    "event_id": "event-pipeline",
+                    "rank": 1,
+                    "turn_score": 0.88,
+                    "parent_event_score": 0.91,
+                    "semantic_score": 0.72,
+                    "lexical_score": 0.4,
+                    "evidence_score": 0.3,
+                    "score_breakdown": {"rrf": 0.88},
+                }
+            ],
             "fallback_reason": None,
         },
+        "metadata": {"source": "es_mem_coarse_to_fine", "card_projection": "memory_turn_assets_v1"},
     }
     return {
         "materialized_payload_id": "mat-pipeline",
@@ -863,9 +908,27 @@ def _pipeline_materialized_record(request_id: str) -> dict:
         "fallback": {"state": "none", "reason": None},
         "metadata": {
             "generated_by": "auto_memory",
+            "materialization_strategy": "replacement",
             "candidate_set": candidate_set,
             "assembly_plan": assembly_plan,
             "manifest_plan": {"wrapper": "ctxpress_memory_context", "sections": []},
+            "mandatory_policy": {"recent_complete_turns": 1},
+            "mandatory_message_indices": [0],
+            "materialized_message_indices": [0, 2],
+            "trace": {
+                "auto_context_state": {
+                    "state": "context_assembly",
+                    "reason": "token_pressure",
+                },
+                "internal_detail_tools": {
+                    "enabled": True,
+                    "tool_names": ["ctxpress_list_turn"],
+                    "turn_count": 1,
+                    "event_count": 1,
+                    "large_history": False,
+                },
+                "materialization_strategy": "replacement",
+            },
         },
     }
 

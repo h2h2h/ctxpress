@@ -137,6 +137,7 @@ def _memory_pipeline_trace(store, config: Config, session_id: str, request_id: s
 def _retrieval_pipeline_trace(materialized: dict | None) -> dict:
     metadata = _materialized_metadata(materialized)
     candidate_set = _as_dict(metadata.get("candidate_set"))
+    candidate_metadata = _as_dict(candidate_set.get("metadata"))
     trace = _as_dict(candidate_set.get("retrieval_trace"))
     fallback_trace = _as_dict(metadata.get("trace"))
     if not trace:
@@ -151,6 +152,9 @@ def _retrieval_pipeline_trace(materialized: dict | None) -> dict:
         }
     candidate_cards = candidate_set.get("candidate_cards")
     retrieved_events = candidate_set.get("retrieved_events")
+    retrieved_turns = candidate_set.get("retrieved_turns")
+    event_scores = retrieved_events if isinstance(retrieved_events, list) else trace.get("event_scores")
+    turn_scores = retrieved_turns if isinstance(retrieved_turns, list) else trace.get("turn_scores")
     fallback_reason = trace.get("fallback_reason") or fallback_trace.get("fallback_reason")
     return {
         "status": "fallback" if fallback_reason else "available",
@@ -161,7 +165,11 @@ def _retrieval_pipeline_trace(materialized: dict | None) -> dict:
         if isinstance(candidate_cards, list)
         else int(fallback_trace.get("candidate_card_count") or 0),
         "retrieved_event_count": len(retrieved_events) if isinstance(retrieved_events, list) else 0,
+        "retrieved_turn_count": len(retrieved_turns) if isinstance(retrieved_turns, list) else 0,
         "fallback_reason": fallback_reason,
+        "event_recall": _event_recall_rows(event_scores),
+        "turn_rerank": _turn_rerank_rows(turn_scores),
+        "card_projection": _card_projection_trace(candidate_cards, candidate_metadata, trace),
         "trace": trace,
         "top_cards": _top_candidate_cards(candidate_cards),
     }
@@ -224,11 +232,15 @@ def _materialization_pipeline_trace(materialized: dict | None, recipe, turn) -> 
             "recipe_id": recipe.recipe_id,
             "source": recipe.metadata.source,
             "reason": "recipe_without_materialized_trace",
+            "hitl_lineage": _recipe_hitl_lineage(recipe),
         }
     fallback = _materialized_fallback(materialized)
     validation = _as_dict(materialized.get("validation"))
     metadata = _materialized_metadata(materialized)
     trace = _as_dict(metadata.get("trace"))
+    materialization_strategy = metadata.get("materialization_strategy") or trace.get(
+        "materialization_strategy"
+    )
     return {
         "status": str(fallback.get("state") or validation.get("status") or "available"),
         "materialized_payload_id": materialized.get("materialized_payload_id"),
@@ -242,8 +254,14 @@ def _materialization_pipeline_trace(materialized: dict | None, recipe, turn) -> 
         "fallback": fallback,
         "manifest_plan": _as_dict(metadata.get("manifest_plan")),
         "auto_context_state": _as_dict(trace.get("auto_context_state")),
-        "materialization_strategy": metadata.get("materialization_strategy")
-        or trace.get("materialization_strategy"),
+        "materialization_strategy": materialization_strategy,
+        "replacement": _replacement_materialization_trace(
+            materialized,
+            metadata,
+            materialization_strategy,
+        ),
+        "internal_detail_tools": _as_dict(trace.get("internal_detail_tools")),
+        "hitl_lineage": _hitl_lineage_trace(metadata, recipe),
         "payload_hash": materialized.get("materialized_payload_hash"),
     }
 
@@ -454,6 +472,149 @@ def _materialized_fallback(materialized: dict | None) -> dict:
     if not isinstance(materialized, dict):
         return {}
     return _as_dict(materialized.get("fallback"))
+
+
+def _event_recall_rows(rows) -> list[dict]:
+    if not isinstance(rows, list):
+        return []
+    recall = []
+    for row in rows[:12]:
+        if not isinstance(row, dict):
+            continue
+        recall.append(
+            {
+                "event_id": row.get("event_id"),
+                "rank": row.get("rank"),
+                "event_score": row.get("event_score"),
+                "score_boundary": row.get("score_boundary"),
+                "score_summary": row.get("score_summary"),
+                "expansion_distance": row.get("expansion_distance"),
+                "generating_anchor_ids": list(row.get("generating_anchor_ids") or []),
+            }
+        )
+    return recall
+
+
+def _turn_rerank_rows(rows) -> list[dict]:
+    if not isinstance(rows, list):
+        return []
+    rerank = []
+    for row in rows[:12]:
+        if not isinstance(row, dict):
+            continue
+        rerank.append(
+            {
+                "turn_id": row.get("turn_id"),
+                "event_id": row.get("event_id"),
+                "rank": row.get("rank"),
+                "turn_score": row.get("turn_score"),
+                "parent_event_score": row.get("parent_event_score"),
+                "semantic_score": row.get("semantic_score"),
+                "lexical_score": row.get("lexical_score"),
+                "evidence_score": row.get("evidence_score"),
+                "score_breakdown": _as_dict(row.get("score_breakdown")),
+            }
+        )
+    return rerank
+
+
+def _card_projection_trace(candidate_cards, metadata: dict, trace: dict) -> dict:
+    projection = metadata.get("card_projection") or trace.get("card_projection")
+    cards = candidate_cards if isinstance(candidate_cards, list) else []
+    by_kind: dict[str, int] = {}
+    turn_scoped = 0
+    event_scoped = 0
+    for card in cards:
+        if not isinstance(card, dict):
+            continue
+        kind = str(card.get("card_kind") or card.get("kind") or "unknown")
+        by_kind[kind] = by_kind.get(kind, 0) + 1
+        provenance = _as_dict(card.get("provenance"))
+        backing_turn_ids = card.get("backing_turn_ids")
+        if provenance.get("turn_id") or (
+            isinstance(backing_turn_ids, list) and len(backing_turn_ids) == 1
+        ):
+            turn_scoped += 1
+        else:
+            event_scoped += 1
+    return {
+        "projection": projection,
+        "source": metadata.get("source"),
+        "candidate_card_count": len(cards),
+        "cards_by_kind": by_kind,
+        "turn_scoped_card_count": turn_scoped,
+        "event_scoped_card_count": event_scoped,
+    }
+
+
+def _replacement_materialization_trace(
+    materialized: dict,
+    metadata: dict,
+    strategy,
+) -> dict:
+    if strategy != "replacement":
+        return {}
+    return {
+        "strategy": "replacement",
+        "mandatory_policy": _as_dict(metadata.get("mandatory_policy")),
+        "mandatory_message_indices": list(metadata.get("mandatory_message_indices") or []),
+        "materialized_message_indices": list(metadata.get("materialized_message_indices") or []),
+        "omitted_refs": list(materialized.get("omitted_refs") or []),
+    }
+
+
+def _hitl_lineage_trace(metadata: dict, recipe) -> dict:
+    assembly_plan = _as_dict(metadata.get("assembly_plan"))
+    policy = _as_dict(assembly_plan.get("materialization_policy"))
+    patch = _as_dict(policy.get("hitl_patch")) or _as_dict(metadata.get("hitl_patch"))
+    card_lineage = _as_dict(metadata.get("card_lineage"))
+    recipe_lineage = _recipe_hitl_lineage(recipe)
+    if not patch and not card_lineage and not recipe_lineage:
+        return {}
+    selected = list(patch.get("selected_card_ids") or [])
+    return {
+        **recipe_lineage,
+        "draft_id": patch.get("draft_id"),
+        "selected_card_ids": selected,
+        "selected_card_count": len(selected),
+        "card_lineage": _compact_card_lineage(card_lineage, selected),
+    }
+
+
+def _recipe_hitl_lineage(recipe) -> dict:
+    if recipe is None:
+        return {}
+    source = str(getattr(getattr(recipe, "metadata", None), "source", "") or "")
+    if not source.startswith("hitl"):
+        return {}
+    metadata = getattr(recipe, "metadata", None)
+    return {
+        "recipe_id": getattr(recipe, "recipe_id", None),
+        "source": source,
+        "apply_status": getattr(metadata, "apply_status", None),
+        "materialized_payload_available": isinstance(
+            getattr(recipe, "materialized_payload", None),
+            dict,
+        ),
+    }
+
+
+def _compact_card_lineage(card_lineage: dict, selected_card_ids: list) -> dict:
+    if not card_lineage:
+        return {}
+    keys = selected_card_ids[:8] if selected_card_ids else list(card_lineage)[:8]
+    compact = {}
+    for card_id in keys:
+        row = _as_dict(card_lineage.get(card_id))
+        if not row:
+            continue
+        compact[str(card_id)] = {
+            "origin_event_id": row.get("origin_event_id"),
+            "source_refs": list(row.get("source_refs") or []),
+            "available_depths": list(row.get("available_depths") or []),
+            "atom_ids": list(row.get("atom_ids") or []),
+        }
+    return compact
 
 
 def _top_candidate_cards(candidate_cards) -> list[dict]:

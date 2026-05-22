@@ -47,6 +47,16 @@ class TuiDataSource(Protocol):
 
     def compile_context_draft(self, request_id: str, body: JsonDict) -> JsonDict: ...
 
+    def context_events(
+        self,
+        request_id: str,
+        *,
+        cursor: str | None = None,
+        limit: int = 50,
+    ) -> JsonDict: ...
+
+    def context_event_cards(self, request_id: str, event_id: str) -> JsonDict: ...
+
 
 class DemoDataSource:
     def snapshot(
@@ -164,6 +174,40 @@ class DemoDataSource:
         result["logical_plan_id"] = str(as_dict(body.get("draft")).get("draft_id") or "draft:demo")
         return result
 
+    def context_events(
+        self,
+        request_id: str,
+        *,
+        cursor: str | None = None,
+        limit: int = 50,
+    ) -> JsonDict:
+        context = as_dict(demo_snapshot().get("hitl_context"))
+        return {
+            "request_id": request_id,
+            "index_state": context.get("memory_events_index_state") or {"state": "ready"},
+            "events": as_list(context.get("memory_events"))[:limit],
+            "next_cursor": None,
+        }
+
+    def context_event_cards(self, request_id: str, event_id: str) -> JsonDict:
+        context = as_dict(demo_snapshot().get("hitl_context"))
+        payloads = as_dict(context.get("memory_event_card_payloads"))
+        payload = as_dict(payloads.get(event_id))
+        if payload:
+            return payload
+        return {
+            "request_id": request_id,
+            "event_id": event_id,
+            "index_state": "ready",
+            "card_collections": context.get("card_collections") or [],
+            "cards": [
+                card
+                for card in as_list(context.get("available_cards"))
+                if as_dict(as_dict(card).get("metadata")).get("origin_event_id") == event_id
+            ],
+            "cards_by_family": {},
+        }
+
 
 class LiveDataSource:
     def __init__(self, client) -> None:
@@ -261,6 +305,18 @@ class LiveDataSource:
     def compile_context_draft(self, request_id: str, body: JsonDict) -> JsonDict:
         return self.client.hitl_context_compile(request_id, body)
 
+    def context_events(
+        self,
+        request_id: str,
+        *,
+        cursor: str | None = None,
+        limit: int = 50,
+    ) -> JsonDict:
+        return self.client.hitl_context_events(request_id, cursor=cursor, limit=limit)
+
+    def context_event_cards(self, request_id: str, event_id: str) -> JsonDict:
+        return self.client.hitl_context_event_cards(request_id, event_id)
+
 
 @dataclass
 class ConfirmOverlay:
@@ -338,6 +394,7 @@ class TuiState:
     selected_turn_index: int = 0
     selected_block_index: int = 0
     selected_context_collection_index: int = 0
+    selected_memory_event_index: int = 0
     selected_inspector_block_index: int = 0
     selected_pipeline_node_index: int = 0
     selected_payload_diff_index: int = 0
@@ -496,6 +553,17 @@ class TuiState:
     def context_cards(self) -> list[JsonDict]:
         context = as_dict(self.snapshot_data.get("hitl_context"))
         return [as_dict(card) for card in as_list(context.get("available_cards"))]
+
+    def memory_events(self) -> list[JsonDict]:
+        context = as_dict(self.snapshot_data.get("hitl_context"))
+        return [as_dict(row) for row in as_list(context.get("memory_events"))]
+
+    def selected_memory_event(self) -> JsonDict:
+        events = self.memory_events()
+        if not events:
+            return {}
+        index = clamp_index(self.selected_memory_event_index, len(events))
+        return events[index]
 
     def selected_context_collection(self) -> JsonDict:
         collections = self.context_collections()
@@ -856,6 +924,34 @@ class TuiState:
         self.last_error = ""
         return True
 
+    def load_selected_memory_event_cards(self, source: TuiDataSource | None = None) -> bool:
+        context = as_dict(self.snapshot_data.get("hitl_context"))
+        request_id = str(context.get("request_id") or self.selected_request_id() or "")
+        event = self.selected_memory_event()
+        event_id = str(event.get("event_id") or "")
+        if not request_id or not event_id:
+            self.status = "no MemoryEvent selected"
+            return False
+        try:
+            payload = (
+                source.context_event_cards(request_id, event_id)
+                if source is not None
+                else _local_context_event_cards(context, event_id)
+            )
+        except Exception as exc:
+            self.status = f"event cards failed: {exc}"
+            self.last_error = str(exc)
+            return False
+        self.snapshot_data["hitl_context"] = _merge_context_event_cards(
+            context,
+            as_dict(payload),
+        )
+        self._mark_memory_event_loaded(event_id, as_list(as_dict(payload).get("cards")))
+        self._clamp_selection()
+        self.status = f"loaded {len(as_list(as_dict(payload).get('cards')))} cards from {event_id}"
+        self.last_error = ""
+        return True
+
     def dispatch_key(self, key: str, source: TuiDataSource | None = None) -> None:
         if self.summary_edit is not None:
             self._dispatch_summary_edit_key(key, source)
@@ -890,6 +986,8 @@ class TuiState:
             self.remove_selected_context_card(source)
         elif self.screen == "hitl" and self.has_context_ide() and key == "P":
             self.compile_context_draft(source)
+        elif self.screen == "hitl" and self.has_context_ide() and key == "l":
+            self.load_selected_memory_event_cards(source)
         elif self.screen == "hitl" and self.has_context_ide() and key == "enter":
             self.request_action("release_context")
         elif self.screen == "hitl" and self.has_context_ide() and key in {"n", "]", "right"}:
@@ -904,6 +1002,10 @@ class TuiState:
             self._move_context_card(HITL_BLOCK_PAGE_SIZE)
         elif self.screen == "hitl" and self.has_context_ide() and key in {"pageup", "ctrl-b"}:
             self._move_context_card(-HITL_BLOCK_PAGE_SIZE)
+        elif self.screen == "hitl" and self.has_context_ide() and key == "J":
+            self._move_memory_event(1)
+        elif self.screen == "hitl" and self.has_context_ide() and key == "K":
+            self._move_memory_event(-1)
         elif self.screen == "hitl" and self.has_context_ide() and key == "e":
             self.open_context_card_detail_overlay()
         elif self.screen == "hitl" and key in {" ", "space"}:
@@ -1667,6 +1769,12 @@ class TuiState:
         )
         self.selected_block_index = 0
 
+    def _move_memory_event(self, delta: int) -> None:
+        self.selected_memory_event_index = clamp_index(
+            self.selected_memory_event_index + delta,
+            len(self.memory_events()),
+        )
+
     def _move_turn(self, delta: int) -> None:
         before = self.selected_turn_index
         self.selected_turn_index = clamp_index(
@@ -1696,6 +1804,10 @@ class TuiState:
         self.selected_context_collection_index = clamp_index(
             self.selected_context_collection_index,
             len(self.context_collections()),
+        )
+        self.selected_memory_event_index = clamp_index(
+            self.selected_memory_event_index,
+            len(self.memory_events()),
         )
         hitl_rows = self.visible_context_cards() if self.has_context_ide() else self.hitl_blocks()
         self.selected_block_index = clamp_index(self.selected_block_index, len(hitl_rows))
@@ -1727,6 +1839,19 @@ class TuiState:
         self.status = status
         self.last_error = ""
         return True
+
+    def _mark_memory_event_loaded(self, event_id: str, cards: list) -> None:
+        context = dict(as_dict(self.snapshot_data.get("hitl_context")))
+        events = []
+        for row in as_list(context.get("memory_events")):
+            event = dict(as_dict(row))
+            if str(event.get("event_id") or "") == event_id:
+                event["cards_loaded"] = True
+                event["loaded_card_count"] = len(cards)
+            events.append(event)
+        if events:
+            context["memory_events"] = events
+            self.snapshot_data["hitl_context"] = context
 
     def _set_selected_omit(self, source: TuiDataSource | None) -> bool:
         block = self.selected_hitl_block()
@@ -2144,3 +2269,88 @@ def _local_context_draft(context: JsonDict, body: JsonDict) -> JsonDict:
         cards.append(card_row)
     updated["available_cards"] = cards
     return updated
+
+
+def _local_context_event_cards(context: JsonDict, event_id: str) -> JsonDict:
+    payloads = as_dict(context.get("memory_event_card_payloads"))
+    payload = as_dict(payloads.get(event_id))
+    if payload:
+        return payload
+    cards = [
+        as_dict(card)
+        for card in as_list(context.get("available_cards"))
+        if str(as_dict(as_dict(card).get("metadata")).get("origin_event_id") or "") == event_id
+    ]
+    return {
+        "request_id": context.get("request_id"),
+        "event_id": event_id,
+        "index_state": "ready",
+        "cards": cards,
+        "card_collections": _context_collections_from_cards(cards),
+        "cards_by_family": {},
+    }
+
+
+def _merge_context_event_cards(context: JsonDict, payload: JsonDict) -> JsonDict:
+    updated = dict(context)
+    existing = {
+        str(as_dict(card).get("card_id") or ""): dict(as_dict(card))
+        for card in as_list(updated.get("available_cards"))
+    }
+    for card in as_list(payload.get("cards")):
+        row = dict(as_dict(card))
+        card_id = str(row.get("card_id") or "")
+        if card_id:
+            existing[card_id] = row
+    cards = sorted(
+        existing.values(),
+        key=lambda row: (
+            str(as_dict(row.get("metadata")).get("origin_event_id") or ""),
+            _collection_sort_key(str(row.get("collection_id") or "")),
+            str(row.get("card_id") or ""),
+        ),
+    )
+    updated["available_cards"] = cards
+    updated["card_collections"] = _context_collections_from_cards(cards)
+    return updated
+
+
+def _context_collections_from_cards(cards: list[JsonDict]) -> list[JsonDict]:
+    configs = (
+        ("facts", "facts", "Facts"),
+        ("summaries", "summaries", "Summaries"),
+        ("tools", "tools", "Tools"),
+        ("sources", "sources", "Sources"),
+    )
+    rows: list[JsonDict] = []
+    for collection_id, kind, title in configs:
+        selected = [
+            as_dict(card)
+            for card in cards
+            if str(as_dict(card).get("collection_id") or "") == collection_id
+        ]
+        rows.append(
+            {
+                "collection_id": collection_id,
+                "kind": kind,
+                "title": title,
+                "count": len(selected),
+                "loaded_count": sum(1 for card in selected if card.get("state") == "loaded"),
+                "issue_count": sum(
+                    1
+                    for card in selected
+                    if str(card.get("summary_status") or "")
+                    in {"extractive_fallback", "llm_failed"}
+                    or bool(as_dict(card.get("metadata")).get("warning"))
+                ),
+                "total_tokens": sum(
+                    int(card.get("tokens_summary") or card.get("tokens_full") or 0)
+                    for card in selected
+                ),
+            }
+        )
+    return rows
+
+
+def _collection_sort_key(collection_id: str) -> int:
+    return {"facts": 0, "summaries": 1, "tools": 2, "sources": 3}.get(collection_id, 99)

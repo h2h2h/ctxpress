@@ -100,11 +100,43 @@ def test_hitl_screen_shows_read_only_assembly_without_pending_review() -> None:
                 "retrieval": {
                     "status": "available",
                     "retrieved_event_count": 2,
+                    "retrieved_turn_count": 4,
                     "candidate_card_count": 3,
                     "query_embedding_model": "bge-m3",
+                    "event_recall": [
+                        {
+                            "event_id": "event-auth",
+                            "rank": 1,
+                            "event_score": 0.9,
+                            "score_boundary": 0.7,
+                            "score_summary": 0.8,
+                        }
+                    ],
+                    "turn_rerank": [
+                        {
+                            "turn_id": "turn-auth-1",
+                            "event_id": "event-auth",
+                            "rank": 1,
+                            "turn_score": 0.86,
+                            "semantic_score": 0.7,
+                            "lexical_score": 0.2,
+                            "evidence_score": 0.4,
+                        }
+                    ],
+                    "card_projection": {
+                        "projection": "memory_turn_assets_v1",
+                        "candidate_card_count": 3,
+                        "turn_scoped_card_count": 2,
+                        "event_scoped_card_count": 1,
+                    },
                 },
                 "assembly": {
                     "status": "available",
+                    "auto_context_state": {
+                        "state": "context_assembly",
+                        "reason": "token_pressure",
+                        "index_state": "ready",
+                    },
                     "plan_id": "assembly:req_auto",
                     "mode": "auto",
                     "budget": {"available_tokens": 1000},
@@ -142,6 +174,7 @@ def test_hitl_screen_shows_read_only_assembly_without_pending_review() -> None:
                     "status": "ok",
                     "materialized_payload_id": "mat:req_auto",
                     "token_estimate": 2048,
+                    "materialization_strategy": "replacement",
                 },
             },
         }
@@ -151,6 +184,9 @@ def test_hitl_screen_shows_read_only_assembly_without_pending_review() -> None:
 
     assert "read-only assembly view" in rendered
     assert "no HITL hold" in rendered
+    assert "context_assembly" in rendered
+    assert "memory_turn_assets_v1" in rendered
+    assert "turn-auth-1" in rendered
     assert "event:auth" in rendered
     assert "tool:search" in rendered
     assert "enable HITL hold to edit" in rendered
@@ -395,11 +431,14 @@ def test_inspector_views_render_wire_blocks_rewrite_payload_and_pipeline() -> No
     assert "ctxpress_memory_context" in payload
 
     state.dispatch_key("p")
-    pipeline = _render_text(state, 140, 32)
+    pipeline = _render_text(state, 140, 40)
     assert "pipeline" in pipeline
     assert "canonicalization" in pipeline
     assert "retrieval" in pipeline
     assert "assembly:req_demo_hitl" in pipeline
+    assert "event recall" in pipeline
+    assert "turn rerank" in pipeline
+    assert "memory_turn_assets_v1" in pipeline
     assert "MemoryEvents" in pipeline
     assert "MemoryEvent 1" in pipeline
     assert "ctxpress_memory_context" not in pipeline
@@ -657,6 +696,35 @@ def test_client_fetches_live_snapshot_and_actions() -> None:
                     "global_map": {},
                 }
             )
+        if path == "/_api/tui/hitl-context/req1/events":
+            return _json(
+                {
+                    "request_id": "req1",
+                    "index_state": {"state": "ready"},
+                    "events": [
+                        {
+                            "event_id": "event-1",
+                            "summary": "Remembered auth work",
+                            "turn_count": 2,
+                            "fact_count": 1,
+                            "tool_count": 0,
+                            "source_span_count": 1,
+                            "index_state": "ready",
+                        }
+                    ],
+                    "next_cursor": None,
+                }
+            )
+        if path == "/_api/tui/hitl-context/req1/events/event-1/cards":
+            return _json(
+                {
+                    "request_id": "req1",
+                    "event_id": "event-1",
+                    "cards": [{"card_id": "turn:event-1:turn-1", "collection_id": "summaries"}],
+                    "card_collections": [],
+                    "cards_by_family": {"turn_summary": ["turn:event-1:turn-1"]},
+                }
+            )
         if path == "/_api/tui/hitl-context/req1/draft":
             posted["context_draft"] = json_body(request)
             return _json({"status": "draft"})
@@ -713,6 +781,7 @@ def test_client_fetches_live_snapshot_and_actions() -> None:
         assert snapshot["hold_next"]["status"] == "disarmed"
         assert snapshot["hitl_review"]["blocks"][0]["block_id"] == "block1"
         assert snapshot["hitl_context"]["request_id"] == "req1"
+        assert snapshot["hitl_context"]["memory_events"][0]["event_id"] == "event-1"
         assert snapshot["block_detail"]["summary_status"] == "summary_missing"
         assert snapshot["action_preview"]["preview"]["code"] == "protected_atom"
 
@@ -723,6 +792,11 @@ def test_client_fetches_live_snapshot_and_actions() -> None:
             client.hitl_context_draft("req1", {"selection": {"card_id": "c1"}})["status"] == "draft"
         )
         assert client.hitl_context_compile("req1", {"draft": {"draft_id": "d1"}})["status"] == "ok"
+        assert client.hitl_context_events("req1")["events"][0]["event_id"] == "event-1"
+        assert (
+            client.hitl_context_event_cards("req1", "event-1")["cards"][0]["card_id"]
+            == "turn:event-1:turn-1"
+        )
         assert (
             client.hitl_context_release("req1", {"draft": {"draft_id": "d1"}})["status"]
             == "released"
@@ -748,6 +822,8 @@ def test_client_fetches_live_snapshot_and_actions() -> None:
 
     assert ("GET", "/_api/tui/overview") in calls
     assert ("GET", "/_api/hitl/hold-next") in calls
+    assert ("GET", "/_api/tui/hitl-context/req1/events") in calls
+    assert ("GET", "/_api/tui/hitl-context/req1/events/event-1/cards") in calls
     assert ("POST", "/_api/hitl/hold-next") in calls
     assert ("DELETE", "/_api/hitl/hold-next") in calls
     assert ("POST", "/_api/hitl/req1/cancel") in calls
@@ -1088,6 +1164,9 @@ def test_hitl_context_ide_renders_panels_and_demo_variants() -> None:
     assert "Available Context" in rendered
     assert "Context Draft" in rendered
     assert "Compile Preview" in rendered
+    assert "MemoryEvents" in rendered
+    assert "event-demo-auth" in rendered
+    assert "lazy" in rendered
     assert "scope conversation" in rendered
     assert "logical draft" in rendered
     assert "physical order" in rendered
@@ -1128,6 +1207,36 @@ def test_hitl_context_actions_update_draft_compile_and_release_body() -> None:
     state.request_action("release_context")
     state.dispatch_key("y", source)
     assert source.actions["release_context"]["draft"]["draft_id"] == "draft:req_demo_hitl"
+
+
+def test_hitl_context_lazy_loads_selected_memory_event_cards() -> None:
+    source = DemoDataSource()
+    state = TuiState(demo=True, screen="hitl")
+    state.refresh(source)
+    context = state.snapshot_data["hitl_context"]
+
+    assert all(
+        card.get("card_id") != "fact:demo-replacement-tests"
+        for card in context["available_cards"]
+    )
+
+    state.selected_memory_event_index = 1
+    assert state.load_selected_memory_event_cards(source) is True
+
+    context = state.snapshot_data["hitl_context"]
+    assert state.status == "loaded 3 cards from event-demo-tests"
+    assert any(
+        card.get("card_id") == "fact:demo-replacement-tests"
+        for card in context["available_cards"]
+    )
+    assert context["memory_events"][1]["cards_loaded"] is True
+    assert context["memory_events"][1]["loaded_card_count"] == 3
+
+    state.selected_block_index = 1
+    rendered = _render_text(state, 140, 44)
+    assert "event-demo-tests" in rendered
+    assert "Replacement" in rendered
+    assert "release needs" in rendered
 
 
 def test_hitl_context_collection_navigation_uses_letter_keys() -> None:
