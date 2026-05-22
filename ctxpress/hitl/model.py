@@ -436,6 +436,7 @@ class HitlContextIdeDto:
     draft: LogicalContextDraft
     compile_result: CompileResult
     global_map: JsonDict
+    memory_index: JsonDict | None = None
 
     def as_dict(self) -> JsonDict:
         return {
@@ -445,6 +446,7 @@ class HitlContextIdeDto:
             "draft": self.draft.as_dict(),
             "compile_result": self.compile_result.as_dict(),
             "global_map": dict(self.global_map),
+            "memory_index": dict(self.memory_index) if self.memory_index else None,
         }
 
 

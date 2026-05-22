@@ -3658,12 +3658,44 @@ async def _ensure_tui_semantic_enrichment(app, review) -> None:
 async def _ensure_hitl_memory_context(app, store, config: Config, review) -> bool:
     request_id = str(getattr(review, "request_id", "") or "")
     if not request_id or _hitl_memory_context(app, request_id) is not None:
+        if request_id:
+            _set_hitl_memory_index_state(
+                app,
+                request_id,
+                {"state": "ready", "reason": "memory_context_ready"},
+            )
         return True
     memory_retrieval = getattr(app.state, "memory_retrieval", None)
+    visible_turn_ids = _hitl_sync_visible_memory_history(app, store, config, review)
     if not _hitl_memory_available(config, store, memory_retrieval, review):
+        _set_hitl_memory_index_state(
+            app,
+            request_id,
+            {
+                "state": "unavailable",
+                "reason": _hitl_memory_unavailable_reason(
+                    config,
+                    store,
+                    memory_retrieval,
+                    review,
+                ),
+                "visible_turn_ids": list(visible_turn_ids),
+            },
+        )
         return False
     completed_turns = _hitl_completed_memory_turn_count(store, review.session_id, request_id)
     if completed_turns < config.memory.run_after_turns:
+        _set_hitl_memory_index_state(
+            app,
+            request_id,
+            {
+                "state": "indexing",
+                "reason": "run_after_turns_not_met",
+                "visible_turn_ids": list(visible_turn_ids),
+                "completed_turns": completed_turns,
+                "run_after_turns": config.memory.run_after_turns,
+            },
+        )
         return False
     if hasattr(store, "flush"):
         await asyncio.to_thread(store.flush)
@@ -3674,8 +3706,30 @@ async def _ensure_hitl_memory_context(app, store, config: Config, review) -> boo
             timeout_s=config.auto.memory_retrieval_timeout_s,
         )
         if not idle:
+            _set_hitl_memory_index_state(
+                app,
+                request_id,
+                {
+                    "state": "indexing",
+                    "reason": "memory_index_wait_timeout",
+                    "visible_turn_ids": list(visible_turn_ids),
+                },
+            )
             return False
-    if not _hitl_memory_minimum_index_ready(store, review.session_id):
+    index_status = _hitl_memory_index_status_for_visible_history(
+        store=store,
+        session_id=review.session_id,
+        visible_turn_ids=visible_turn_ids,
+    )
+    _set_hitl_memory_index_state(app, request_id, _hitl_index_status_dict(index_status))
+    if visible_turn_ids and index_status.state != "caught_up":
+        return False
+    if not visible_turn_ids and not _hitl_memory_minimum_index_ready(store, review.session_id):
+        _set_hitl_memory_index_state(
+            app,
+            request_id,
+            {"state": "indexing", "reason": "memory_minimum_index_missing"},
+        )
         return False
     query_text = _hitl_current_user_query_text(review)
     if not query_text:
@@ -3689,6 +3743,15 @@ async def _ensure_hitl_memory_context(app, store, config: Config, review) -> boo
         )
     except Exception:
         _log.warning("HITL memory retrieval failed for %s", request_id, exc_info=True)
+        _set_hitl_memory_index_state(
+            app,
+            request_id,
+            {
+                "state": "failed",
+                "reason": "memory_retrieval_failed",
+                "visible_turn_ids": list(visible_turn_ids),
+            },
+        )
         return False
     if not candidate_set.candidate_cards:
         return False
@@ -3711,6 +3774,15 @@ async def _ensure_hitl_memory_context(app, store, config: Config, review) -> boo
         base_plan=plan,
         cards=cards,
     )
+    _set_hitl_memory_index_state(
+        app,
+        request_id,
+        {
+            **_hitl_index_status_dict(index_status),
+            "state": "ready",
+            "candidate_card_count": len(candidate_set.candidate_cards),
+        },
+    )
     return True
 
 
@@ -3731,6 +3803,117 @@ def _hitl_memory_available(config: Config, store, memory_retrieval, review) -> b
         and hasattr(store, "list_canonical_turns")
         and hasattr(store, "list_memory_events")
     )
+
+
+def _hitl_memory_unavailable_reason(config: Config, store, memory_retrieval, review) -> str:
+    if not config.memory.enabled:
+        return "memory_disabled"
+    if not config.auto.memory_retrieval_enabled:
+        return "memory_retrieval_disabled"
+    if store is None:
+        return "store_missing"
+    if memory_retrieval is None:
+        return "memory_retrieval_service_missing"
+    if getattr(review, "raw_body", None) is None:
+        return "raw_body_missing"
+    missing = [
+        method
+        for method in ("list_canonical_turns", "list_memory_events")
+        if not hasattr(store, method)
+    ]
+    return "store_missing_" + "_".join(missing) if missing else "unknown"
+
+
+def _hitl_sync_visible_memory_history(app, store, config: Config, review) -> tuple[str, ...]:
+    request_id = str(getattr(review, "request_id", "") or "")
+    session_id = str(getattr(review, "session_id", "") or "")
+    if not config.memory.enabled or store is None or not request_id or not session_id:
+        return ()
+    try:
+        from ctxpress.memory.history import sync_visible_history
+
+        result = sync_visible_history(
+            store,
+            session_id=session_id,
+            provider_format=str(getattr(review, "format", "") or "unknown"),
+            raw_body=getattr(review, "raw_body", None),
+            current_request_id=request_id,
+            conversation_id=getattr(review, "conversation_id", None),
+            timestamp=time.time(),
+        )
+    except Exception:
+        _log.warning("HITL visible history sync failed for %s", request_id, exc_info=True)
+        _set_hitl_memory_index_state(
+            app,
+            request_id,
+            {"state": "failed", "reason": "history_sync_failed"},
+        )
+        return ()
+
+    if result.written_turn_ids:
+        memory_scheduler = getattr(app.state, "memory_scheduler", None)
+        if memory_scheduler is not None and hasattr(memory_scheduler, "schedule_session"):
+            try:
+                memory_scheduler.schedule_session(session_id)
+            except Exception:
+                _log.warning(
+                    "HITL memory build scheduling failed for %s",
+                    request_id,
+                    exc_info=True,
+                )
+    return result.visible_turn_ids
+
+
+def _hitl_memory_index_status_for_visible_history(
+    *,
+    store,
+    session_id: str,
+    visible_turn_ids: tuple[str, ...],
+):
+    try:
+        from ctxpress.memory.history import memory_index_status
+
+        return memory_index_status(
+            store,
+            session_id=session_id,
+            visible_turn_ids=visible_turn_ids,
+        )
+    except Exception:
+        _log.warning(
+            "HITL memory index status failed for session_id=%s",
+            session_id,
+            exc_info=True,
+        )
+        from ctxpress.memory.history import MemoryIndexStatus
+
+        return MemoryIndexStatus(
+            state="failed",
+            visible_turn_ids=visible_turn_ids,
+            reason="memory_index_status_failed",
+        )
+
+
+def _hitl_index_status_dict(status) -> dict[str, object]:
+    data = status.as_dict()
+    if data.get("state") == "caught_up":
+        data["state"] = "ready"
+    return data
+
+
+def _set_hitl_memory_index_state(app, request_id: str, state: dict[str, object]) -> None:
+    states = getattr(app.state, "hitl_memory_index_states", None)
+    if states is None:
+        states = {}
+        app.state.hitl_memory_index_states = states
+    states[request_id] = dict(state)
+
+
+def _hitl_memory_index_state(app, request_id: str) -> dict[str, object] | None:
+    states = getattr(app.state, "hitl_memory_index_states", None)
+    if not isinstance(states, dict):
+        return None
+    state = states.get(request_id)
+    return dict(state) if isinstance(state, dict) else None
 
 
 def _hitl_completed_memory_turn_count(store, session_id: str, current_request_id: str) -> int:
@@ -3979,6 +4162,7 @@ def _hitl_context_ide_dto(app, store, config: Config, review, draft) -> dict:
         draft=draft,
         compile_result=compile_result,
         global_map=_hitl_context_global_map(review, compile_result),
+        memory_index=_hitl_memory_index_state(app, review.request_id),
     ).as_dict()
 
 

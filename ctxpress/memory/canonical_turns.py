@@ -56,6 +56,66 @@ def canonical_turn_from_request(
     return replace(turn, content_hash=canonical_turn_content_hash(turn))
 
 
+def canonical_turns_from_visible_history(
+    *,
+    session_id: str,
+    provider_format: str,
+    raw_body: dict | None,
+    current_request_id: str,
+    conversation_id: str | None = None,
+    timestamp: float = 0.0,
+    created_at: float | None = None,
+) -> tuple[CanonicalTurn, ...]:
+    """Extract closed historical user/assistant turns visible in a payload.
+
+    The current open user turn is intentionally skipped. This is used when a
+    client attaches ctxpress after a conversation has already accumulated
+    history in its outbound payload.
+    """
+
+    body = raw_body if isinstance(raw_body, dict) else {}
+    messages = body.get("messages")
+    message_list = messages if isinstance(messages, list) else []
+    groups = _closed_history_turn_groups(message_list)
+    turns: list[CanonicalTurn] = []
+    for turn_index, group in enumerate(groups):
+        turn_id = _history_turn_id(
+            session_id=session_id,
+            conversation_id=conversation_id,
+            provider_format=provider_format,
+            turn_index=turn_index,
+            group=group,
+        )
+        source_refs = tuple(
+            source_ref_id_for_path(turn_id, path)
+            for path in dict.fromkeys(group["source_paths"])
+        )
+        metadata = {
+            "provider_format": provider_format,
+            "message_count": len(message_list),
+            "history_sync": True,
+            "current_request_id": current_request_id,
+            "message_start_index": group["start_index"],
+            "message_end_index": group["end_index"],
+        }
+        turn = CanonicalTurn(
+            turn_id=turn_id,
+            session_id=session_id,
+            turn_index=turn_index,
+            timestamp=timestamp + (turn_index * 0.000001),
+            request_id=turn_id,
+            conversation_id=conversation_id,
+            user_text=str(group["user_text"]),
+            assistant_text=str(group["assistant_text"]),
+            tool_outline=str(group["tool_outline"]),
+            source_refs=source_refs,
+            metadata=metadata,
+            created_at=timestamp if created_at is None else created_at,
+        )
+        turns.append(replace(turn, content_hash=canonical_turn_content_hash(turn)))
+    return tuple(turns)
+
+
 def canonical_turn_with_response(
     turn: CanonicalTurn,
     *,
@@ -101,6 +161,145 @@ def _current_user_text(messages: list[object]) -> tuple[str, tuple[str, ...]]:
             continue
         return text, (f"/messages/{index}",)
     return "", ()
+
+
+def _closed_history_turn_groups(messages: list[object]) -> tuple[dict[str, object], ...]:
+    groups: list[dict[str, object]] = []
+    current: dict[str, object] | None = None
+    for index, message in enumerate(messages):
+        if not isinstance(message, dict):
+            continue
+        role = str(message.get("role") or "")
+        user_text = _user_intent_text(message.get("content"))
+        if role == "user" and user_text:
+            if _is_closed_history_group(current):
+                groups.append(current)
+            current = {
+                "start_index": index,
+                "end_index": index,
+                "user_text": user_text,
+                "assistant_parts": [],
+                "tool_rows": [],
+                "source_paths": [f"/messages/{index}"],
+            }
+            continue
+        if current is None:
+            continue
+        current["end_index"] = index
+        if role == "assistant":
+            text = _content_text(message.get("content"))
+            if text:
+                current["assistant_parts"].append(text)  # type: ignore[index, union-attr]
+                current["source_paths"].append(f"/messages/{index}")  # type: ignore[index, union-attr]
+        for row, path in _message_tool_outline(message, index):
+            current["tool_rows"].append(row)  # type: ignore[index, union-attr]
+            current["source_paths"].append(path)  # type: ignore[index, union-attr]
+    if _is_closed_history_group(current):
+        groups.append(current)
+    return tuple(_finalize_history_group(group) for group in groups)
+
+
+def _is_closed_history_group(group: dict[str, object] | None) -> bool:
+    if group is None:
+        return False
+    return bool(group.get("assistant_parts") or group.get("tool_rows"))
+
+
+def _finalize_history_group(group: dict[str, object]) -> dict[str, object]:
+    return {
+        "start_index": group["start_index"],
+        "end_index": group["end_index"],
+        "user_text": group["user_text"],
+        "assistant_text": "\n".join(str(part) for part in group["assistant_parts"]),
+        "tool_outline": "\n".join(str(row) for row in group["tool_rows"]),
+        "source_paths": tuple(str(path) for path in group["source_paths"]),
+    }
+
+
+def _history_turn_id(
+    *,
+    session_id: str,
+    conversation_id: str | None,
+    provider_format: str,
+    turn_index: int,
+    group: dict[str, object],
+) -> str:
+    payload = {
+        "session_id": session_id,
+        "conversation_id": conversation_id,
+        "provider_format": provider_format,
+        "turn_index": turn_index,
+        "user_text": group["user_text"],
+        "assistant_text": group["assistant_text"],
+        "tool_outline": group["tool_outline"],
+    }
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return "hist:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
+
+def _user_intent_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        parts: list[str] = []
+        for block in content:
+            if isinstance(block, str) and block.strip():
+                parts.append(block.strip())
+                continue
+            if not isinstance(block, dict):
+                continue
+            if str(block.get("type") or "") == "text" and isinstance(block.get("text"), str):
+                parts.append(str(block["text"]).strip())
+        return "\n".join(part for part in parts if part)
+    if isinstance(content, dict) and isinstance(content.get("text"), str):
+        return str(content["text"]).strip()
+    return ""
+
+
+def _message_tool_outline(message: dict, message_index: int) -> tuple[tuple[str, str], ...]:
+    rows: list[tuple[str, str]] = []
+    content = message.get("content")
+    if isinstance(content, list):
+        for block_index, block in enumerate(content):
+            if not isinstance(block, dict):
+                continue
+            block_type = str(block.get("type") or "")
+            path = f"/messages/{message_index}/content/{block_index}"
+            if block_type == "tool_use":
+                name = str(block.get("name") or "tool")
+                tool_id = str(block.get("id") or "")
+                rows.append((_join_tool_bits("tool_use", name, tool_id), path))
+            elif block_type == "tool_result":
+                tool_id = str(block.get("tool_use_id") or "")
+                preview = _clip(_content_text(block.get("content")), 160)
+                rows.append((_join_tool_bits("tool_result", preview, tool_id), path))
+    elif isinstance(content, dict):
+        block_type = str(content.get("type") or "")
+        if block_type in {"tool_use", "tool_result"}:
+            label = str(content.get("name") or content.get("tool_use_id") or block_type)
+            rows.append((_join_tool_bits(block_type, label, ""), f"/messages/{message_index}/content"))
+
+    tool_calls = message.get("tool_calls")
+    if isinstance(tool_calls, list):
+        for call_index, call in enumerate(tool_calls):
+            if not isinstance(call, dict):
+                continue
+            function = call.get("function")
+            name = ""
+            if isinstance(function, dict):
+                name = str(function.get("name") or "")
+            tool_id = str(call.get("id") or "")
+            rows.append(
+                (
+                    _join_tool_bits("tool_use", name or "tool", tool_id),
+                    f"/messages/{message_index}/tool_calls/{call_index}",
+                )
+            )
+    if str(message.get("role") or "") == "tool":
+        tool_id = str(message.get("tool_call_id") or "")
+        preview = _clip(_content_text(content), 160)
+        rows.append((_join_tool_bits("tool_result", preview, tool_id), f"/messages/{message_index}"))
+    return tuple((row, path) for row, path in rows if row)
 
 
 def _tool_outline(messages: list[object]) -> tuple[str, tuple[str, ...]]:

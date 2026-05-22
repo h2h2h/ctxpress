@@ -122,7 +122,11 @@ class MemoryEventBuilder:
     async def process_session(self, session_id: str) -> ProcessedSession:
         if not _store_supports_memory_events(self.store):
             return ProcessedSession(session_id, (), (), (), ())
-        turns = tuple(self.store.list_canonical_turns(session_id) or ())
+        turns = tuple(
+            turn
+            for turn in (self.store.list_canonical_turns(session_id) or ())
+            if _turn_is_closed(turn)
+        )
         if not turns:
             return ProcessedSession(session_id, (), (), (), ())
 
@@ -580,6 +584,13 @@ def _store_supports_memory_events(store) -> bool:
             "write_embedding_record",
             "get_embedding_record",
         )
+    )
+
+
+def _turn_is_closed(turn: CanonicalTurn) -> bool:
+    return bool(
+        str(getattr(turn, "assistant_text", "") or "").strip()
+        or str(getattr(turn, "tool_outline", "") or "").strip()
     )
 
 

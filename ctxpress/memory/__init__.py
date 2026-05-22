@@ -3,7 +3,15 @@
 from ctxpress.memory.canonical_turns import (
     canonical_turn_content_hash,
     canonical_turn_from_request,
+    canonical_turns_from_visible_history,
     canonical_turn_with_response,
+)
+from ctxpress.memory.history import (
+    HistorySyncResult,
+    MemoryIndexStatus,
+    memory_index_status,
+    sync_visible_history,
+    visible_history_turn_ids,
 )
 from ctxpress.memory.models import (
     BoundaryAnchor,
@@ -27,5 +35,11 @@ __all__ = [
     "TurnTopicSignal",
     "canonical_turn_content_hash",
     "canonical_turn_from_request",
+    "canonical_turns_from_visible_history",
     "canonical_turn_with_response",
+    "HistorySyncResult",
+    "MemoryIndexStatus",
+    "memory_index_status",
+    "sync_visible_history",
+    "visible_history_turn_ids",
 ]

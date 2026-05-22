@@ -317,6 +317,19 @@ async def _dispatch(
         body_bytes=len(body_bytes),
     )
 
+    visible_history_turn_ids: tuple[str, ...] = ()
+    if config is not None and parsed is not None and fmt is not None:
+        visible_history_turn_ids = _sync_visible_memory_history(
+            store=store,
+            config=config,
+            memory_scheduler=memory_scheduler,
+            request_id=request_id,
+            session_id=session_id,
+            fmt_name=fmt_name,
+            raw_body=parsed,
+            timestamp=wall_start,
+        )
+
     bus.emit(
         RequestStart(
             request_id=request_id,
@@ -427,6 +440,7 @@ async def _dispatch(
             memory_retrieval=memory_retrieval,
             context_window=auto_context_window,
             analysis=analysis,
+            visible_history_turn_ids=visible_history_turn_ids,
         )
         if memory_response is not None:
             return memory_response
@@ -697,6 +711,7 @@ async def _auto_memory_assemble_and_forward(
     memory_retrieval: object | None,
     context_window: int,
     analysis: PayloadAnalysis,
+    visible_history_turn_ids: tuple[str, ...] = (),
 ) -> Response | None:
     if not _auto_memory_available(config, store, memory_retrieval):
         log_stage(
@@ -727,6 +742,7 @@ async def _auto_memory_assemble_and_forward(
         "completed_turn_count": completed_turns,
         "run_after_turns": config.memory.run_after_turns,
         "context_window": context_window,
+        "visible_history_turn_ids": list(visible_history_turn_ids),
     }
     wait_started = stage_started_at()
     log_stage(
@@ -776,6 +792,43 @@ async def _auto_memory_assemble_and_forward(
                 reason="memory_index_wait_timeout",
                 trace=trace,
             )
+
+    index_status = _memory_index_status_for_visible_history(
+        store=store,
+        session_id=session_id,
+        visible_history_turn_ids=visible_history_turn_ids,
+    )
+    trace["memory_index_state"] = index_status.as_dict()
+    if index_status.state != "caught_up":
+        log_stage(
+            pipeline="auto_memory",
+            stage="memory_wait",
+            status="fallback",
+            request_id=request_id,
+            session_id=session_id,
+            started_at=wait_started,
+            reason=f"memory_index_{index_status.state}",
+            memory_index_reason=index_status.reason,
+        )
+        return await _auto_memory_fallback_and_forward(
+            request_id=request_id,
+            session_id=session_id,
+            parsed=parsed,
+            fmt_name=fmt_name,
+            body_bytes=body_bytes,
+            method=method,
+            url=url,
+            headers=headers,
+            params=params,
+            is_streaming=is_streaming,
+            upstream=upstream,
+            bus=bus,
+            start_time=start_time,
+            counter=counter,
+            store=store,
+            reason=f"memory_index_{index_status.state}",
+            trace=trace,
+        )
 
     if not _memory_minimum_index_ready(store, session_id):
         log_stage(
@@ -1120,6 +1173,105 @@ async def _auto_memory_assemble_and_forward(
         )
     except httpx.HTTPError as exc:
         return _make_502(request_id, start_time, bus, exc)
+
+
+def _sync_visible_memory_history(
+    *,
+    store: object | None,
+    config: Config,
+    memory_scheduler: object | None,
+    request_id: str,
+    session_id: str,
+    fmt_name: str,
+    raw_body: dict | None,
+    timestamp: float,
+) -> tuple[str, ...]:
+    if not config.memory.enabled or store is None:
+        return ()
+    try:
+        from ctxpress.memory.history import sync_visible_history
+
+        result = sync_visible_history(
+            store,
+            session_id=session_id,
+            provider_format=fmt_name,
+            raw_body=raw_body,
+            current_request_id=request_id,
+            timestamp=timestamp,
+        )
+    except Exception:
+        _log.warning("visible history sync failed for %s", request_id, exc_info=True)
+        log_stage(
+            pipeline="memory",
+            stage="history_sync",
+            status="error",
+            request_id=request_id,
+            session_id=session_id,
+            reason="history_sync_failed",
+        )
+        return ()
+
+    log_stage(
+        pipeline="memory",
+        stage="history_sync",
+        status="ok" if result.state == "caught_up" else "skipped",
+        request_id=request_id,
+        session_id=session_id,
+        visible_turns=len(result.visible_turn_ids),
+        written_turns=len(result.written_turn_ids),
+        existing_turns=len(result.existing_turn_ids),
+        reason=result.reason or None,
+    )
+    if result.written_turn_ids and memory_scheduler is not None:
+        scheduled = False
+        try:
+            if hasattr(memory_scheduler, "schedule_session"):
+                scheduled = bool(memory_scheduler.schedule_session(session_id))
+        except Exception:
+            _log.warning(
+                "failed to schedule visible history memory build for %s",
+                request_id,
+                exc_info=True,
+            )
+        log_stage(
+            pipeline="memory",
+            stage="history_index_schedule",
+            status="scheduled" if scheduled else "skipped",
+            request_id=request_id,
+            session_id=session_id,
+            written_turns=len(result.written_turn_ids),
+            reason=None if scheduled else "memory_scheduler_unavailable",
+        )
+    return result.visible_turn_ids
+
+
+def _memory_index_status_for_visible_history(
+    *,
+    store: object | None,
+    session_id: str,
+    visible_history_turn_ids: tuple[str, ...],
+):
+    try:
+        from ctxpress.memory.history import memory_index_status
+
+        return memory_index_status(
+            store,
+            session_id=session_id,
+            visible_turn_ids=visible_history_turn_ids,
+        )
+    except Exception:
+        _log.warning(
+            "memory index status check failed for session_id=%s",
+            session_id,
+            exc_info=True,
+        )
+        from ctxpress.memory.history import MemoryIndexStatus
+
+        return MemoryIndexStatus(
+            state="failed",
+            visible_turn_ids=visible_history_turn_ids,
+            reason="memory_index_status_failed",
+        )
 
 
 def _auto_memory_available(config: Config, store: object | None, memory_retrieval: object | None) -> bool:

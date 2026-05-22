@@ -1,0 +1,266 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from ctxpress.memory.canonical_turns import canonical_turns_from_visible_history
+from ctxpress.memory.embeddings import HashingEmbeddingProvider
+from ctxpress.memory.history import (
+    memory_index_status,
+    sync_visible_history,
+    visible_history_turn_ids,
+)
+from ctxpress.memory.models import (
+    BoundaryAnchor,
+    CanonicalTurn,
+    EventSummary,
+    MemoryEvent,
+    RawEventContextRef,
+)
+from ctxpress.memory.segmentation import MemoryEventBuilder
+from ctxpress.store.sqlite import SqliteStore
+
+
+@pytest.fixture
+def store(tmp_path: Path):
+    sqlite = SqliteStore(tmp_path / "history.db")
+    yield sqlite
+    sqlite.close()
+
+
+def test_visible_history_extracts_closed_turns_and_skips_current_user() -> None:
+    body = {
+        "messages": [
+            {"role": "user", "content": "What did we decide?"},
+            {"role": "assistant", "content": "We decided to add history sync."},
+            {"role": "user", "content": "Implement phase 2 now."},
+        ],
+    }
+
+    turns = canonical_turns_from_visible_history(
+        session_id="sess-history",
+        provider_format="anthropic",
+        raw_body=body,
+        current_request_id="req-current",
+        timestamp=10.0,
+    )
+
+    assert len(turns) == 1
+    turn = turns[0]
+    assert turn.turn_id.startswith("hist:")
+    assert turn.request_id == turn.turn_id
+    assert turn.user_text == "What did we decide?"
+    assert turn.assistant_text == "We decided to add history sync."
+    assert turn.metadata["history_sync"] is True
+    assert turn.metadata["current_request_id"] == "req-current"
+    assert turn.content_hash
+    assert visible_history_turn_ids(
+        session_id="sess-history",
+        provider_format="anthropic",
+        raw_body=body,
+        current_request_id="req-current",
+        timestamp=10.0,
+    ) == (turn.turn_id,)
+
+
+def test_visible_history_keeps_tool_outline_with_owning_turn() -> None:
+    body = {
+        "messages": [
+            {"role": "user", "content": "Read sqlite.py."},
+            {
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "toolu_read",
+                        "name": "Read",
+                        "input": {"path": "ctxpress/store/sqlite.py"},
+                    }
+                ],
+            },
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "toolu_read",
+                        "content": "sqlite store source",
+                    }
+                ],
+            },
+            {"role": "assistant", "content": "I found the write path."},
+            {"role": "user", "content": "Now wire history sync."},
+        ],
+    }
+
+    (turn,) = canonical_turns_from_visible_history(
+        session_id="sess-tools",
+        provider_format="anthropic",
+        raw_body=body,
+        current_request_id="req-current",
+    )
+
+    assert turn.user_text == "Read sqlite.py."
+    assert turn.assistant_text == "I found the write path."
+    assert "tool_use Read (toolu_read)" in turn.tool_outline
+    assert "tool_result sqlite store source (toolu_read)" in turn.tool_outline
+
+
+def test_sync_visible_history_is_idempotent(store: SqliteStore) -> None:
+    body = {
+        "messages": [
+            {"role": "user", "content": "Old question"},
+            {"role": "assistant", "content": "Old answer"},
+            {"role": "user", "content": "Current question"},
+        ],
+    }
+
+    first = sync_visible_history(
+        store,
+        session_id="sess-sync",
+        provider_format="openai-chat",
+        raw_body=body,
+        current_request_id="req-current",
+        timestamp=1.0,
+    )
+    second = sync_visible_history(
+        store,
+        session_id="sess-sync",
+        provider_format="openai-chat",
+        raw_body=body,
+        current_request_id="req-current-2",
+        timestamp=2.0,
+    )
+
+    assert first.state == "caught_up"
+    assert len(first.written_turn_ids) == 1
+    assert second.written_turn_ids == ()
+    assert second.existing_turn_ids == first.visible_turn_ids
+    assert [turn.turn_id for turn in store.list_canonical_turns("sess-sync")] == list(
+        first.visible_turn_ids
+    )
+
+
+def test_memory_index_status_requires_ready_event_assets(store: SqliteStore) -> None:
+    body = {
+        "messages": [
+            {"role": "user", "content": "Old question"},
+            {"role": "assistant", "content": "Old answer"},
+            {"role": "user", "content": "Current question"},
+        ],
+    }
+    synced = sync_visible_history(
+        store,
+        session_id="sess-index",
+        provider_format="anthropic",
+        raw_body=body,
+        current_request_id="req-current",
+        timestamp=1.0,
+    )
+
+    indexing = memory_index_status(
+        store,
+        session_id="sess-index",
+        visible_turn_ids=synced.visible_turn_ids,
+    )
+    assert indexing.state == "indexing"
+    assert indexing.reason == "memory_events_missing_or_not_ready"
+    assert indexing.missing_event_turn_ids == synced.visible_turn_ids
+
+    (turn_id,) = synced.visible_turn_ids
+    _write_ready_event(store, session_id="sess-index", event_id="event-index", turn_ids=(turn_id,))
+
+    ready = memory_index_status(
+        store,
+        session_id="sess-index",
+        visible_turn_ids=synced.visible_turn_ids,
+    )
+    assert ready.state == "caught_up"
+    assert ready.ready_event_ids == ("event-index",)
+
+
+@pytest.mark.asyncio
+async def test_memory_event_builder_ignores_open_current_turn(store: SqliteStore) -> None:
+    closed = CanonicalTurn(
+        turn_id="turn-closed",
+        session_id="sess-builder",
+        turn_index=0,
+        timestamp=1.0,
+        request_id="req-closed",
+        user_text="old user",
+        assistant_text="old assistant",
+        content_hash="hash-closed",
+    )
+    open_turn = CanonicalTurn(
+        turn_id="turn-open",
+        session_id="sess-builder",
+        turn_index=1,
+        timestamp=2.0,
+        request_id="req-open",
+        user_text="current user",
+        content_hash="hash-open",
+    )
+    store.write_canonical_turn(closed)
+    store.write_canonical_turn(open_turn)
+    builder = MemoryEventBuilder(
+        store=store,
+        embedding_provider=HashingEmbeddingProvider(dim=16),
+        llm_provider=None,
+        clock=lambda: 3.0,
+    )
+
+    result = await builder.process_session("sess-builder")
+
+    assert len(result.events) == 1
+    assert store.list_memory_event_turn_ids(result.events[0].event_id) == ("turn-closed",)
+
+
+def _write_ready_event(
+    store: SqliteStore,
+    *,
+    session_id: str,
+    event_id: str,
+    turn_ids: tuple[str, ...],
+) -> None:
+    summary_id = f"summary-{event_id}"
+    anchor_id = f"anchor-{event_id}"
+    raw_id = f"raw-{event_id}"
+    store.write_event_summary(
+        EventSummary(
+            summary_id=summary_id,
+            event_id=event_id,
+            text="Ready event summary.",
+            content_hash="hash-summary",
+        )
+    )
+    store.write_boundary_anchor(
+        BoundaryAnchor(
+            boundary_anchor_id=anchor_id,
+            from_event_id=None,
+            to_event_id=event_id,
+            text="Ready boundary anchor.",
+            boundary_turn_ids=turn_ids,
+        )
+    )
+    store.write_raw_event_context_ref(
+        RawEventContextRef(
+            raw_context_ref_id=raw_id,
+            event_id=event_id,
+            canonical_turn_ids=turn_ids,
+        )
+    )
+    store.write_memory_event(
+        MemoryEvent(
+            event_id=event_id,
+            session_id=session_id,
+            conversation_id=None,
+            event_index=0,
+            start_turn_id=turn_ids[0],
+            end_turn_id=turn_ids[-1],
+            summary_id=summary_id,
+            boundary_anchor_id=anchor_id,
+            raw_context_ref_id=raw_id,
+        ),
+        turn_ids=turn_ids,
+    )

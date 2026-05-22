@@ -69,6 +69,14 @@ class MemoryEventScheduler:
             if done:
                 await asyncio.gather(*done, return_exceptions=True)
 
+    def schedule_session(self, session_id: str) -> bool:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return False
+        self._schedule(loop, session_id)
+        return True
+
     def _schedule(self, loop: asyncio.AbstractEventLoop, session_id: str) -> None:
         task = self._tasks.get(session_id)
         if task is not None and not task.done():
