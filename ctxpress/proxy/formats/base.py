@@ -39,3 +39,25 @@ class PayloadFormat(Protocol):
 
     def memory_context_message(self, text: str) -> dict:
         """Return a provider-native message carrying ctxpress memory context."""
+
+    def internal_detail_tool_definitions(
+        self,
+        tool_names: tuple[str, ...],
+        *,
+        require_event_id: bool = False,
+    ) -> list[dict]:
+        """Return provider-native definitions for ctxpress internal tools."""
+
+    def add_internal_detail_tools(self, body: dict, tool_definitions: list[dict]) -> dict:
+        """Return a copy of body with internal tools appended."""
+
+    def extract_tool_calls(self, response_body: dict) -> list[dict]:
+        """Return provider-native tool calls as {id, name, input} dictionaries."""
+
+    def append_internal_tool_results(
+        self,
+        body: dict,
+        response_body: dict,
+        tool_results: list[dict],
+    ) -> dict:
+        """Return a copy of body with assistant tool calls and tool results appended."""

@@ -63,6 +63,9 @@ def _make_upstream(recorder: _Recorder) -> FastAPI:
             payload = json.loads(body)
         except Exception:
             payload = {}
+        internal_detail = _anthropic_internal_detail_response(payload)
+        if internal_detail is not None:
+            return JSONResponse(internal_detail)
         if payload.get("stream"):
 
             async def gen():
@@ -121,6 +124,150 @@ def _make_upstream(recorder: _Recorder) -> FastAPI:
         )
 
     return app
+
+
+def _anthropic_internal_detail_response(payload: dict) -> dict | None:
+    if not isinstance(payload, dict):
+        return None
+    if "internal detail" not in _anthropic_current_user_text(payload):
+        return None
+    tool_names = {
+        str(tool.get("name") or "")
+        for tool in payload.get("tools", [])
+        if isinstance(tool, dict)
+    }
+    if "ctxpress_list_turns" not in tool_names:
+        return None
+    if "unknown internal detail" in _anthropic_current_user_text(payload):
+        return {
+            "id": "msg_unknown_tool",
+            "type": "message",
+            "role": "assistant",
+            "content": [
+                {
+                    "type": "tool_use",
+                    "id": "toolu_client_1",
+                    "name": "client_side_tool",
+                    "input": {"ok": True},
+                }
+            ],
+            "stop_reason": "tool_use",
+            "usage": {"input_tokens": 10, "output_tokens": 4},
+        }
+    if "loop internal detail" in _anthropic_current_user_text(payload):
+        return {
+            "id": "msg_loop_tool",
+            "type": "message",
+            "role": "assistant",
+            "content": [
+                {
+                    "type": "tool_use",
+                    "id": "toolu_loop_1",
+                    "name": "ctxpress_list_turns",
+                    "input": {},
+                }
+            ],
+            "stop_reason": "tool_use",
+            "usage": {"input_tokens": 10, "output_tokens": 4},
+        }
+    results = _anthropic_tool_result_payloads(payload)
+    full_text_result = next((result for result in results if "content" in result), None)
+    if isinstance(full_text_result, dict):
+        content = str(full_text_result.get("content") or "")
+        return {
+            "id": "msg_internal_detail_final",
+            "type": "message",
+            "role": "assistant",
+            "content": [
+                {
+                    "type": "text",
+                    "text": "internal detail final: " + content[:180],
+                }
+            ],
+            "usage": {"input_tokens": 10, "output_tokens": 8},
+        }
+    turns_result = next((result for result in results if isinstance(result.get("turns"), list)), None)
+    if isinstance(turns_result, dict):
+        turns = turns_result.get("turns")
+        first_turn = turns[0] if isinstance(turns, list) and turns else {}
+        turn_id = first_turn.get("turn_id") if isinstance(first_turn, dict) else ""
+        return {
+            "id": "msg_internal_detail_full",
+            "type": "message",
+            "role": "assistant",
+            "content": [
+                {
+                    "type": "tool_use",
+                    "id": "toolu_full_1",
+                    "name": "ctxpress_full_text_retrieval",
+                    "input": {"turn_id": str(turn_id)},
+                }
+            ],
+            "stop_reason": "tool_use",
+            "usage": {"input_tokens": 10, "output_tokens": 4},
+        }
+    return {
+        "id": "msg_internal_detail_turns",
+        "type": "message",
+        "role": "assistant",
+        "content": [
+            {
+                "type": "tool_use",
+                "id": "toolu_turns_1",
+                "name": "ctxpress_list_turns",
+                "input": {},
+            }
+        ],
+        "stop_reason": "tool_use",
+        "usage": {"input_tokens": 10, "output_tokens": 4},
+    }
+
+
+def _anthropic_current_user_text(payload: dict) -> str:
+    messages = payload.get("messages")
+    if not isinstance(messages, list):
+        return ""
+    for message in reversed(messages):
+        if not isinstance(message, dict) or message.get("role") != "user":
+            continue
+        content = message.get("content")
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list):
+            parts = [
+                str(block.get("text") or "")
+                for block in content
+                if isinstance(block, dict) and block.get("type") == "text"
+            ]
+            if parts:
+                return "\n".join(parts)
+    return ""
+
+
+def _anthropic_tool_result_payloads(payload: dict) -> list[dict]:
+    rows: list[dict] = []
+    messages = payload.get("messages")
+    if not isinstance(messages, list):
+        return rows
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        content = message.get("content")
+        if not isinstance(content, list):
+            continue
+        for block in content:
+            if not isinstance(block, dict) or block.get("type") != "tool_result":
+                continue
+            raw = block.get("content")
+            if not isinstance(raw, str):
+                continue
+            try:
+                parsed = json.loads(raw)
+            except Exception:
+                continue
+            if isinstance(parsed, dict):
+                rows.append(parsed)
+    return rows
 
 
 class _ServerThread(threading.Thread):
@@ -1517,6 +1664,8 @@ def test_auto_memory_under_turn_threshold_forwards_transparent(upstream_recorder
         upstream=UpstreamConfig(url=upstream_url),
         auto={
             "enabled": True,
+            "replacement_assembly_enabled": True,
+            "internal_detail_tools_enabled": True,
             "memory_retrieval_timeout_s": 0.1,
             "memory_assembly_safety_margin_tokens": 0,
         },
@@ -1548,6 +1697,7 @@ def test_auto_memory_under_turn_threshold_forwards_transparent(upstream_recorder
         assert r.status_code == 200
         assert rec.bodies[-1] == body
         assert b"ctxpress_memory_context" not in rec.bodies[-1]
+        assert b"ctxpress_list_turns" not in rec.bodies[-1]
         assert sqlite._conn.execute("SELECT count(*) FROM materialized_payloads").fetchone()[0] == 0
         forwarded = sqlite._conn.execute(
             "SELECT source, body_bytes, payload_hash, payload_json FROM forwarded_payloads"
@@ -1790,6 +1940,233 @@ def test_auto_memory_replacement_omits_closed_history(upstream_recorder, tmp_pat
         assert forwarded is not None
         assert forwarded[0] == "auto_memory"
         assert "legacy payload noise" not in forwarded[1]
+    finally:
+        server.stop()
+        server.join(timeout=5.0)
+        was.close()
+
+
+def test_auto_memory_internal_detail_tool_loop_intercepts_calls(upstream_recorder, tmp_path):
+    from ctxpress.proxy.formats import detect_format
+    from ctxpress.proxy.session import identify_session
+    from ctxpress.store.memory import MemoryStore
+    from ctxpress.store.sqlite import SqliteStore, WriteAheadStore
+
+    rec, upstream_url = upstream_recorder
+    raw = {
+        "model": "claude-sonnet-4",
+        "system": "you are testing",
+        "messages": [
+            {"role": "user", "content": "phase seven retrieval question prior notes"},
+            {
+                "role": "assistant",
+                "content": "Remembered architecture decision. " + ("legacy payload noise " * 700),
+            },
+            {"role": "user", "content": "phase seven retrieval question internal detail"},
+        ],
+        "max_tokens": 64,
+    }
+    fmt = detect_format(raw, "/v1/messages")
+    assert fmt is not None
+    sqlite = SqliteStore(tmp_path / "auto_memory_internal_tools.db")
+    _write_visible_auto_memory_fixture(
+        sqlite,
+        raw=raw,
+        session_id=identify_session(raw, fmt),
+        provider_format=fmt.name,
+    )
+    mem = MemoryStore()
+    was = WriteAheadStore(mem=mem, sqlite=sqlite, warmup_events=100)
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=_free_port()),
+        upstream=UpstreamConfig(url=upstream_url),
+        context_window=ContextWindowConfig(default=20_000),
+        auto={
+            "enabled": True,
+            "assembly_threshold": 0.01,
+            "memory_retrieval_timeout_s": 0.5,
+            "memory_assembly_max_tokens": 1024,
+            "memory_assembly_safety_margin_tokens": 0,
+            "replacement_assembly_enabled": True,
+            "internal_detail_tools_enabled": True,
+        },
+        memory=MemoryConfig(enabled=True, run_after_turns=2),
+    )
+    app = create_app(cfg, EventBus(), store=was)
+    server = _ServerThread(app, cfg.listen.host, cfg.listen.port)
+    server.start()
+    _wait_for_port(cfg.listen.host, cfg.listen.port)
+
+    try:
+        r = httpx.post(
+            f"http://{cfg.listen.host}:{cfg.listen.port}/v1/messages",
+            content=json.dumps(raw).encode("utf-8"),
+            headers={"content-type": "application/json"},
+            timeout=10.0,
+        )
+
+        assert r.status_code == 200
+        response_payload = r.json()
+        response_text = json.dumps(response_payload, ensure_ascii=False)
+        assert "internal detail final" in response_text
+        assert "Remembered architecture decision" in response_text
+        assert "tool_use" not in response_text
+        assert len(rec.bodies) >= 3
+        first_forward = json.loads(rec.bodies[-3])
+        final_forward = json.loads(rec.bodies[-1])
+        assert "ctxpress_list_turns" in json.dumps(first_forward, ensure_ascii=False)
+        assert "ctxpress_full_text_retrieval" in json.dumps(first_forward, ensure_ascii=False)
+        assert "tool_result" in json.dumps(final_forward, ensure_ascii=False)
+        assert "legacy payload noise" in json.dumps(final_forward, ensure_ascii=False)
+
+        forwarded = sqlite._conn.execute(
+            "SELECT source, payload_json FROM forwarded_payloads"
+        ).fetchone()
+        assert forwarded is not None
+        assert forwarded[0] == "auto_memory_internal_tools"
+        assert "tool_result" in forwarded[1]
+        metadata = json.loads(
+            sqlite._conn.execute("SELECT metadata_json FROM materialized_payloads").fetchone()[0]
+        )
+        detail_trace = metadata["metadata"]["trace"]["internal_detail_tools"]
+        assert detail_trace["enabled"] is True
+        assert "ctxpress_list_turns" in detail_trace["tool_names"]
+    finally:
+        server.stop()
+        server.join(timeout=5.0)
+        was.close()
+
+
+def test_auto_memory_internal_detail_round_cap_returns_proxy_error(upstream_recorder, tmp_path):
+    from ctxpress.proxy.formats import detect_format
+    from ctxpress.proxy.session import identify_session
+    from ctxpress.store.memory import MemoryStore
+    from ctxpress.store.sqlite import SqliteStore, WriteAheadStore
+
+    rec, upstream_url = upstream_recorder
+    raw = {
+        "model": "claude-sonnet-4",
+        "system": "you are testing",
+        "messages": [
+            {"role": "user", "content": "phase seven retrieval question prior notes"},
+            {
+                "role": "assistant",
+                "content": "Remembered architecture decision. " + ("legacy payload noise " * 700),
+            },
+            {"role": "user", "content": "phase seven retrieval question loop internal detail"},
+        ],
+        "max_tokens": 64,
+    }
+    fmt = detect_format(raw, "/v1/messages")
+    assert fmt is not None
+    sqlite = SqliteStore(tmp_path / "auto_memory_internal_tools_loop.db")
+    _write_visible_auto_memory_fixture(
+        sqlite,
+        raw=raw,
+        session_id=identify_session(raw, fmt),
+        provider_format=fmt.name,
+    )
+    was = WriteAheadStore(mem=MemoryStore(), sqlite=sqlite, warmup_events=100)
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=_free_port()),
+        upstream=UpstreamConfig(url=upstream_url),
+        context_window=ContextWindowConfig(default=20_000),
+        auto={
+            "enabled": True,
+            "assembly_threshold": 0.01,
+            "memory_retrieval_timeout_s": 0.5,
+            "memory_assembly_max_tokens": 1024,
+            "memory_assembly_safety_margin_tokens": 0,
+            "replacement_assembly_enabled": True,
+            "internal_detail_tools_enabled": True,
+        },
+        memory=MemoryConfig(enabled=True, run_after_turns=2),
+    )
+    app = create_app(cfg, EventBus(), store=was)
+    server = _ServerThread(app, cfg.listen.host, cfg.listen.port)
+    server.start()
+    _wait_for_port(cfg.listen.host, cfg.listen.port)
+
+    try:
+        r = httpx.post(
+            f"http://{cfg.listen.host}:{cfg.listen.port}/v1/messages",
+            content=json.dumps(raw).encode("utf-8"),
+            headers={"content-type": "application/json"},
+            timeout=10.0,
+        )
+
+        assert r.status_code == 502
+        assert r.json()["error"]["type"] == "ctxpress_internal_tool_round_limit"
+        assert len(rec.bodies) == 3
+    finally:
+        server.stop()
+        server.join(timeout=5.0)
+        was.close()
+
+
+def test_auto_memory_internal_detail_unknown_tool_is_not_swallowed(upstream_recorder, tmp_path):
+    from ctxpress.proxy.formats import detect_format
+    from ctxpress.proxy.session import identify_session
+    from ctxpress.store.memory import MemoryStore
+    from ctxpress.store.sqlite import SqliteStore, WriteAheadStore
+
+    rec, upstream_url = upstream_recorder
+    raw = {
+        "model": "claude-sonnet-4",
+        "system": "you are testing",
+        "messages": [
+            {"role": "user", "content": "phase seven retrieval question prior notes"},
+            {
+                "role": "assistant",
+                "content": "Remembered architecture decision. " + ("legacy payload noise " * 700),
+            },
+            {"role": "user", "content": "phase seven retrieval question unknown internal detail"},
+        ],
+        "max_tokens": 64,
+    }
+    fmt = detect_format(raw, "/v1/messages")
+    assert fmt is not None
+    sqlite = SqliteStore(tmp_path / "auto_memory_internal_tools_unknown.db")
+    _write_visible_auto_memory_fixture(
+        sqlite,
+        raw=raw,
+        session_id=identify_session(raw, fmt),
+        provider_format=fmt.name,
+    )
+    was = WriteAheadStore(mem=MemoryStore(), sqlite=sqlite, warmup_events=100)
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=_free_port()),
+        upstream=UpstreamConfig(url=upstream_url),
+        context_window=ContextWindowConfig(default=20_000),
+        auto={
+            "enabled": True,
+            "assembly_threshold": 0.01,
+            "memory_retrieval_timeout_s": 0.5,
+            "memory_assembly_max_tokens": 1024,
+            "memory_assembly_safety_margin_tokens": 0,
+            "replacement_assembly_enabled": True,
+            "internal_detail_tools_enabled": True,
+        },
+        memory=MemoryConfig(enabled=True, run_after_turns=2),
+    )
+    app = create_app(cfg, EventBus(), store=was)
+    server = _ServerThread(app, cfg.listen.host, cfg.listen.port)
+    server.start()
+    _wait_for_port(cfg.listen.host, cfg.listen.port)
+
+    try:
+        r = httpx.post(
+            f"http://{cfg.listen.host}:{cfg.listen.port}/v1/messages",
+            content=json.dumps(raw).encode("utf-8"),
+            headers={"content-type": "application/json"},
+            timeout=10.0,
+        )
+
+        assert r.status_code == 200
+        response_text = json.dumps(r.json(), ensure_ascii=False)
+        assert "client_side_tool" in response_text
+        assert "tool_use" in response_text
+        assert len(rec.bodies) == 1
     finally:
         server.stop()
         server.join(timeout=5.0)

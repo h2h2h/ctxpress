@@ -32,7 +32,7 @@ from ctxpress.observe.events import (
 )
 from ctxpress.observe.stage_log import log_stage, stage_started_at
 from ctxpress.observe.tokens import build_counter
-from ctxpress.proxy.formats import detect_format
+from ctxpress.proxy.formats import detect_format, get_format
 from ctxpress.proxy.formats.base import PayloadFormat
 from ctxpress.proxy.keepalive import build_keepalive_frame
 from ctxpress.proxy.session import classify_request, identify_session
@@ -1211,6 +1211,33 @@ async def _auto_memory_assemble_and_forward(
         materialization_strategy=materialization_strategy,
     )
 
+    detail_scope = None
+    if config.auto.internal_detail_tools_enabled and is_streaming:
+        trace["internal_detail_tools"] = {
+            "enabled": False,
+            "reason": "streaming_bypass",
+            "tool_names": [],
+            "turn_count": 0,
+            "event_count": 0,
+            "large_history": False,
+        }
+    elif config.auto.internal_detail_tools_enabled:
+        from ctxpress.tools.memory_detail import build_memory_detail_scope
+
+        detail_scope = build_memory_detail_scope(
+            store=store,
+            session_id=session_id,
+            cards=cards,
+            selected_card_ids=materialized.selected_card_ids,
+            turn_list_threshold=config.auto.detail_tool_turn_list_threshold,
+        )
+        trace["internal_detail_tools"] = {
+            "enabled": bool(detail_scope.available),
+            "tool_names": list(detail_scope.tool_names) if detail_scope.available else [],
+            "turn_count": len(detail_scope.turn_ids),
+            "event_count": len(detail_scope.event_ids),
+            "large_history": detail_scope.large_history,
+        }
     mat_payload = dataclasses.replace(
         materialized.materialized_payload,
         metadata={
@@ -1251,6 +1278,22 @@ async def _auto_memory_assemble_and_forward(
                 session_id=session_id,
                 store=store,
                 forward_source="auto_memory",
+            )
+        if detail_scope is not None and detail_scope.available:
+            return await _forward_buffered_with_internal_detail_tools(
+                request_id=request_id,
+                method=method,
+                url=url,
+                headers=headers,
+                params=params,
+                payload=materialized.payload,
+                fmt_name=fmt_name,
+                upstream=upstream,
+                bus=bus,
+                start_time=start_time,
+                session_id=session_id,
+                store=store,
+                scope=detail_scope,
             )
         return await _forward_buffered(
             request_id=request_id,
@@ -2346,6 +2389,268 @@ async def _hold_and_forward_streaming(
 # ---------------------------------------------------------------------------
 # Forwarders
 # ---------------------------------------------------------------------------
+
+_INTERNAL_DETAIL_TOOL_MAX_ROUNDS = 2
+_INTERNAL_DETAIL_TOOL_RESULT_MAX_CHARS = 12_000
+
+
+async def _forward_buffered_with_internal_detail_tools(
+    *,
+    request_id: str,
+    method: str,
+    url: str,
+    headers: list[tuple[str, str]],
+    params: dict[str, str],
+    payload: dict,
+    fmt_name: str,
+    upstream: UpstreamClient,
+    bus: EventBus,
+    start_time: float,
+    session_id: str,
+    store: object | None,
+    scope,
+) -> Response:
+    fmt = get_format(fmt_name)
+    if fmt is None or _internal_tool_name_conflicts(fmt, payload, scope.tool_names):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        return await _forward_buffered(
+            request_id=request_id,
+            method=method,
+            url=url,
+            headers=headers,
+            params=params,
+            body=body,
+            fmt_name=fmt_name,
+            upstream=upstream,
+            bus=bus,
+            start_time=start_time,
+            session_id=session_id,
+            store=store,
+            forward_source="auto_memory",
+        )
+
+    from ctxpress.tools.memory_detail import (
+        INTERNAL_MEMORY_TOOL_NAMES,
+        execute_memory_detail_tool,
+    )
+
+    internal_names = set(INTERNAL_MEMORY_TOOL_NAMES)
+    tool_defs = fmt.internal_detail_tool_definitions(
+        scope.tool_names,
+        require_event_id=bool(scope.large_history),
+    )
+    current_payload = fmt.add_internal_detail_tools(payload, tool_defs)
+    response = None
+    for round_index in range(_INTERNAL_DETAIL_TOOL_MAX_ROUNDS + 1):
+        body = json.dumps(current_payload, ensure_ascii=False).encode("utf-8")
+        _record_forwarded_payload(
+            store,
+            request_id=request_id,
+            session_id=session_id,
+            fmt_name=fmt_name,
+            body=body,
+            source="auto_memory_internal_tools",
+        )
+        log_stage(
+            pipeline="auto_memory",
+            stage="internal_detail_tool_loop",
+            status="forward",
+            request_id=request_id,
+            session_id=session_id,
+            round_index=round_index,
+            body_bytes=len(body),
+        )
+        response = await upstream.client.request(
+            method,
+            url,
+            headers=headers,
+            content=body,
+            params=params,
+        )
+        response_body = _json_response_body(response)
+        tool_calls = fmt.extract_tool_calls(response_body) if response_body else []
+        if not tool_calls:
+            return _final_buffered_response(
+                request_id=request_id,
+                response=response,
+                fmt_name=fmt_name,
+                bus=bus,
+                start_time=start_time,
+                forward_started=None,
+            )
+        if any(str(call.get("name") or "") not in internal_names for call in tool_calls):
+            log_stage(
+                pipeline="auto_memory",
+                stage="internal_detail_tool_loop",
+                status="bypass",
+                request_id=request_id,
+                session_id=session_id,
+                reason="non_internal_tool_call",
+                tool_count=len(tool_calls),
+            )
+            return _final_buffered_response(
+                request_id=request_id,
+                response=response,
+                fmt_name=fmt_name,
+                bus=bus,
+                start_time=start_time,
+                forward_started=None,
+            )
+        if round_index >= _INTERNAL_DETAIL_TOOL_MAX_ROUNDS:
+            return _internal_tool_round_limit_response(
+                request_id=request_id,
+                bus=bus,
+                start_time=start_time,
+            )
+
+        results = []
+        for call in tool_calls:
+            result = execute_memory_detail_tool(
+                scope,
+                tool_use_id=str(call.get("id") or ""),
+                name=str(call.get("name") or ""),
+                arguments=call.get("input") if isinstance(call.get("input"), dict) else {},
+                max_chars=_INTERNAL_DETAIL_TOOL_RESULT_MAX_CHARS,
+            )
+            results.append(
+                {
+                    "tool_use_id": result.tool_use_id,
+                    "name": result.name,
+                    "output": result.output,
+                }
+            )
+        log_stage(
+            pipeline="auto_memory",
+            stage="internal_detail_tool_loop",
+            status="executed",
+            request_id=request_id,
+            session_id=session_id,
+            round_index=round_index,
+            tool_names=[str(call.get("name") or "") for call in tool_calls],
+        )
+        current_payload = fmt.append_internal_tool_results(current_payload, response_body, results)
+
+    if response is not None:
+        return _final_buffered_response(
+            request_id=request_id,
+            response=response,
+            fmt_name=fmt_name,
+            bus=bus,
+            start_time=start_time,
+            forward_started=None,
+        )
+    return _internal_tool_round_limit_response(request_id=request_id, bus=bus, start_time=start_time)
+
+
+def _json_response_body(response: httpx.Response) -> dict:
+    try:
+        if "application/json" in response.headers.get("content-type", ""):
+            body = response.json()
+            return body if isinstance(body, dict) else {}
+    except Exception:
+        return {}
+    return {}
+
+
+def _final_buffered_response(
+    *,
+    request_id: str,
+    response: httpx.Response,
+    fmt_name: str,
+    bus: EventBus,
+    start_time: float,
+    forward_started: float | None,
+) -> Response:
+    duration_ms = (time.monotonic() - start_time) * 1000.0
+    accum = UsageAccumulator(fmt_name)
+    try:
+        accum.feed_full_response(response.json())
+    except Exception:
+        pass
+    bus.emit(
+        RequestEnd(
+            request_id=request_id,
+            timestamp=time.time(),
+            duration_ms=duration_ms,
+            status_code=response.status_code,
+            usage=accum.snapshot() if fmt_name != "unknown" else None,
+            response_text_chars=accum.text_chars,
+            response_text=accum.response_text,
+            response_text_truncated=accum.response_text_truncated,
+            response_preview=accum.preview,
+            error=None if 200 <= response.status_code < 400 else f"http_{response.status_code}",
+        )
+    )
+    forward_status = "ok" if 200 <= response.status_code < 400 else "error"
+    if forward_started is not None:
+        log_stage(
+            pipeline="request",
+            stage="forward",
+            status=forward_status,
+            request_id=request_id,
+            started_at=forward_started,
+            status_code=response.status_code,
+            response_bytes=len(response.content),
+        )
+    log_stage(
+        pipeline="request",
+        stage="response_recorded",
+        status=forward_status,
+        request_id=request_id,
+        duration_ms=round(duration_ms, 3),
+        status_code=response.status_code,
+        response_text_chars=accum.text_chars,
+    )
+    return Response(
+        content=response.content,
+        status_code=response.status_code,
+        headers=dict(UpstreamClient.filter_response_headers(response.headers)),
+        media_type=response.headers.get("content-type"),
+    )
+
+
+def _internal_tool_round_limit_response(
+    *,
+    request_id: str,
+    bus: EventBus,
+    start_time: float,
+) -> Response:
+    duration_ms = (time.monotonic() - start_time) * 1000.0
+    message = "ctxpress internal detail tool round limit reached"
+    bus.emit(
+        RequestEnd(
+            request_id=request_id,
+            timestamp=time.time(),
+            duration_ms=duration_ms,
+            status_code=502,
+            usage=None,
+            response_text_chars=0,
+            error="ctxpress_internal_tool_round_limit",
+        )
+    )
+    return Response(
+        content=json.dumps(
+            {"error": {"type": "ctxpress_internal_tool_round_limit", "message": message}}
+        ),
+        status_code=502,
+        media_type="application/json",
+    )
+
+
+def _internal_tool_name_conflicts(fmt, payload: dict, tool_names: tuple[str, ...]) -> bool:
+    reserved = set(tool_names)
+    if not reserved:
+        return False
+    for tool in fmt.extract_tools(payload):
+        if not isinstance(tool, dict):
+            continue
+        name = tool.get("name")
+        function = tool.get("function")
+        if name in reserved:
+            return True
+        if isinstance(function, dict) and function.get("name") in reserved:
+            return True
+    return False
 
 
 async def _forward_buffered(
