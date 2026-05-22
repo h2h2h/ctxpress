@@ -35,7 +35,7 @@ def _context_body() -> dict:
             }
         ],
         "messages": [
-            {"role": "user", "content": "Old context about auth tests."},
+            {"role": "user", "content": "Old context about auth tests. " * 80},
             {
                 "role": "assistant",
                 "content": [
@@ -211,9 +211,14 @@ async def test_hitl_context_routes_edit_memory_assembly_draft(tmp_path) -> None:
             "memory_assembly_safety_margin_tokens": 0,
         },
         memory=MemoryConfig(enabled=True, run_after_turns=2),
-        hitl=HitlConfig(enabled=True, trigger=HitlTriggerConfig(manual_hold_next=True)),
+        hitl=HitlConfig(
+            enabled=True,
+            trigger=HitlTriggerConfig(manual_hold_next=True),
+            memory_builder_enabled=True,
+        ),
     )
     app = create_app(cfg, bus, store)
+    app.state.memory_retrieval = _FailingRetrieval()
     coordinator = app.state.coordinator
     review = _context_review("ctx_memory_route")
 
@@ -235,25 +240,58 @@ async def test_hitl_context_routes_edit_memory_assembly_draft(tmp_path) -> None:
         dto_response = await ac.get("/_api/tui/hitl-context/ctx_memory_route")
         assert dto_response.status_code == 200
         dto = dto_response.json()
-        event_card = next(
-            card
-            for card in dto["available_cards"]
-            if card["metadata"].get("projected_card_kind") == "event"
+        assert dto["available_cards"] == []
+        assert dto["draft"]["selections"] == []
+        assert dto["memory_index"]["state"] == "ready"
+
+        events_response = await ac.get("/_api/tui/hitl-context/ctx_memory_route/events")
+        assert events_response.status_code == 200
+        events = events_response.json()
+        assert events["index_state"]["state"] == "ready"
+        assert [row["event_id"] for row in events["events"]] == [
+            "event-hitl-memory",
+            "event-hitl-memory-2",
+        ]
+        assert events["events"][0]["turn_count"] == 2
+        assert events["events"][0]["tool_count"] == 1
+        assert events["events"][0]["fact_count"] == 1
+
+        cards_1_response = await ac.get(
+            "/_api/tui/hitl-context/ctx_memory_route/events/event-hitl-memory/cards"
         )
-        assert event_card["available_depths"] == ["full", "summary", "preview", "stub", "omit"]
-        assert dto["draft"]["selections"]
-        assert dto["draft"]["selections"][0]["depth"] in {"full", "summary", "preview", "stub"}
+        cards_2_response = await ac.get(
+            "/_api/tui/hitl-context/ctx_memory_route/events/event-hitl-memory-2/cards"
+        )
+        assert cards_1_response.status_code == 200
+        assert cards_2_response.status_code == 200
+        cards_1 = cards_1_response.json()
+        cards_2 = cards_2_response.json()
+        assert cards_1["cards_by_family"]["turn_summary"]
+        assert cards_1["cards_by_family"]["tool_evidence"]
+        assert cards_1["cards_by_family"]["fact"]
+        assert cards_2["cards_by_family"]["turn_summary"]
+
+        turn_card = next(card for card in cards_1["cards"] if card["kind"] == "turn")
+        fact_card = next(card for card in cards_2["cards"] if card["kind"] == "fact")
 
         draft = {
             **dto["draft"],
             "selections": [
                 {
-                    "selection_id": f"sel:{event_card['card_id']}",
-                    "card_id": event_card["card_id"],
-                    "card_kind": event_card["kind"],
+                    "selection_id": f"sel:{turn_card['card_id']}",
+                    "card_id": turn_card["card_id"],
+                    "card_kind": turn_card["kind"],
                     "action": "add",
-                    "depth": "stub",
-                    "source_refs": event_card["source_refs"],
+                    "depth": "summary",
+                    "source_refs": turn_card["source_refs"],
+                },
+                {
+                    "selection_id": f"sel:{fact_card['card_id']}",
+                    "card_id": fact_card["card_id"],
+                    "card_kind": fact_card["kind"],
+                    "action": "add",
+                    "depth": "full",
+                    "source_refs": fact_card["source_refs"],
                 }
             ],
         }
@@ -266,11 +304,16 @@ async def test_hitl_context_routes_edit_memory_assembly_draft(tmp_path) -> None:
         assert compiled["status"] == "ok"
         assert compiled["manifest_plan"]["wrapper"] == "ctxpress_memory_context"
         assert "ctxpress_memory_context" in str(compiled["preview_payload"])
+        assert len(compiled["preview_payload"]["messages"]) < len(_context_body()["messages"])
+        assert "Remembered auth design" in str(compiled["preview_payload"])
+        assert "Retry policy should keep auth tests deterministic" in str(
+            compiled["preview_payload"]
+        )
         assert next(
             result
             for result in compiled["card_results"]
-            if result["card_id"] == event_card["card_id"]
-        )["physical_depth"] == "stub"
+            if result["card_id"] == turn_card["card_id"]
+        )["physical_depth"] == "summary"
 
         release_response = await ac.post(
             "/_api/tui/hitl-context/ctx_memory_route/release",
@@ -281,10 +324,17 @@ async def test_hitl_context_routes_edit_memory_assembly_draft(tmp_path) -> None:
 
     assert result.materialized_payload is not None
     assert "ctxpress_memory_context" in str(result.materialized_payload)
+    assert len(result.materialized_payload["messages"]) < len(_context_body()["messages"])
     store.close()
 
 
+class _FailingRetrieval:
+    async def retrieve(self, **_kwargs):
+        raise AssertionError("manual HITL memory browser must not run query-time retrieval")
+
+
 async def _write_hitl_memory_fixture(sqlite, *, session_id: str) -> None:
+    from ctxpress.feedback.model import FactRecord
     from ctxpress.memory.embeddings import HashingEmbeddingProvider, make_embedding_record
     from ctxpress.memory.models import (
         BoundaryAnchor,
@@ -328,8 +378,20 @@ async def _write_hitl_memory_fixture(sqlite, *, session_id: str) -> None:
         request_id="req-hitl-memory-2",
         user_text="Continue auth work",
         assistant_text="Use the existing auth helper before adding regressions.",
+        tool_outline="tool_use Read src/auth.py\ntool_result existing auth helper",
         source_refs=("source:memory:hitl2",),
         content_hash="hash-hitl-memory-2",
+    )
+    turn3 = CanonicalTurn(
+        turn_id="turn-hitl-memory-3",
+        session_id=session_id,
+        turn_index=2,
+        timestamp=3.0,
+        request_id="req-hitl-memory-3",
+        user_text="Record retry policy constraints",
+        assistant_text="Retry policy should keep auth tests deterministic.",
+        source_refs=("source:memory:hitl3",),
+        content_hash="hash-hitl-memory-3",
     )
     raw_ref = RawEventContextRef(
         raw_context_ref_id="rawctx-hitl-memory",
@@ -338,8 +400,50 @@ async def _write_hitl_memory_fixture(sqlite, *, session_id: str) -> None:
         source_refs=("source:memory:hitl1", "source:memory:hitl2"),
         payload_refs=("payload:req-hitl-memory-1", "payload:req-hitl-memory-2"),
     )
+    raw_ref2 = RawEventContextRef(
+        raw_context_ref_id="rawctx-hitl-memory-2",
+        event_id="event-hitl-memory-2",
+        canonical_turn_ids=("turn-hitl-memory-3",),
+        source_refs=("source:memory:hitl3",),
+        payload_refs=("payload:req-hitl-memory-3",),
+    )
+    fact1 = FactRecord(
+        fact_id="fact-hitl-memory-1",
+        subject="auth",
+        verb="requires",
+        object="tests",
+        what="Auth changes require regression tests.",
+        fact_type="decision",
+        status="active",
+        source="llm",
+        confidence=0.9,
+        importance=0.8,
+        source_segment_id=None,
+        source_turn_ids=("turn-hitl-memory-1",),
+        source_refs=("source:memory:hitl1",),
+        content_hash="hash-fact-hitl-memory-1",
+        session_id=session_id,
+    )
+    fact2 = FactRecord(
+        fact_id="fact-hitl-memory-2",
+        subject="retry policy",
+        verb="should keep",
+        object="auth tests deterministic",
+        what="Retry policy should keep auth tests deterministic.",
+        fact_type="constraint",
+        status="active",
+        source="llm",
+        confidence=0.9,
+        importance=0.9,
+        source_segment_id=None,
+        source_turn_ids=("turn-hitl-memory-3",),
+        source_refs=("source:memory:hitl3",),
+        content_hash="hash-fact-hitl-memory-2",
+        session_id=session_id,
+    )
     sqlite.write_canonical_turn(turn1)
     sqlite.write_canonical_turn(turn2)
+    sqlite.write_canonical_turn(turn3)
     sqlite.write_embedding_record(summary_ref)
     sqlite.write_embedding_record(anchor_ref)
     sqlite.write_event_summary(
@@ -348,6 +452,13 @@ async def _write_hitl_memory_fixture(sqlite, *, session_id: str) -> None:
             event_id="event-hitl-memory",
             text="Remembered auth design: tests are required.",
             embedding_ref=summary_ref.embedding_ref,
+        )
+    )
+    sqlite.write_event_summary(
+        EventSummary(
+            summary_id="summary-hitl-memory-2",
+            event_id="event-hitl-memory-2",
+            text="Retry policy should keep auth tests deterministic.",
         )
     )
     sqlite.write_boundary_anchor(
@@ -359,7 +470,18 @@ async def _write_hitl_memory_fixture(sqlite, *, session_id: str) -> None:
             embedding_ref=anchor_ref.embedding_ref,
         )
     )
+    sqlite.write_boundary_anchor(
+        BoundaryAnchor(
+            boundary_anchor_id="anchor-hitl-memory-2",
+            from_event_id="event-hitl-memory",
+            to_event_id="event-hitl-memory-2",
+            text="Retry policy constraints",
+        )
+    )
     sqlite.write_raw_event_context_ref(raw_ref)
+    sqlite.write_raw_event_context_ref(raw_ref2)
+    sqlite.write_fact_record(fact1)
+    sqlite.write_fact_record(fact2)
     sqlite.write_memory_event(
         MemoryEvent(
             event_id="event-hitl-memory",
@@ -375,4 +497,20 @@ async def _write_hitl_memory_fixture(sqlite, *, session_id: str) -> None:
             raw_context_ref_id="rawctx-hitl-memory",
         ),
         turn_ids=("turn-hitl-memory-1", "turn-hitl-memory-2"),
+    )
+    sqlite.write_memory_event(
+        MemoryEvent(
+            event_id="event-hitl-memory-2",
+            session_id=session_id,
+            conversation_id=None,
+            event_index=1,
+            start_turn_id="turn-hitl-memory-3",
+            end_turn_id="turn-hitl-memory-3",
+            start_ts=3.0,
+            end_ts=3.0,
+            summary_id="summary-hitl-memory-2",
+            boundary_anchor_id="anchor-hitl-memory-2",
+            raw_context_ref_id="rawctx-hitl-memory-2",
+        ),
+        turn_ids=("turn-hitl-memory-3",),
     )

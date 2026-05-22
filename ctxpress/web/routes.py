@@ -422,6 +422,37 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
         draft = _hitl_context_saved_draft(app, request_id, config)
         return _hitl_context_ide_dto(app, store, config, review, draft)
 
+    @app.get("/_api/tui/hitl-context/{request_id}/events")
+    async def tui_hitl_context_events(
+        request_id: str,
+        cursor: str | None = None,
+        limit: int = 50,
+    ) -> dict:
+        review = _pending_review(app, request_id)
+        if review is None:
+            return JSONResponse({"error": "request not pending", "code": "not_pending"}, 404)
+        await _ensure_tui_semantic_enrichment(app, review)
+        await _ensure_hitl_memory_context(app, store, config, review)
+        return _hitl_memory_events_dto(
+            app,
+            store,
+            review,
+            cursor=cursor,
+            limit=limit,
+        )
+
+    @app.get("/_api/tui/hitl-context/{request_id}/events/{event_id}/cards")
+    async def tui_hitl_context_event_cards(request_id: str, event_id: str) -> dict:
+        review = _pending_review(app, request_id)
+        if review is None:
+            return JSONResponse({"error": "request not pending", "code": "not_pending"}, 404)
+        await _ensure_tui_semantic_enrichment(app, review)
+        await _ensure_hitl_memory_context(app, store, config, review)
+        try:
+            return _hitl_memory_event_cards_dto(app, store, config, review, event_id)
+        except KeyError:
+            return JSONResponse({"error": "memory event not found", "code": "event_not_found"}, 404)
+
     @app.post("/_api/tui/hitl-context/{request_id}/draft")
     async def tui_hitl_context_draft(request_id: str, body: dict):
         review = _pending_review(app, request_id)
@@ -3656,6 +3687,8 @@ async def _ensure_tui_semantic_enrichment(app, review) -> None:
 
 
 async def _ensure_hitl_memory_context(app, store, config: Config, review) -> bool:
+    if config.hitl.memory_builder_enabled:
+        return await _ensure_hitl_memory_browse_context(app, store, config, review)
     request_id = str(getattr(review, "request_id", "") or "")
     if not request_id or _hitl_memory_context(app, request_id) is not None:
         if request_id:
@@ -3786,6 +3819,100 @@ async def _ensure_hitl_memory_context(app, store, config: Config, review) -> boo
     return True
 
 
+async def _ensure_hitl_memory_browse_context(app, store, config: Config, review) -> bool:
+    request_id = str(getattr(review, "request_id", "") or "")
+    if not request_id:
+        return False
+    existing = _hitl_memory_context(app, request_id)
+    if existing is not None and getattr(existing, "source", "") == "browse":
+        _set_hitl_memory_index_state(
+            app,
+            request_id,
+            {
+                "state": "ready",
+                "reason": "memory_browse_context_ready",
+                "loaded_card_count": len(getattr(existing, "cards", ()) or ()),
+            },
+        )
+        return True
+
+    visible_turn_ids = _hitl_sync_visible_memory_history(app, store, config, review)
+    if not _hitl_memory_browse_available(config, store, review):
+        _set_hitl_memory_index_state(
+            app,
+            request_id,
+            {
+                "state": "unavailable",
+                "reason": _hitl_memory_browse_unavailable_reason(config, store, review),
+                "visible_turn_ids": list(visible_turn_ids),
+            },
+        )
+        return False
+
+    if hasattr(store, "flush"):
+        await asyncio.to_thread(store.flush)
+    ready_events = _hitl_ready_memory_events(store, review.session_id)
+    memory_scheduler = getattr(app.state, "memory_scheduler", None)
+    if (
+        not ready_events
+        and memory_scheduler is not None
+        and hasattr(memory_scheduler, "wait_idle")
+    ):
+        try:
+            await memory_scheduler.wait_idle(
+                review.session_id,
+                timeout_s=config.auto.memory_retrieval_timeout_s,
+            )
+        except Exception:
+            _log.warning("HITL memory browse wait failed for %s", request_id, exc_info=True)
+        ready_events = _hitl_ready_memory_events(store, review.session_id)
+
+    index_status = _hitl_memory_index_status_for_visible_history(
+        store=store,
+        session_id=review.session_id,
+        visible_turn_ids=visible_turn_ids,
+    )
+    if not ready_events:
+        state = _hitl_index_status_dict(index_status)
+        if state.get("state") == "ready":
+            state = {"state": "indexing", "reason": "memory_events_missing"}
+        _set_hitl_memory_index_state(
+            app,
+            request_id,
+            {**state, "visible_turn_ids": list(visible_turn_ids)},
+        )
+        return False
+
+    from ctxpress.assembly.hitl_adapter import HitlAssemblyContext
+
+    contexts = getattr(app.state, "hitl_memory_contexts", None)
+    if contexts is None:
+        contexts = {}
+        app.state.hitl_memory_contexts = contexts
+    cards = tuple(getattr(existing, "cards", ()) or ())
+    budget = _hitl_memory_builder_assembly_budget(app, config, review)
+    plan = _hitl_memory_browse_base_plan(request_id, cards, budget)
+    contexts[request_id] = HitlAssemblyContext(
+        candidate_set=_hitl_memory_browse_candidate_set(request_id, ready_events, cards),
+        base_plan=plan,
+        cards=cards,
+        source="browse",
+    )
+    _set_hitl_memory_index_state(
+        app,
+        request_id,
+        {
+            "state": "ready",
+            "reason": "memory_events_available",
+            "event_count": len(ready_events),
+            "loaded_card_count": len(cards),
+            "visible_turn_ids": list(visible_turn_ids),
+            "catch_up": _hitl_index_status_dict(index_status),
+        },
+    )
+    return True
+
+
 def _hitl_memory_context(app, request_id: str):
     contexts = getattr(app.state, "hitl_memory_contexts", None)
     if not isinstance(contexts, dict):
@@ -3819,6 +3946,47 @@ def _hitl_memory_unavailable_reason(config: Config, store, memory_retrieval, rev
     missing = [
         method
         for method in ("list_canonical_turns", "list_memory_events")
+        if not hasattr(store, method)
+    ]
+    return "store_missing_" + "_".join(missing) if missing else "unknown"
+
+
+def _hitl_memory_browse_available(config: Config, store, review) -> bool:
+    return bool(
+        config.memory.enabled
+        and store is not None
+        and getattr(review, "raw_body", None) is not None
+        and all(
+            hasattr(store, method)
+            for method in (
+                "get_canonical_turn",
+                "list_memory_events",
+                "list_memory_event_turn_ids",
+                "get_memory_event",
+                "get_event_summary",
+                "get_raw_event_context_ref",
+            )
+        )
+    )
+
+
+def _hitl_memory_browse_unavailable_reason(config: Config, store, review) -> str:
+    if not config.memory.enabled:
+        return "memory_disabled"
+    if store is None:
+        return "store_missing"
+    if getattr(review, "raw_body", None) is None:
+        return "raw_body_missing"
+    missing = [
+        method
+        for method in (
+            "get_canonical_turn",
+            "list_memory_events",
+            "list_memory_event_turn_ids",
+            "get_memory_event",
+            "get_event_summary",
+            "get_raw_event_context_ref",
+        )
         if not hasattr(store, method)
     ]
     return "store_missing_" + "_".join(missing) if missing else "unknown"
@@ -3949,6 +4117,91 @@ def _hitl_memory_minimum_index_ready(store, session_id: str) -> bool:
     return False
 
 
+def _hitl_ready_memory_events(store, session_id: str) -> tuple[object, ...]:
+    if store is None or not hasattr(store, "list_memory_events"):
+        return ()
+    events = [
+        event
+        for event in store.list_memory_events(session_id)
+        if getattr(event, "lifecycle_state", "active") == "active"
+    ]
+    return tuple(event for event in events if _hitl_memory_event_index_state(store, event) == "ready")
+
+
+def _hitl_memory_event_index_state(store, event) -> str:
+    if getattr(event, "lifecycle_state", "active") != "active":
+        return "unavailable"
+    summary_id = getattr(event, "summary_id", None)
+    raw_ref_id = getattr(event, "raw_context_ref_id", None)
+    if not summary_id or not raw_ref_id:
+        return "indexing"
+    if hasattr(store, "get_event_summary") and store.get_event_summary(summary_id) is None:
+        return "indexing"
+    if hasattr(store, "get_raw_event_context_ref") and store.get_raw_event_context_ref(raw_ref_id) is None:
+        return "indexing"
+    boundary_anchor_id = getattr(event, "boundary_anchor_id", None)
+    if (
+        boundary_anchor_id
+        and hasattr(store, "get_boundary_anchor")
+        and store.get_boundary_anchor(boundary_anchor_id) is None
+    ):
+        return "indexing"
+    return "ready"
+
+
+def _hitl_memory_browse_base_plan(request_id: str, cards: tuple, budget):
+    from ctxpress.assembly.models import AssemblyItem, AssemblyPlan
+
+    items = tuple(
+        AssemblyItem(
+            card_id=card.card_id,
+            card_kind=card.card_kind,
+            depth="omit",
+            placement="omit",
+            token_cost=0,
+            reason="available for manual HITL selection",
+            source_refs=card.source_refs,
+            origin_event_id=card.origin_event_id,
+        )
+        for card in cards
+    )
+    return AssemblyPlan(
+        plan_id=f"plan:hitl_browse:{request_id}",
+        request_id=request_id,
+        mode="hitl",
+        items=items,
+        budget=budget,
+        materialization_policy={"source": "hitl_memory_browse"},
+    )
+
+
+def _hitl_memory_browse_candidate_set(request_id: str, events: tuple, cards: tuple):
+    from ctxpress.retrieval.models import CandidateSet, RetrievedMemoryEvent
+
+    retrieved_events = tuple(
+        RetrievedMemoryEvent(
+            event_id=str(getattr(event, "event_id", "")),
+            rank=index,
+            event_score=_hitl_browse_score(index, 0),
+            score_boundary=0.0,
+            score_summary=0.0,
+        )
+        for index, event in enumerate(events, start=1)
+    )
+    return CandidateSet(
+        request_id=request_id,
+        query_text_hash="hitl_browse",
+        query_embedding_model="none",
+        retrieved_events=retrieved_events,
+        candidate_cards=tuple(card.as_dict() for card in cards),
+        metadata={"source": "hitl_memory_browse"},
+    )
+
+
+def _hitl_browse_score(event_index: int, turn_index: int) -> float:
+    return max(0.0, 1.0 - (event_index * 0.0001) - (turn_index * 0.000001))
+
+
 def _hitl_current_user_query_text(review) -> str:
     from ctxpress.memory.canonical_turns import canonical_turn_from_request
 
@@ -3998,6 +4251,41 @@ def _hitl_memory_assembly_budget(app, config: Config, review):
         reserved_provider_tokens=reserved_provider,
         reserved_current_user_tokens=reserved_current,
         reserved_recent_context_tokens=reserved_recent,
+        safety_margin_tokens=safety,
+    )
+
+
+def _hitl_memory_builder_assembly_budget(app, config: Config, review):
+    from ctxpress.assembly.models import AssemblyBudget
+    from ctxpress.proxy.formats import get_format
+
+    analyzer = getattr(app.state, "analyzer", None)
+    fmt = get_format(review.format)
+    analysis = None
+    if analyzer is not None and fmt is not None and isinstance(review.raw_body, dict):
+        try:
+            analysis = analyzer.analyze(review.raw_body, fmt)
+        except Exception:
+            _log.warning(
+                "failed to analyze HITL memory builder payload for %s",
+                review.request_id,
+                exc_info=True,
+            )
+    safety = config.auto.memory_assembly_safety_margin_tokens
+    context_window = config.context_window.default
+    if analysis is None:
+        reserved_provider = 0
+        reserved_current = sum(int(getattr(atom, "tokens", 0) or 0) for atom in review.atoms[-1:])
+        base_window = context_window or sum(int(getattr(atom, "tokens", 0) or 0) for atom in review.atoms)
+    else:
+        reserved_provider = analysis.system_tokens + analysis.tool_definitions_tokens
+        reserved_current = analysis.current_message_tokens
+        base_window = context_window or analysis.total_tokens + config.auto.memory_assembly_max_tokens
+    return AssemblyBudget(
+        context_window=base_window,
+        reserved_provider_tokens=reserved_provider,
+        reserved_current_user_tokens=reserved_current,
+        reserved_recent_context_tokens=0,
         safety_margin_tokens=safety,
     )
 
@@ -4126,6 +4414,238 @@ def _hitl_context_save_draft(app, draft) -> None:
     drafts[draft.request_id] = draft
 
 
+def _hitl_memory_events_dto(
+    app,
+    store,
+    review,
+    *,
+    cursor: str | None,
+    limit: int,
+) -> dict:
+    limit = max(1, min(100, int(limit or 50)))
+    start = _safe_int(cursor, 0)
+    stored_events = (
+        store.list_memory_events(review.session_id)
+        if store is not None and hasattr(store, "list_memory_events")
+        else []
+    )
+    events = [
+        event
+        for event in stored_events
+        if getattr(event, "lifecycle_state", "active") == "active"
+    ]
+    page = events[start : start + limit]
+    next_cursor = str(start + limit) if start + limit < len(events) else None
+    return {
+        "request_id": review.request_id,
+        "index_state": _hitl_memory_index_state(app, review.request_id),
+        "events": [_hitl_memory_event_row(store, event) for event in page],
+        "next_cursor": next_cursor,
+    }
+
+
+def _hitl_memory_event_cards_dto(app, store, config: Config, review, event_id: str) -> dict:
+    event = store.get_memory_event(event_id) if store is not None else None
+    if event is None or getattr(event, "session_id", None) != review.session_id:
+        raise KeyError(event_id)
+    cards = _hitl_project_memory_event_cards(store, event)
+    _hitl_cache_memory_event_cards(app, store, config, review, cards)
+    from ctxpress.assembly.projection import projected_cards_to_context_cards
+    from ctxpress.hitl.cards import collections_from_context_cards
+
+    context_cards = projected_cards_to_context_cards(cards)
+    return {
+        "request_id": review.request_id,
+        "event_id": event_id,
+        "index_state": _hitl_memory_event_index_state(store, event),
+        "card_collections": [
+            collection.as_dict() for collection in collections_from_context_cards(context_cards)
+        ],
+        "cards": [card.as_dict() for card in context_cards],
+        "cards_by_family": _hitl_cards_by_family(context_cards),
+    }
+
+
+def _hitl_memory_event_row(store, event) -> dict:
+    raw_ref = _hitl_event_raw_ref(store, event)
+    turn_ids = (
+        raw_ref.canonical_turn_ids
+        if raw_ref is not None
+        else tuple(store.list_memory_event_turn_ids(event.event_id))
+        if hasattr(store, "list_memory_event_turn_ids")
+        else ()
+    )
+    source_refs = raw_ref.source_refs if raw_ref is not None else ()
+    turns = tuple(
+        turn
+        for turn_id in turn_ids
+        for turn in (store.get_canonical_turn(turn_id),)
+        if turn is not None
+    )
+    return {
+        "event_id": str(getattr(event, "event_id", "")),
+        "summary": _hitl_event_summary_text(store, event, turns),
+        "turn_count": len(turn_ids),
+        "fact_count": _hitl_event_fact_count(store, event, turn_ids, source_refs),
+        "tool_count": sum(1 for turn in turns if str(getattr(turn, "tool_outline", "")).strip()),
+        "source_span_count": len(source_refs),
+        "index_state": _hitl_memory_event_index_state(store, event),
+    }
+
+
+def _hitl_project_memory_event_cards(store, event) -> tuple:
+    from ctxpress.assembly.projection import CardProjectionService
+    from ctxpress.retrieval.models import RetrievedCanonicalTurn, RetrievedMemoryEvent
+
+    raw_ref = _hitl_event_raw_ref(store, event)
+    turn_ids = raw_ref.canonical_turn_ids if raw_ref is not None else ()
+    event_rank = max(1, int(getattr(event, "event_index", 0) or 0) + 1)
+    retrieved_event = RetrievedMemoryEvent(
+        event_id=event.event_id,
+        rank=event_rank,
+        event_score=_hitl_browse_score(event_rank, 0),
+        score_boundary=0.0,
+        score_summary=0.0,
+    )
+    retrieved_turns = tuple(
+        RetrievedCanonicalTurn(
+            turn_id=turn_id,
+            event_id=event.event_id,
+            rank=rank,
+            turn_score=_hitl_browse_score(event_rank, rank),
+            parent_event_score=retrieved_event.event_score,
+            semantic_score=0.0,
+            lexical_score=0.0,
+            evidence_score=0.0,
+            score_breakdown={"source": "hitl_memory_browse"},
+        )
+        for rank, turn_id in enumerate(turn_ids, start=1)
+    )
+    cards = CardProjectionService(store).project_retrieved_turns(
+        (retrieved_event,),
+        retrieved_turns,
+    )
+    return tuple(card for card in cards if card.card_kind != "event")
+
+
+def _hitl_cache_memory_event_cards(app, store, config: Config, review, cards: tuple) -> None:
+    from ctxpress.assembly.hitl_adapter import HitlAssemblyContext
+
+    request_id = review.request_id
+    contexts = getattr(app.state, "hitl_memory_contexts", None)
+    if contexts is None:
+        contexts = {}
+        app.state.hitl_memory_contexts = contexts
+    existing = contexts.get(request_id)
+    existing_cards = tuple(getattr(existing, "cards", ()) or ())
+    by_id = {card.card_id: card for card in existing_cards}
+    for card in cards:
+        by_id[card.card_id] = card
+    merged = tuple(
+        sorted(
+            by_id.values(),
+            key=lambda card: (
+                -float(getattr(card, "retrieval_score", 0.0) or 0.0),
+                _hitl_card_family_rank(getattr(card, "card_kind", "")),
+                getattr(card, "card_id", ""),
+            ),
+        )
+    )
+    events = _hitl_ready_memory_events(store, review.session_id)
+    plan = _hitl_memory_browse_base_plan(
+        request_id,
+        merged,
+        _hitl_memory_builder_assembly_budget(app, config, review),
+    )
+    contexts[request_id] = HitlAssemblyContext(
+        candidate_set=_hitl_memory_browse_candidate_set(request_id, events, merged),
+        base_plan=plan,
+        cards=merged,
+        source="browse",
+    )
+
+
+def _hitl_cards_by_family(cards: tuple) -> dict[str, list[str]]:
+    result = {"turn_summary": [], "fact": [], "tool_evidence": [], "source_span": []}
+    for card in cards:
+        family = _hitl_card_family(card)
+        if family in result:
+            result[family].append(card.card_id)
+    return result
+
+
+def _hitl_card_family(card) -> str:
+    logical = card.metadata.get("provenance", {}).get("logical_kind")
+    if logical == "turn_summary":
+        return "turn_summary"
+    projected = card.metadata.get("projected_card_kind") or card.kind
+    if projected == "turn":
+        return "turn_summary"
+    return str(projected)
+
+
+def _hitl_card_family_rank(kind: str) -> int:
+    return {"turn": 0, "fact": 1, "tool_evidence": 2, "source_span": 3}.get(kind, 99)
+
+
+def _hitl_event_summary_text(store, event, turns: tuple) -> str:
+    summary_id = getattr(event, "summary_id", None)
+    if summary_id and hasattr(store, "get_event_summary"):
+        summary = store.get_event_summary(summary_id)
+        text = str(getattr(summary, "text", "") or "").strip()
+        if text:
+            return _clip_text(text, 300)
+    preview = " ".join(
+        part
+        for turn in turns[:2]
+        for part in (getattr(turn, "user_text", ""), getattr(turn, "assistant_text", ""))
+        if part
+    )
+    return _clip_text(preview or f"MemoryEvent {getattr(event, 'event_index', '')}", 300)
+
+
+def _hitl_event_raw_ref(store, event):
+    raw_ref_id = getattr(event, "raw_context_ref_id", None)
+    if not raw_ref_id or not hasattr(store, "get_raw_event_context_ref"):
+        return None
+    return store.get_raw_event_context_ref(raw_ref_id)
+
+
+def _hitl_event_fact_count(store, event, turn_ids: tuple[str, ...], source_refs: tuple[str, ...]) -> int:
+    if not hasattr(store, "list_fact_records"):
+        return 0
+    turn_set = set(turn_ids)
+    source_set = set(source_refs)
+    count = 0
+    for fact in store.list_fact_records(session_id=getattr(event, "session_id", "")) or []:
+        if getattr(fact, "status", "") not in {"active", "candidate", "conflict"}:
+            continue
+        if getattr(event, "conversation_id", None) and getattr(fact, "conversation_id", None) not in {
+            getattr(event, "conversation_id", None),
+            None,
+        }:
+            continue
+        if turn_set & set(getattr(fact, "source_turn_ids", ()) or ()) or source_set & set(
+            getattr(fact, "source_refs", ()) or ()
+        ):
+            count += 1
+    return count
+
+
+def _safe_int(value: object, default: int = 0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _clip_text(value: str, limit: int) -> str:
+    value = " ".join(str(value or "").split())
+    if len(value) <= limit:
+        return value
+    return value[: limit - 1].rstrip() + "..."
+
+
 def _hitl_context_draft_from_body(app, request_id: str, body: dict, config: Config):
     from ctxpress.hitl.model import DraftSelection, LogicalContextDraft
 
@@ -4185,6 +4705,10 @@ def _compile_hitl_context(app, store, config: Config, review, draft):
             draft=draft,
             counter=counter,
             store=store,
+            materialization_strategy="replacement"
+            if getattr(memory_context, "source", "") == "browse"
+            else "manifest",
+            mandatory_policy={"recent_complete_turns": 0},
         )
     cards = _hitl_context_cards(app, store, config, review, draft, counter)
     return compile_logical_draft(

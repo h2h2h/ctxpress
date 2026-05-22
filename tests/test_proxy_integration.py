@@ -676,7 +676,7 @@ def test_threshold_trigger_holds_without_manual_latch(upstream_recorder):
             default=10,
             per_model_prefix={"claude-sonnet-4": 10},
         ),
-        hitl=HitlConfig(enabled=True, hold_timeout_seconds=3),
+        hitl=HitlConfig(enabled=True, manual_only=False, hold_timeout_seconds=3),
     )
     app = create_app(cfg, bus)
     server = _ServerThread(app, cfg.listen.host, cfg.listen.port)
@@ -716,6 +716,48 @@ def test_threshold_trigger_holds_without_manual_latch(upstream_recorder):
         assert release_r.status_code == 200
         t_done.wait(timeout=5.0)
         assert rec.bodies, "request should resume after threshold-triggered hold"
+    finally:
+        server.stop()
+        server.join(timeout=5.0)
+
+
+def test_manual_only_hitl_skips_threshold_hold(upstream_recorder):
+    rec, upstream_url = upstream_recorder
+    bus = EventBus()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=_free_port()),
+        upstream=UpstreamConfig(url=upstream_url),
+        context_window=ContextWindowConfig(
+            default=10,
+            per_model_prefix={"claude-sonnet-4": 10},
+        ),
+        hitl=HitlConfig(enabled=True, hold_timeout_seconds=3),
+    )
+    app = create_app(cfg, bus)
+    server = _ServerThread(app, cfg.listen.host, cfg.listen.port)
+    server.start()
+    _wait_for_port(cfg.listen.host, cfg.listen.port)
+
+    try:
+        proxy_url = f"http://{cfg.listen.host}:{cfg.listen.port}"
+        body = _anthropic_request_body(
+            [
+                {"role": "assistant", "content": "older assistant context " * 20},
+                {"role": "user", "content": "older user context " * 20},
+            ]
+        )
+
+        response = httpx.post(
+            proxy_url + "/v1/messages",
+            content=body,
+            headers={"content-type": "application/json"},
+            timeout=10.0,
+        )
+
+        assert response.status_code == 200
+        assert rec.bodies[-1] == body
+        pending = httpx.get(proxy_url + "/_api/hitl/pending", timeout=5.0).json()["pending"]
+        assert pending == []
     finally:
         server.stop()
         server.join(timeout=5.0)

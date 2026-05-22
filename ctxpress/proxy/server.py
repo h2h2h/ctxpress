@@ -366,7 +366,7 @@ async def _dispatch(
             latch is not None and _manual_hold_eligible(parsed, fmt) and latch.consume() is not None
         )
         threshold_hold = False
-        if context_window > 0:
+        if context_window > 0 and not config.hitl.manual_only:
             usage_ratio = analysis.total_tokens / context_window
             threshold_hold = usage_ratio >= config.hitl.trigger.threshold
         should_hold = manual_hold or threshold_hold

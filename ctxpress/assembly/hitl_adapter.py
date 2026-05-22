@@ -15,6 +15,7 @@ from ctxpress.assembly.models import (
     ProjectedCard,
 )
 from ctxpress.assembly.projection import projected_cards_to_context_cards
+from ctxpress.assembly.replacement import materialize_replacement_assembly_plan
 from ctxpress.blocks.model import Atom
 from ctxpress.hitl.cards import ContextCards, collections_from_context_cards
 from ctxpress.hitl.model import (
@@ -34,6 +35,7 @@ class HitlAssemblyContext:
     candidate_set: object
     base_plan: AssemblyPlan
     cards: tuple[ProjectedCard, ...]
+    source: str = "retrieval"
 
 
 def logical_draft_from_assembly_plan(
@@ -142,14 +144,8 @@ def patch_assembly_plan_from_logical_draft(
             continue
         depth = _depth_from_selection(selection, card)
         cost = _token_cost(card, depth)
-        if depth != "omit" and cost > remaining:
-            depth = "omit"
-            cost = 0
-            reason = "omitted because HITL-selected depth exceeds remaining budget"
-            decision = "omitted_budget"
-        else:
-            reason = f"selected by HITL draft as {depth}"
-            decision = "selected"
+        reason = f"selected by HITL draft as {depth}"
+        decision = "selected_over_budget" if depth != "omit" and cost > remaining else "selected"
         before = remaining
         remaining = max(0, remaining - cost)
         item = _item(card, depth, cost, _placement(card, depth), reason)
@@ -188,24 +184,63 @@ def compile_memory_hitl_draft(
     draft: LogicalContextDraft,
     counter: TokenCounter,
     store,
+    materialization_strategy: str = "manifest",
+    mandatory_policy: dict[str, object] | None = None,
 ) -> CompileResult:
-    plan = patch_assembly_plan_from_logical_draft(base_plan, cards, draft)
-    try:
-        materialized = materialize_memory_assembly_plan(
-            raw_payload=raw_payload,
-            provider_format=provider_format,
-            model=model,
-            atoms=atoms,
-            plan=plan,
-            cards=cards,
-            counter=counter,
-            store=store,
+    card_by_id = {card.card_id: card for card in cards}
+    missing = tuple(
+        selection.card_id
+        for selection in draft.selections
+        if selection.action != "remove" and selection.card_id not in card_by_id
+    )
+    if missing:
+        return _compile_error(
+            base_plan,
+            "unknown selected memory cards: " + ", ".join(missing),
+            code="unknown_card",
+            card_id=missing[0],
         )
+
+    plan = patch_assembly_plan_from_logical_draft(base_plan, cards, draft)
+    selected_tokens = sum(item.token_cost for item in plan.items if item.depth != "omit")
+    overflow_tokens = max(0, selected_tokens - plan.budget.available_tokens)
+    if overflow_tokens > 0:
+        return _compile_error(
+            plan,
+            "HITL-selected memory cards exceed the available assembly budget.",
+            code="context_window_exceeded",
+            selected_tokens=selected_tokens,
+            overflow_tokens=overflow_tokens,
+        )
+
+    try:
+        if materialization_strategy == "replacement":
+            materialized = materialize_replacement_assembly_plan(
+                raw_payload=raw_payload,
+                provider_format=provider_format,
+                model=model,
+                atoms=atoms,
+                plan=plan,
+                cards=cards,
+                counter=counter,
+                store=store,
+                mandatory_policy=mandatory_policy,
+            )
+        else:
+            materialized = materialize_memory_assembly_plan(
+                raw_payload=raw_payload,
+                provider_format=provider_format,
+                model=model,
+                atoms=atoms,
+                plan=plan,
+                cards=cards,
+                counter=counter,
+                store=store,
+            )
     except ValueError as exc:
-        return _compile_error(plan, str(exc))
+        return _compile_error(plan, str(exc), selected_tokens=selected_tokens)
 
     manifest = materialized.manifest_plan
-    selected_tokens = sum(item.token_cost for item in plan.items if item.depth != "omit")
     return CompileResult(
         status="ok",
         logical_plan_id=draft.draft_id,
@@ -231,7 +266,9 @@ def compile_memory_hitl_draft(
         },
         physical_timeline=(
             PhysicalTimelineEntry(
-                label="base physical payload",
+                label="replacement physical payload"
+                if materialization_strategy == "replacement"
+                else "base physical payload",
                 placement="chronological",
                 token_estimate=max(0, materialized.materialized_payload.token_estimate - selected_tokens),
             ),
@@ -256,28 +293,37 @@ def compile_memory_hitl_draft(
         },
     )
 
-
-def _compile_error(plan: AssemblyPlan, message: str) -> CompileResult:
+def _compile_error(
+    plan: AssemblyPlan,
+    message: str,
+    *,
+    code: str = "memory_hitl_compile_failed",
+    card_id: str | None = None,
+    selected_tokens: int = 0,
+    overflow_tokens: int = 0,
+) -> CompileResult:
     return CompileResult(
         status="error",
         logical_plan_id=plan.plan_id,
         physical_plan_id=f"physical:{plan.plan_id}",
         materialized_payload_id=None,
-        token_summary={"compiled_tokens": 0, "selected_context_tokens": 0},
+        token_summary={"compiled_tokens": 0, "selected_context_tokens": selected_tokens},
         budget_estimate=BudgetEstimate(
             target_tokens=plan.budget.context_window,
             minimum_safe_tokens=0,
-            selected_context_tokens=0,
-            remaining_tokens=plan.budget.available_tokens,
-            overflow_tokens=0,
+            selected_context_tokens=selected_tokens,
+            remaining_tokens=max(0, plan.budget.available_tokens - selected_tokens),
+            overflow_tokens=overflow_tokens,
             estimate_state="compiled",
         ),
         cache_impact={"strategy": "cache_safe", "risk": "unknown"},
+        card_results=tuple(_card_result(item) for item in plan.items),
         hints=(
             CompilerHint(
-                code="memory_hitl_compile_failed",
+                code=code,
                 severity="error",
                 message=message,
+                card_id=card_id,
             ),
         ),
     )
