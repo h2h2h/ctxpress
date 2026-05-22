@@ -118,3 +118,32 @@ def test_assembly_models_keep_card_depth_and_budget_separate_from_retrieval() ->
     assert budget.available_tokens == 650
     assert plan.as_dict()["items"][0]["depth"] == "full"
     assert plan.as_dict()["decision_trace"][0]["attempted_depth"] == "full"
+
+
+def test_new_phase_zero_card_kinds_are_json_ready() -> None:
+    turn_card = ProjectedCard(
+        card_id="turn:event-1:turn-1",
+        card_kind="turn",
+        origin_event_id="event-1",
+        title="Turn 1 summary",
+        preview_text="Discussed memory retrieval.",
+        available_depths=("summary", "stub", "omit"),
+        token_cost_by_depth={"summary": 18, "stub": 4, "omit": 0},
+        retrieval_score=0.88,
+        provenance={"logical_kind": "turn_summary"},
+    )
+    tool_card = ProjectedCard(
+        card_id="tool_evidence:event-1:turn-1:read",
+        card_kind="tool_evidence",
+        origin_event_id="event-1",
+        title="read_file evidence",
+        preview_text="read_file src/auth.py",
+        available_depths=("summary", "full", "stub", "omit"),
+        token_cost_by_depth={"summary": 12, "full": 48, "stub": 4, "omit": 0},
+        retrieval_score=0.77,
+    )
+
+    assert turn_card.as_dict()["card_kind"] == "turn"
+    assert turn_card.as_dict()["provenance"] == {"logical_kind": "turn_summary"}
+    assert tool_card.as_dict()["card_kind"] == "tool_evidence"
+    assert tool_card.as_dict()["available_depths"] == ["summary", "full", "stub", "omit"]

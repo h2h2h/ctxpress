@@ -198,7 +198,7 @@ def _manifest_sections(
 def _section_key(kind: str) -> Literal["facts", "summaries", "tools", "sources"]:
     if kind == "fact":
         return "facts"
-    if kind == "tool_cluster":
+    if kind in {"tool_cluster", "tool_evidence"}:
         return "tools"
     if kind == "source_span":
         return "sources"
@@ -215,7 +215,7 @@ def _text_for_depth(card: ProjectedCard, depth: CardDepth, store) -> str:
         return ""
     if card.card_kind == "fact":
         return card.preview_text
-    if card.card_kind == "tool_cluster":
+    if card.card_kind in {"tool_cluster", "tool_evidence"}:
         return _tool_cluster_text(card, store) or card.preview_text
     if card.card_kind == "source_span":
         return card.preview_text

@@ -22,8 +22,10 @@ if TYPE_CHECKING:
 
 _KIND_ORDER = {
     "event": 0,
+    "turn": 0,
     "fact": 1,
     "tool_cluster": 2,
+    "tool_evidence": 2,
     "source_span": 3,
     "segment": 4,
     "atom": 5,
@@ -279,7 +281,7 @@ def projected_card_to_context_card(
             "origin_event_id": card.origin_event_id,
         },
         summary_status=str(card.provenance.get("summary_status") or "")
-        if card.card_kind in {"event", "segment"}
+        if card.card_kind in {"event", "turn", "segment"}
         else None,
         representation_options=_representation_options(card),
         metadata={
@@ -352,14 +354,16 @@ def _hitl_kind(kind: CardKind):
 def _collection_id(kind: str) -> str:
     return {
         "fact": "facts",
+        "turn": "summaries",
         "segment": "summaries",
         "tool_cluster": "tools",
+        "tool_evidence": "tools",
         "source_span": "sources",
     }[kind]
 
 
 def _representation_options(card: ProjectedCard) -> tuple[str, ...]:
-    if card.card_kind in {"event", "segment", "atom"}:
+    if card.card_kind in {"event", "turn", "segment", "atom"}:
         options = []
         if "summary" in card.available_depths:
             options.append("summary")

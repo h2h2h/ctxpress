@@ -122,10 +122,22 @@ class TestAutoConfigValidation:
         cfg = AutoConfig()
         assert cfg.allow_l2_summary is False
         assert cfg.l2_timeout_s == 3.0
+        assert cfg.assembly_threshold == 0.50
+        assert cfg.replacement_assembly_enabled is False
+        assert cfg.internal_detail_tools_enabled is False
+        assert cfg.detail_tool_turn_list_threshold == 80
 
     def test_l2_timeout_must_be_positive(self) -> None:
         with pytest.raises(ValidationError):
             AutoConfig(l2_timeout_s=0.0)
+
+    def test_context_assembly_values_are_validated(self) -> None:
+        with pytest.raises(ValidationError):
+            AutoConfig(assembly_threshold=0.0)
+        with pytest.raises(ValidationError):
+            AutoConfig(assembly_threshold=1.5)
+        with pytest.raises(ValidationError):
+            AutoConfig(detail_tool_turn_list_threshold=0)
 
     def test_memory_auto_policy_values_are_validated(self) -> None:
         with pytest.raises(ValidationError):
@@ -253,6 +265,15 @@ class TestMemoryConfigValidation:
             MemoryRetrievalConfig(expansion_window=-1)
         with pytest.raises(ValidationError):
             MemoryRetrievalConfig(fusion_alpha=1.5)
+        with pytest.raises(ValidationError):
+            MemoryRetrievalConfig(turn_top_k=0)
+        with pytest.raises(ValidationError):
+            MemoryRetrievalConfig(rrf_k=0)
+
+        cfg = MemoryRetrievalConfig(turn_rerank_enabled=True, turn_top_k=24, rrf_k=50)
+        assert cfg.turn_rerank_enabled is True
+        assert cfg.turn_top_k == 24
+        assert cfg.rrf_k == 50
 
 
 class TestHitlConfigValidation:
@@ -275,10 +296,14 @@ class TestHitlConfigValidation:
     def test_valid_hitl_config(self) -> None:
         cfg = HitlConfig(
             trigger=HitlTriggerConfig(threshold=0.75),
+            manual_only=True,
+            memory_builder_enabled=True,
             hold_timeout_seconds=120,
             ping_interval_seconds=15,
         )
         assert cfg.trigger.threshold == 0.75
+        assert cfg.manual_only is True
+        assert cfg.memory_builder_enabled is True
         assert cfg.hold_timeout_seconds == 120
         assert cfg.ping_interval_seconds == 15
 
@@ -363,6 +388,9 @@ class TestConfigFromYaml:
             "    expansion_window: 2\n"
             "    fusion_alpha: 0.6\n"
             "    event_top_k: 6\n"
+            "    turn_rerank_enabled: true\n"
+            "    turn_top_k: 12\n"
+            "    rrf_k: 50\n"
         )
         cfg = load_config(p)
         validate_persistence_gate(cfg)
@@ -371,6 +399,9 @@ class TestConfigFromYaml:
         assert cfg.memory.embedding.provider == "sentence-transformers"
         assert cfg.memory.embedding.device == "mps"
         assert cfg.memory.retrieval.anchor_top_k == 8
+        assert cfg.memory.retrieval.turn_rerank_enabled is True
+        assert cfg.memory.retrieval.turn_top_k == 12
+        assert cfg.memory.retrieval.rrf_k == 50
 
     def test_load_auto_l2_yaml(self, tmp_path) -> None:
         from ctxpress.config import load_config
@@ -382,12 +413,20 @@ class TestConfigFromYaml:
             "  l2_timeout_s: 1.5\n"
             "  memory_retrieval_timeout_s: 0.5\n"
             "  memory_assembly_max_tokens: 2048\n"
+            "  assembly_threshold: 0.55\n"
+            "  replacement_assembly_enabled: true\n"
+            "  internal_detail_tools_enabled: true\n"
+            "  detail_tool_turn_list_threshold: 40\n"
         )
         cfg = load_config(p)
         assert cfg.auto.allow_l2_summary is True
         assert cfg.auto.l2_timeout_s == 1.5
         assert cfg.auto.memory_retrieval_timeout_s == 0.5
         assert cfg.auto.memory_assembly_max_tokens == 2048
+        assert cfg.auto.assembly_threshold == 0.55
+        assert cfg.auto.replacement_assembly_enabled is True
+        assert cfg.auto.internal_detail_tools_enabled is True
+        assert cfg.auto.detail_tool_turn_list_threshold == 40
 
     def test_load_logging_yaml(self, tmp_path) -> None:
         from ctxpress.config import load_config

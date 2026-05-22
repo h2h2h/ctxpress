@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from ctxpress.assembly.models import ProjectedCard
 from ctxpress.assembly.projection import CardProjectionService, projected_card_to_context_card
 from ctxpress.feedback.model import FactRecord
 from ctxpress.memory.models import (
@@ -122,6 +123,41 @@ def test_projected_card_adapter_is_compatible_with_hitl_context_card(store: Sqli
     assert dto.metadata["origin_event_id"] == "event-1"
     assert dto.metadata["available_depths"] == ["full", "summary", "preview", "stub", "omit"]
     assert dto.retrieval["score"] == pytest.approx(0.91)
+
+
+def test_projected_card_adapter_handles_phase_zero_card_kinds() -> None:
+    turn = projected_card_to_context_card(
+        ProjectedCard(
+            card_id="turn:event-1:turn-1",
+            card_kind="turn",
+            origin_event_id="event-1",
+            title="Turn 1 summary",
+            preview_text="Discussed memory retrieval.",
+            available_depths=("summary", "stub", "omit"),
+            token_cost_by_depth={"summary": 18, "stub": 4, "omit": 0},
+            retrieval_score=0.88,
+            provenance={"logical_kind": "turn_summary"},
+        )
+    )
+    tool = projected_card_to_context_card(
+        ProjectedCard(
+            card_id="tool_evidence:event-1:turn-1:read",
+            card_kind="tool_evidence",
+            origin_event_id="event-1",
+            title="read_file evidence",
+            preview_text="read_file src/auth.py",
+            available_depths=("summary", "full", "stub", "omit"),
+            token_cost_by_depth={"summary": 12, "full": 48, "stub": 4, "omit": 0},
+            retrieval_score=0.77,
+        )
+    )
+
+    assert turn.kind == "turn"
+    assert turn.collection_id == "summaries"
+    assert turn.representation_options == ("summary", "remove")
+    assert tool.kind == "tool_evidence"
+    assert tool.collection_id == "tools"
+    assert tool.representation_options == ("add", "remove")
 
 
 def test_source_span_cards_require_recoverable_source_refs(store: SqliteStore) -> None:

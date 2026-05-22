@@ -216,12 +216,15 @@ class MemoryRetrievalConfig(BaseModel):
     expansion_window: int = 3
     fusion_alpha: float = 0.70
     event_top_k: int = 10
+    turn_rerank_enabled: bool = False
+    turn_top_k: int = 40
+    rrf_k: int = 60
 
-    @field_validator("anchor_top_k", "event_top_k")
+    @field_validator("anchor_top_k", "event_top_k", "turn_top_k", "rrf_k")
     @classmethod
     def _positive_top_k(cls, v: int) -> int:
         if v <= 0:
-            raise ValueError(f"top_k values must be positive, got {v}")
+            raise ValueError(f"retrieval positive integer values must be positive, got {v}")
         return v
 
     @field_validator("expansion_window")
@@ -263,16 +266,20 @@ class AutoConfig(BaseModel):
     enabled: bool = False
     threshold_soft: float = 0.70
     threshold_hard: float = 0.85
+    assembly_threshold: float = 0.50
     allow_l2_summary: bool = False
     l2_timeout_s: float = 3.0
     memory_retrieval_enabled: bool = True
     memory_retrieval_timeout_s: float = 3.0
     memory_assembly_max_tokens: int = 8192
     memory_assembly_safety_margin_tokens: int = 1024
+    replacement_assembly_enabled: bool = False
+    internal_detail_tools_enabled: bool = False
+    detail_tool_turn_list_threshold: int = 80
     # Backward-compatible spelling from early Phase 3 architecture notes.
     use_llm_summary: bool = False
 
-    @field_validator("threshold_soft", "threshold_hard")
+    @field_validator("threshold_soft", "threshold_hard", "assembly_threshold")
     @classmethod
     def _threshold_range(cls, v: float) -> float:
         if not (0.0 < v <= 1.0):
@@ -309,6 +316,13 @@ class AutoConfig(BaseModel):
             )
         return v
 
+    @field_validator("detail_tool_turn_list_threshold")
+    @classmethod
+    def _positive_detail_tool_threshold(cls, v: int) -> int:
+        if v <= 0:
+            raise ValueError(f"detail_tool_turn_list_threshold must be positive, got {v}")
+        return v
+
 
 class HitlTriggerConfig(BaseModel):
     threshold: float = 0.70
@@ -325,6 +339,8 @@ class HitlTriggerConfig(BaseModel):
 class HitlConfig(BaseModel):
     enabled: bool = False
     trigger: HitlTriggerConfig = Field(default_factory=HitlTriggerConfig)
+    manual_only: bool = True
+    memory_builder_enabled: bool = False
     hold_timeout_seconds: int = 180
     ping_interval_seconds: int = 30
 

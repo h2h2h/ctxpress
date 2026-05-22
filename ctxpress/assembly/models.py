@@ -8,7 +8,16 @@ from typing import Literal
 
 JsonDict = dict[str, object]
 
-CardKind = Literal["event", "segment", "fact", "tool_cluster", "source_span", "atom"]
+CardKind = Literal[
+    "event",
+    "turn",
+    "segment",
+    "fact",
+    "tool_cluster",
+    "tool_evidence",
+    "source_span",
+    "atom",
+]
 CardDepth = Literal["full", "summary", "preview", "metadata", "stub", "omit"]
 Placement = Literal["original", "manifest", "prepend", "appendix", "omit"]
 

@@ -141,6 +141,27 @@ def test_logical_context_draft_defaults_cache_safe_and_applies_selection() -> No
     assert draft.selections == ()
 
 
+def test_draft_selection_accepts_phase_zero_memory_card_kinds() -> None:
+    turn = DraftSelection.from_dict(
+        {
+            "selection_id": "sel-turn",
+            "card_id": "turn:event-1:turn-1",
+            "card_kind": "turn",
+            "representation": "summary",
+        }
+    )
+    tool = DraftSelection.from_dict(
+        {
+            "selection_id": "sel-tool",
+            "card_id": "tool_evidence:event-1:turn-1:read",
+            "card_kind": "tool_evidence",
+        }
+    )
+
+    assert turn.card_kind == "turn"
+    assert tool.card_kind == "tool_evidence"
+
+
 def test_context_cards_include_fact_segment_tool_source_and_fallback_status() -> None:
     body, atoms, cards = _cards()
 

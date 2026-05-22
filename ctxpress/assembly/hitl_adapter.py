@@ -364,6 +364,8 @@ def _placement(card: ProjectedCard, depth: CardDepth) -> Placement:
         return "manifest"
     if card.card_kind == "tool_cluster":
         return "original" if depth == "full" else "manifest"
+    if card.card_kind == "tool_evidence":
+        return "manifest"
     return "original" if depth == "full" else "manifest"
 
 

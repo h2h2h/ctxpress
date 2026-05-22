@@ -185,6 +185,38 @@ def test_projected_card_dicts_round_trip_for_planner_input() -> None:
     assert restored == (card,)
 
 
+def test_phase_zero_card_kinds_round_trip_and_plan() -> None:
+    turn = _card(
+        "turn:event-1:turn-1",
+        "turn",
+        score=0.9,
+        rank=1,
+        depths=("summary", "stub", "omit"),
+        costs={"summary": 18, "stub": 4, "omit": 0},
+    )
+    tool = _card(
+        "tool_evidence:event-1:turn-1:read",
+        "tool_evidence",
+        score=0.8,
+        rank=2,
+        depths=("summary", "full", "stub", "omit"),
+        costs={"summary": 14, "full": 60, "stub": 4, "omit": 0},
+    )
+
+    restored = projected_cards_from_dicts((turn.as_dict(), tool.as_dict()))
+    plan = GreedyAssemblyPlanner().plan_cards(
+        request_id="req-phase-0",
+        cards=restored,
+        budget=AssemblyBudget(context_window=40),
+    )
+
+    assert [card.card_kind for card in restored] == ["turn", "tool_evidence"]
+    assert [(item.card_id, item.depth, item.placement) for item in plan.items] == [
+        ("turn:event-1:turn-1", "summary", "manifest"),
+        ("tool_evidence:event-1:turn-1:read", "summary", "manifest"),
+    ]
+
+
 def test_recipe_compat_adapter_uses_backing_atoms_and_reports_skips() -> None:
     card = _card(
         "source_span:event-1:file",

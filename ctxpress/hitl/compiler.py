@@ -274,9 +274,9 @@ def _resolve_card(
 ) -> tuple[ResolvedCard, list[CompilerHint]]:
     hints: list[CompilerHint] = []
     representation = selection.representation
-    if card.kind == "segment" and representation is None:
+    if card.kind in {"segment", "turn"} and representation is None:
         representation = "summary"
-    if card.kind == "segment" and representation == "summary" and card.tokens_summary is None:
+    if card.kind in {"segment", "turn"} and representation == "summary" and card.tokens_summary is None:
         hints.append(
             CompilerHint(
                 code="summary_unavailable",
@@ -288,7 +288,7 @@ def _resolve_card(
         )
     token_estimate = (
         card.tokens_full
-        if representation == "full" or card.kind in {"tool_cluster", "source_span"}
+        if representation == "full" or card.kind in {"tool_cluster", "tool_evidence", "source_span"}
         else card.tokens_summary
         if card.tokens_summary is not None
         else card.tokens_full
@@ -327,8 +327,10 @@ def _manifest_sections(
     for card in resolved:
         if card.card_kind == "fact":
             grouped["facts"].append(card)
-        elif card.card_kind == "segment" and card.representation == "summary":
+        elif card.card_kind in {"segment", "turn"} and card.representation == "summary":
             grouped["summaries"].append(card)
+        elif card.card_kind == "tool_evidence":
+            grouped["tools"].append(card)
         elif card.card_kind == "source_span":
             grouped["sources"].append(card)
     titles = {
@@ -388,7 +390,7 @@ def _physical_recipe(
             )
             continue
 
-        if card.card_kind == "segment" and card.representation == "summary":
+        if card.card_kind in {"segment", "turn"} and card.representation == "summary":
             blocked = sorted(card_atom_ids & preserved_atom_ids)
             if blocked:
                 hints.append(
@@ -410,7 +412,7 @@ def _physical_recipe(
             continue
 
         if card.card_kind == "tool_cluster" or (
-            card.card_kind == "segment" and card.representation == "full"
+            card.card_kind in {"segment", "turn"} and card.representation == "full"
         ):
             selected_full_atom_ids.update(card_atom_ids)
             for atom in atoms:
@@ -550,8 +552,9 @@ def _card_result(card: ResolvedCard) -> CompiledCardResult:
 def _is_manifest_card(card: ResolvedCard) -> bool:
     return (
         card.card_kind == "fact"
+        or card.card_kind == "tool_evidence"
         or card.card_kind == "source_span"
-        or (card.card_kind == "segment" and card.representation == "summary")
+        or (card.card_kind in {"segment", "turn"} and card.representation == "summary")
     )
 
 

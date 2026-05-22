@@ -21,9 +21,11 @@ if TYPE_CHECKING:
 
 DEPTH_ORDER: dict[CardKind, tuple[CardDepth, ...]] = {
     "event": ("full", "summary", "preview", "stub", "omit"),
+    "turn": ("full", "summary", "preview", "stub", "omit"),
     "segment": ("full", "summary", "preview", "stub", "omit"),
     "fact": ("full", "stub", "omit"),
     "tool_cluster": ("full", "stub", "omit"),
+    "tool_evidence": ("summary", "full", "stub", "omit"),
     "source_span": ("full", "preview", "stub", "omit"),
     "atom": ("full", "summary", "preview", "metadata", "stub", "omit"),
 }
@@ -249,6 +251,8 @@ def _placement(card: ProjectedCard, depth: CardDepth) -> Placement:
         return "manifest"
     if card.card_kind == "tool_cluster":
         return "original" if depth == "full" else "manifest"
+    if card.card_kind == "tool_evidence":
+        return "manifest"
     if depth == "full":
         return "original"
     return "manifest"
@@ -281,9 +285,11 @@ def _retrieval_rank(card: ProjectedCard) -> int:
 def _kind_order(kind: CardKind) -> int:
     return {
         "event": 0,
+        "turn": 0,
         "segment": 0,
         "fact": 1,
         "tool_cluster": 2,
+        "tool_evidence": 2,
         "source_span": 3,
         "atom": 4,
     }[kind]

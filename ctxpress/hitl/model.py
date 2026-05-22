@@ -8,13 +8,15 @@ from typing import Literal
 
 JsonDict = dict[str, object]
 
-CardKind = Literal["fact", "segment", "tool_cluster", "source_span"]
+CardKind = Literal["fact", "turn", "segment", "tool_cluster", "tool_evidence", "source_span"]
 CardDepth = Literal["full", "summary", "preview", "metadata", "stub", "omit"]
 CollectionKind = Literal["facts", "summaries", "tools", "sources"]
 CompileMode = Literal["cache_safe", "balanced", "freeform"]
 SelectionAction = Literal["add", "remove"]
 Representation = Literal["summary", "full"]
 CompileStatus = Literal["ok", "warning", "error"]
+
+VALID_CARD_KINDS = {"fact", "turn", "segment", "tool_cluster", "tool_evidence", "source_span"}
 
 
 @dataclass(frozen=True)
@@ -136,7 +138,7 @@ class DraftSelection:
     @classmethod
     def from_dict(cls, value: JsonDict) -> DraftSelection:
         kind = str(value.get("card_kind") or value.get("kind") or "")
-        if kind not in {"fact", "segment", "tool_cluster", "source_span"}:
+        if kind not in VALID_CARD_KINDS:
             raise ValueError(f"invalid card_kind: {kind}")
         action = str(value.get("action") or "add")
         if action not in {"add", "remove"}:
