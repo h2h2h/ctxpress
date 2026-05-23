@@ -12,12 +12,20 @@ from dataclasses import dataclass
 from typing import Any
 
 from ctxpress.config import MemorySegmentationConfig
+from ctxpress.feedback.model import FactRecord
 from ctxpress.memory.embeddings import (
     EmbeddingProvider,
     gaussian_mutual_information,
     make_embedding_record,
     quantile,
     text_sha256,
+)
+from ctxpress.memory.facts import (
+    coerce_memory_facts,
+    event_fact_record,
+    fact_relation,
+    turn_fact_record,
+    write_fact_with_lifecycle,
 )
 from ctxpress.memory.llm import MemoryLLMProvider, MemoryLLMProviderError, memory_llm_log_context
 from ctxpress.memory.models import (
@@ -34,10 +42,11 @@ from ctxpress.memory.models import (
 
 _log = logging.getLogger(__name__)
 
-TOPIC_PROMPT_VERSION = "ctxpress-topic-v1"
+TOPIC_PROMPT_VERSION = "ctxpress-topic-v2"
 BOUNDARY_PROMPT_VERSION = "ctxpress-boundary-v1"
 SUMMARY_PROMPT_VERSION = "ctxpress-event-summary-v1"
 ANCHOR_PROMPT_VERSION = "ctxpress-boundary-anchor-v1"
+EVENT_FACTS_PROMPT_VERSION = "ctxpress-event-facts-v1"
 MEMORY_LLM_MAX_TOKENS = 1024
 
 _TOKEN_RE = re.compile(r"[\w./#:-]{2,}", re.UNICODE)
@@ -162,6 +171,7 @@ class MemoryEventBuilder:
     async def _extract_topic_signal(self, turn: CanonicalTurn) -> TurnTopicSignal:
         topic = ""
         keywords: tuple[str, ...] = ()
+        extracted_facts = ()
         llm_attempted = False
         llm_failed = False
         llm_keys: tuple[str, ...] = ()
@@ -181,6 +191,7 @@ class MemoryEventBuilder:
                 llm_keys = tuple(sorted(str(key) for key in data))
                 topic = _string(data.get("topic"))[:240]
                 keywords = _keywords(data.get("keywords"))
+                extracted_facts = coerce_memory_facts(data.get("facts"), limit=8)
             except MemoryLLMProviderError as exc:
                 llm_failed = True
                 _log.info(
@@ -195,6 +206,8 @@ class MemoryEventBuilder:
             )
         if not topic:
             topic, keywords = _fallback_topic(turn)
+        if extracted_facts:
+            self._write_turn_facts(turn, extracted_facts)
         topic_text = _topic_text(topic, keywords)
         embedding_ref = await self._embed_and_store(topic_text)
         return TurnTopicSignal(
@@ -437,6 +450,14 @@ class MemoryEventBuilder:
             if anchor is not None:
                 self.store.write_boundary_anchor(anchor)
             self.store.write_memory_event(event, turn_ids=tuple(turn.turn_id for turn in group))
+            if status == "closed":
+                await self._consolidate_event_facts(
+                    event=event,
+                    turns=group,
+                    summary=summary,
+                    content_hash=content_hash,
+                    force_refresh=transitioned_to_closed or summary_content_changed,
+                )
             events.append(event)
             previous_event_id = event_id
 
@@ -591,6 +612,88 @@ class MemoryEventBuilder:
             created_at=self._clock(),
         )
 
+    def _write_turn_facts(self, turn: CanonicalTurn, facts) -> tuple[FactRecord, ...]:
+        persisted: list[FactRecord] = []
+        now = self._clock()
+        for fact in facts:
+            record = turn_fact_record(fact, turn=turn, now=now)
+            if record is None:
+                continue
+            persisted.append(write_fact_with_lifecycle(self.store, record, now=now))
+        return tuple(persisted)
+
+    async def _consolidate_event_facts(
+        self,
+        *,
+        event: MemoryEvent,
+        turns: Sequence[CanonicalTurn],
+        summary: EventSummary,
+        content_hash: str,
+        force_refresh: bool = False,
+    ) -> tuple[FactRecord, ...]:
+        if not _store_supports_fact_records(self.store):
+            return ()
+        candidate_facts = _event_candidate_facts(self.store, event.session_id, turns)
+        existing = _event_consolidated_facts(self.store, event.session_id, content_hash, turns)
+        if existing and not force_refresh:
+            return existing
+        if not force_refresh and not candidate_facts:
+            return ()
+        if not _should_use_llm(self.llm_provider):
+            return ()
+
+        extracted_facts = ()
+        llm_keys: tuple[str, ...] = ()
+        try:
+            with memory_llm_log_context(
+                event_id=event.event_id,
+                start_turn_id=turns[0].turn_id if turns else None,
+                end_turn_id=turns[-1].turn_id if turns else None,
+            ):
+                data = await self.llm_provider.complete_json(
+                    _render_event_facts_prompt(
+                        event=event,
+                        turns=turns,
+                        summary=summary,
+                        candidate_facts=candidate_facts,
+                        max_chars=self.segmentation.max_prompt_chars,
+                    ),
+                    system=(
+                        "Consolidate durable facts for a closed ctxpress MemoryEvent. "
+                        "Return only JSON."
+                    ),
+                    max_tokens=MEMORY_LLM_MAX_TOKENS,
+                )
+            llm_keys = tuple(sorted(str(key) for key in data))
+            extracted_facts = coerce_memory_facts(data.get("facts"), limit=16)
+        except MemoryLLMProviderError as exc:
+            _log.info("event fact consolidation failed; keeping turn candidates error=%s", exc)
+            _log.debug("event fact consolidation failed", exc_info=True)
+            return ()
+        if not extracted_facts:
+            _log.info(
+                "event fact consolidation returned no facts event_id=%s keys=%s",
+                event.event_id,
+                list(llm_keys),
+            )
+            return ()
+
+        now = self._clock()
+        persisted: list[FactRecord] = []
+        for fact in extracted_facts:
+            record = event_fact_record(
+                fact,
+                event=event,
+                turns=turns,
+                event_content_hash=content_hash,
+                now=now,
+            )
+            if record is None:
+                continue
+            persisted.append(write_fact_with_lifecycle(self.store, record, now=now))
+        _supersede_related_candidate_facts(self.store, persisted, candidate_facts, now=now)
+        return tuple(persisted)
+
     async def _embed_and_store(self, text: str) -> str:
         vector = (await self.embedding_provider.embed([text]))[0]
         record = make_embedding_record(
@@ -662,6 +765,88 @@ def _store_supports_memory_events(store) -> bool:
     )
 
 
+def _store_supports_fact_records(store) -> bool:
+    return all(
+        hasattr(store, name)
+        for name in ("write_fact_record", "list_fact_records", "write_fact_link")
+    )
+
+
+def _event_candidate_facts(
+    store,
+    session_id: str,
+    turns: Sequence[CanonicalTurn],
+) -> tuple[FactRecord, ...]:
+    if not _store_supports_fact_records(store):
+        return ()
+    turn_ids = {turn.turn_id for turn in turns}
+    out: list[FactRecord] = []
+    for fact in store.list_fact_records(session_id=session_id, status="candidate") or []:
+        if not isinstance(fact, FactRecord):
+            continue
+        if fact.source_segment_id is not None:
+            continue
+        if turn_ids & set(fact.source_turn_ids):
+            out.append(fact)
+    return tuple(out)
+
+
+def _event_consolidated_facts(
+    store,
+    session_id: str,
+    content_hash: str,
+    turns: Sequence[CanonicalTurn],
+) -> tuple[FactRecord, ...]:
+    if not _store_supports_fact_records(store):
+        return ()
+    turn_ids = {turn.turn_id for turn in turns}
+    out: list[FactRecord] = []
+    for fact in store.list_fact_records(session_id=session_id) or []:
+        if not isinstance(fact, FactRecord):
+            continue
+        if fact.status not in {"active", "superseded", "conflict"}:
+            continue
+        if fact.source_segment_id is not None:
+            continue
+        if fact.content_hash != content_hash:
+            continue
+        if turn_ids & set(fact.source_turn_ids):
+            out.append(fact)
+    return tuple(out)
+
+
+def _supersede_related_candidate_facts(
+    store,
+    consolidated_facts: Sequence[FactRecord],
+    candidate_facts: Sequence[FactRecord],
+    *,
+    now: float,
+) -> None:
+    if not _store_supports_fact_records(store):
+        return
+    for candidate in candidate_facts:
+        current = candidate
+        if hasattr(store, "get_fact_record"):
+            stored = store.get_fact_record(candidate.fact_id)
+            if isinstance(stored, FactRecord):
+                current = stored
+        if current.status != "candidate":
+            continue
+        for fact in consolidated_facts:
+            relation = fact_relation(fact, current)
+            if relation not in {"same_as", "supersedes"}:
+                continue
+            store.write_fact_record(
+                dataclasses.replace(
+                    current,
+                    status="superseded",
+                    superseded_by=fact.fact_id,
+                    updated_at=now,
+                )
+            )
+            break
+
+
 def _turn_is_closed(turn: CanonicalTurn) -> bool:
     return bool(
         str(getattr(turn, "assistant_text", "") or "").strip()
@@ -685,6 +870,8 @@ def _signal_matches_turn(
 ) -> bool:
     if signal is None or signal.content_hash != turn.content_hash:
         return False
+    if signal.prompt_version != TOPIC_PROMPT_VERSION:
+        return False
     if not signal.embedding_ref or not hasattr(store, "get_embedding_record"):
         return False
     return store.get_embedding_record(signal.embedding_ref) is not None
@@ -693,8 +880,16 @@ def _signal_matches_turn(
 def _render_topic_prompt(turn: CanonicalTurn, max_chars: int) -> str:
     body = _turn_text(turn)
     return _truncate(
-        "Extract a compact retrieval topic for this canonical turn.\n"
-        'Return JSON: {"topic": "...", "keywords": ["...", "..."]}.\n\n'
+        "Extract a compact retrieval topic and durable fact candidates for this canonical turn.\n"
+        "Facts should help future memory retrieval or context assembly. Extract the durable "
+        "fact behind a request or answer, not the mere act of asking. Do not extract tentative "
+        "discussion, generic tool chatter, or one-off phrasing. Preserve concrete names, paths, "
+        "numbers, dates, decisions, constraints, preferences, and project/task state when useful.\n"
+        "Allowed fact_type values: preference, decision, constraint, project_state, task_state, "
+        "memory.\n"
+        'Return JSON: {"topic": "...", "keywords": ["...", "..."], "facts": '
+        '[{"subject":"...","verb":"...","object":"...","what":"...",'
+        '"fact_type":"memory","confidence":0.0,"importance":0.0}]}.\n\n'
         f"Turn id: {turn.turn_id}\n"
         f"Full canonical text:\n{body}",
         max_chars,
@@ -736,6 +931,41 @@ def _render_summary_prompt(turns: Sequence[CanonicalTurn], max_chars: int) -> st
     return _truncate("\n".join(lines), max_chars)
 
 
+def _render_event_facts_prompt(
+    *,
+    event: MemoryEvent,
+    turns: Sequence[CanonicalTurn],
+    summary: EventSummary,
+    candidate_facts: Sequence[FactRecord],
+    max_chars: int,
+) -> str:
+    lines = [
+        "Consolidate durable facts for this closed MemoryEvent.",
+        "Use turn-level candidate facts as hints, but verify against the event turns. "
+        "Deduplicate, clean, and refine them into high-quality durable facts. Keep only facts "
+        "that are likely useful for future retrieval or context assembly.",
+        "Do not record mere questions, mentions, transient tool chatter, or uncommitted "
+        "brainstorming unless the event clearly states a decision, constraint, preference, "
+        "project state, task state, or reusable memory.",
+        "Allowed fact_type values: preference, decision, constraint, project_state, task_state, "
+        "memory.",
+        'Return JSON: {"facts":[{"subject":"...","verb":"...","object":"...",'
+        '"what":"...","fact_type":"memory","confidence":0.0,"importance":0.0,'
+        '"source_turn_ids":["turn-..."],"rationale":"..."}]}.',
+        "",
+        f"Prompt version: {EVENT_FACTS_PROMPT_VERSION}",
+        f"MemoryEvent id: {event.event_id}",
+        f"Event summary: {summary.text}",
+        "",
+        "Turn-level candidate facts:",
+        *(_fact_lines(candidate_facts) if candidate_facts else ["(none)"]),
+        "",
+        "Event turns:",
+        *_numbered_turns(turns),
+    ]
+    return _truncate("\n".join(lines), max_chars)
+
+
 def _render_anchor_prompt(
     previous_group: Sequence[CanonicalTurn],
     group: Sequence[CanonicalTurn],
@@ -761,6 +991,17 @@ def _render_anchor_prompt(
         *_numbered_turns(group[:2]),
     ]
     return _truncate("\n".join(lines), max_chars)
+
+
+def _fact_lines(facts: Sequence[FactRecord]) -> list[str]:
+    lines: list[str] = []
+    for fact in facts:
+        source_turns = ", ".join(fact.source_turn_ids)
+        lines.append(
+            f"- [{fact.fact_type}] {fact.subject} {fact.verb} {fact.object}: "
+            f"{fact.what} (turns: {source_turns or 'unknown'})"
+        )
+    return lines
 
 
 def _numbered_turns(turns: Sequence[CanonicalTurn]) -> list[str]:

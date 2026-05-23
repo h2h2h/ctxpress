@@ -14,6 +14,7 @@ from ctxpress.memory.embeddings import (
     cosine_similarity,
     make_embedding_record,
 )
+from ctxpress.memory.facts import active_memory_facts_for_turn, fact_search_text
 from ctxpress.memory.models import (
     CanonicalTurn,
     EmbeddingRecord,
@@ -115,12 +116,30 @@ async def rerank_turns(
         query_vector=query_vector,
         candidates=candidates,
     )
+    facts_by_turn = {
+        candidate.turn.turn_id: active_memory_facts_for_turn(store, candidate.turn)
+        for candidate in candidates
+    }
     lexical_scores = {
-        candidate.turn.turn_id: _lexical_score(query_text, candidate.turn)
+        candidate.turn.turn_id: _lexical_score(
+            query_text,
+            candidate.turn,
+            fact_text=fact_search_text(facts_by_turn.get(candidate.turn.turn_id, ())),
+        )
+        for candidate in candidates
+    }
+    fact_scores = {
+        candidate.turn.turn_id: _fact_score(
+            query_text,
+            fact_search_text(facts_by_turn.get(candidate.turn.turn_id, ())),
+        )
         for candidate in candidates
     }
     evidence_scores = {
-        candidate.turn.turn_id: _typed_evidence_score(query_text, candidate.turn)
+        candidate.turn.turn_id: max(
+            _typed_evidence_score(query_text, candidate.turn),
+            fact_scores.get(candidate.turn.turn_id, 0.0),
+        )
         for candidate in candidates
     }
 
@@ -186,6 +205,8 @@ async def rerank_turns(
                     "semantic_rank": semantic_ranks.get(turn_id),
                     "lexical_rank": lexical_ranks.get(turn_id),
                     "evidence_rank": evidence_ranks.get(turn_id),
+                    "fact_score": fact_scores.get(turn_id, 0.0),
+                    "fact_count": len(facts_by_turn.get(turn_id, ())),
                     "semantic_weight": _SIGNAL_WEIGHTS["semantic"],
                     "lexical_weight": _SIGNAL_WEIGHTS["lexical"],
                     "typed_evidence_weight": _SIGNAL_WEIGHTS["typed_evidence"],
@@ -305,11 +326,11 @@ def _signal_vector(store, signal: TurnTopicSignal | None) -> tuple[float, ...]:
     return record.vector
 
 
-def _lexical_score(query_text: str, turn: CanonicalTurn) -> float:
+def _lexical_score(query_text: str, turn: CanonicalTurn, *, fact_text: str = "") -> float:
     query_terms = _lexical_terms(query_text)
     if not query_terms:
         return 0.0
-    turn_terms = _lexical_terms(_semantic_text(turn))
+    turn_terms = _lexical_terms("\n".join(part for part in (_semantic_text(turn), fact_text) if part))
     if not turn_terms:
         return 0.0
     overlap = query_terms & turn_terms
@@ -333,6 +354,28 @@ def _typed_evidence_score(query_text: str, turn: CanonicalTurn) -> float:
     if denominator <= 0.0:
         return 0.0
     return min(1.0, numerator / denominator)
+
+
+def _fact_score(query_text: str, fact_text: str) -> float:
+    if not fact_text:
+        return 0.0
+    query_evidence = _evidence_terms(query_text)
+    fact_evidence = _evidence_terms(fact_text)
+    if query_evidence and fact_evidence:
+        matched = set(query_evidence) & set(fact_evidence)
+        if matched:
+            numerator = sum(min(query_evidence[term], fact_evidence[term]) for term in matched)
+            denominator = sum(query_evidence.values())
+            if denominator > 0.0:
+                return min(1.0, numerator / denominator)
+    query_terms = _lexical_terms(query_text)
+    fact_terms = _lexical_terms(fact_text)
+    if not query_terms or not fact_terms:
+        return 0.0
+    overlap = query_terms & fact_terms
+    if not overlap:
+        return 0.0
+    return min(1.0, len(overlap) / math.sqrt(len(query_terms) * len(fact_terms)))
 
 
 def _signal_ranks(

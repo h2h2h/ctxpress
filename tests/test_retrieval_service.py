@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from ctxpress.config import MemoryRetrievalConfig
+from ctxpress.feedback.model import FactRecord
 from ctxpress.memory.embeddings import text_sha256
 from ctxpress.memory.models import (
     BoundaryAnchor,
@@ -321,6 +322,94 @@ async def test_turn_rerank_uses_typed_evidence_for_tool_and_path_queries(
     assert candidates.retrieved_turns[0].turn_id == "turn-tool"
     assert candidates.retrieved_turns[0].evidence_score > 0.0
     assert candidates.retrieved_turns[0].lexical_score == 0.0
+
+
+@pytest.mark.asyncio
+async def test_turn_rerank_uses_fact_text_for_lexical_and_evidence_scores(
+    store: SqliteStore,
+) -> None:
+    _write_turn_event(
+        store,
+        index=0,
+        event_id="event-facts",
+        summary_vec=(1.0, 0.0),
+        turns=(
+            CanonicalTurn(
+                turn_id="turn-fact",
+                session_id="sess",
+                conversation_id="conv",
+                turn_index=0,
+                timestamp=1.0,
+                request_id="req-fact",
+                user_text="Discuss previous implementation notes.",
+                assistant_text="The relevant state was captured separately.",
+                content_hash="hash-fact",
+            ),
+            CanonicalTurn(
+                turn_id="turn-other",
+                session_id="sess",
+                conversation_id="conv",
+                turn_index=1,
+                timestamp=2.0,
+                request_id="req-other",
+                user_text="Discuss unrelated UI polish.",
+                assistant_text="No durable retrieval state here.",
+                content_hash="hash-other",
+            ),
+        ),
+    )
+    store.write_fact_record(
+        FactRecord(
+            fact_id="fact-auth-persistence",
+            subject="ctxpress",
+            verb="uses",
+            object="auth persistence handoff",
+            what="Auth persistence handoff belongs to memory retrieval context assembly.",
+            fact_type="project_state",
+            status="active",
+            source="llm",
+            confidence=0.9,
+            importance=0.8,
+            source_segment_id=None,
+            source_turn_ids=("turn-fact",),
+            source_refs=(),
+            content_hash="fact-hash",
+            created_at=3.0,
+            updated_at=3.0,
+            session_id="sess",
+            conversation_id="conv",
+        )
+    )
+    service = MemoryRetrievalService(
+        store=store,
+        embedding_provider=MapEmbeddingProvider(
+            {
+                "auth persistence handoff": (1.0, 0.0),
+                (
+                    "User: Discuss previous implementation notes.\n"
+                    "Assistant: The relevant state was captured separately."
+                ): (0.0, 1.0),
+                "User: Discuss unrelated UI polish.\nAssistant: No durable retrieval state here.": (
+                    0.0,
+                    1.0,
+                ),
+            }
+        ),
+        config=MemoryRetrievalConfig(turn_rerank_enabled=True, turn_top_k=2),
+    )
+
+    candidates = await service.retrieve(
+        request_id="req-fact-query",
+        session_id="sess",
+        conversation_id="conv",
+        query_text="auth persistence handoff",
+    )
+
+    assert candidates.retrieved_turns[0].turn_id == "turn-fact"
+    assert candidates.retrieved_turns[0].lexical_score > 0.0
+    assert candidates.retrieved_turns[0].evidence_score > 0.0
+    assert candidates.retrieved_turns[0].score_breakdown["fact_score"] > 0.0
+    assert candidates.retrieved_turns[0].score_breakdown["fact_count"] == 1
 
 
 @pytest.mark.asyncio

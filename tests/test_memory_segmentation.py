@@ -23,11 +23,51 @@ class FakeMemoryLLM:
         self.calls.append({"prompt": prompt, "system": system, "max_tokens": max_tokens})
         if "compact retrieval topic" in prompt:
             if "熟悉 ctxpress" in prompt:
-                return {"topic": "ctxpress project familiarization", "keywords": ["ctxpress"]}
+                return {
+                    "topic": "ctxpress project familiarization",
+                    "keywords": ["ctxpress"],
+                    "facts": [
+                        {
+                            "subject": "user",
+                            "verb": "wants",
+                            "object": "ctxpress project inspection",
+                            "what": "The user wants ctxpress inspected before refactor planning.",
+                            "fact_type": "task_state",
+                            "confidence": 0.86,
+                            "importance": 0.72,
+                        }
+                    ],
+                }
             return {
                 "topic": "memory retrieval and assembly design",
                 "keywords": ["retrieval", "assembly"],
+                "facts": [
+                    {
+                        "subject": "user",
+                        "verb": "is discussing",
+                        "object": "memory retrieval assembly",
+                        "what": "The user is designing memory retrieval and context assembly behavior.",
+                        "fact_type": "project_state",
+                    }
+                ],
             }
+        if "Consolidate durable facts" in prompt:
+            if "熟悉 ctxpress" in prompt:
+                return {
+                    "facts": [
+                        {
+                            "subject": "user",
+                            "verb": "wants",
+                            "object": "ctxpress project inspection",
+                            "what": "The user wants ctxpress inspected before refactor planning.",
+                            "fact_type": "task_state",
+                            "confidence": 0.9,
+                            "importance": 0.78,
+                            "source_turn_ids": ["turn-1"],
+                        }
+                    ]
+                }
+            return {"facts": []}
         if "right turn begins a new MemoryEvent" in prompt:
             return {
                 "high_label": "Topic_Shift",
@@ -117,6 +157,15 @@ async def test_memory_event_builder_creates_signals_boundaries_and_events(store:
     assert first_raw.payload_refs == ("payload:req-1",)
     assert store.get_embedding_record(first_summary.embedding_ref) is not None
     assert {call["max_tokens"] for call in llm.calls} == {1024}
+
+    active_facts = store.list_fact_records(session_id="sess-1", status="active")
+    candidate_facts = store.list_fact_records(session_id="sess-1", status="candidate")
+    superseded_facts = store.list_fact_records(session_id="sess-1", status="superseded")
+    assert len(active_facts) == 1
+    assert active_facts[0].source_turn_ids == ("turn-1",)
+    assert "before refactor planning" in active_facts[0].what
+    assert any(fact.source_turn_ids == ("turn-2",) for fact in candidate_facts)
+    assert any(fact.superseded_by == active_facts[0].fact_id for fact in superseded_facts)
 
     rerun = await builder.process_session("sess-1")
     assert len(rerun.events) == 2
@@ -268,6 +317,8 @@ def test_topic_signal_prompt_uses_only_full_canonical_text() -> None:
     assert "User: 介绍英雄联盟 图奇 的背景故事" in prompt
     assert "Assistant: 图奇是来自祖安下水道的变异老鼠。" in prompt
     assert "Tools: read file /tmp/example.md" in prompt
+    assert '"facts"' in prompt
+    assert "Allowed fact_type values" in prompt
 
 
 def _summary_call_count(llm: FakeMemoryLLM) -> int:
