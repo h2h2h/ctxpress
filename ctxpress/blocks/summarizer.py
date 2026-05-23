@@ -22,6 +22,7 @@ _log = logging.getLogger(__name__)
 
 MAX_SUMMARY_INPUT_CHARS = 12_000
 MAX_LOGGED_LLM_RESPONSE_CHARS = 20_000
+SUMMARY_LLM_MAX_TOKENS = 1024
 
 SummaryJobKind = Literal["eager", "on_demand"]
 
@@ -182,6 +183,7 @@ class AnthropicSummaryProvider:
         base_url: str = "https://api.anthropic.com",
         timeout_s: float = 30.0,
         max_concurrent: int = 3,
+        trust_env: bool = False,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         if max_concurrent <= 0:
@@ -190,6 +192,7 @@ class AnthropicSummaryProvider:
         self.model = model
         self.base_url = base_url.rstrip("/")
         self.timeout_s = timeout_s
+        self.trust_env = trust_env
         self.transport = transport
         self._semaphore = asyncio.Semaphore(max_concurrent)
         self.model_key = summary_model_key(self.provider, model)
@@ -197,7 +200,7 @@ class AnthropicSummaryProvider:
     async def summarize(self, request: SummaryRequest) -> str:
         if not self.api_key:
             raise SummaryProviderUnavailable("missing Anthropic summary API key")
-        return await self.complete(render_summary_prompt(request), max_tokens=180)
+        return await self.complete(render_summary_prompt(request), max_tokens=SUMMARY_LLM_MAX_TOKENS)
 
     async def complete(self, prompt: str, *, max_tokens: int = 512) -> str:
         if not self.api_key:
@@ -222,6 +225,7 @@ class AnthropicSummaryProvider:
             httpx.AsyncClient(
                 base_url=self.base_url,
                 timeout=self.timeout_s,
+                trust_env=self.trust_env,
                 transport=self.transport,
             ) as client,
         ):
@@ -255,6 +259,7 @@ class OpenAICompatibleSummaryProvider:
         base_url: str = "https://api.openai.com/v1",
         timeout_s: float = 30.0,
         max_concurrent: int = 3,
+        trust_env: bool = False,
         transport: httpx.AsyncBaseTransport | None = None,
         provider: str | None = None,
     ) -> None:
@@ -264,6 +269,7 @@ class OpenAICompatibleSummaryProvider:
         self.model = model
         self.base_url = base_url.rstrip("/")
         self.timeout_s = timeout_s
+        self.trust_env = trust_env
         self.transport = transport
         self.provider = provider or self.provider
         self._semaphore = asyncio.Semaphore(max_concurrent)
@@ -274,7 +280,7 @@ class OpenAICompatibleSummaryProvider:
             raise SummaryProviderUnavailable(f"missing {self.provider} summary API key")
         return await self.complete(
             render_summary_prompt(request),
-            max_tokens=180,
+            max_tokens=SUMMARY_LLM_MAX_TOKENS,
             system="Summarize ctxpress context atoms for HITL editing.",
         )
 
@@ -307,6 +313,7 @@ class OpenAICompatibleSummaryProvider:
             httpx.AsyncClient(
                 base_url=self.base_url,
                 timeout=self.timeout_s,
+                trust_env=self.trust_env,
                 transport=self.transport,
             ) as client,
         ):
@@ -339,6 +346,7 @@ class DeepSeekSummaryProvider(OpenAICompatibleSummaryProvider):
         base_url: str = "https://api.deepseek.com/v1",
         timeout_s: float = 30.0,
         max_concurrent: int = 3,
+        trust_env: bool = False,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         super().__init__(
@@ -347,6 +355,7 @@ class DeepSeekSummaryProvider(OpenAICompatibleSummaryProvider):
             base_url=base_url,
             timeout_s=timeout_s,
             max_concurrent=max_concurrent,
+            trust_env=trust_env,
             transport=transport,
             provider="deepseek",
         )
@@ -373,6 +382,7 @@ def build_summary_provider(
             base_url=config.base_url or "https://api.anthropic.com",
             timeout_s=config.timeout_s,
             max_concurrent=config.max_concurrent,
+            trust_env=config.trust_env,
             transport=transport,
         )
     if config.provider == "deepseek":
@@ -382,6 +392,7 @@ def build_summary_provider(
             base_url=config.base_url or "https://api.deepseek.com/v1",
             timeout_s=config.timeout_s,
             max_concurrent=config.max_concurrent,
+            trust_env=config.trust_env,
             transport=transport,
         )
     return OpenAICompatibleSummaryProvider(
@@ -390,6 +401,7 @@ def build_summary_provider(
         base_url=config.base_url or "https://api.openai.com/v1",
         timeout_s=config.timeout_s,
         max_concurrent=config.max_concurrent,
+        trust_env=config.trust_env,
         transport=transport,
     )
 

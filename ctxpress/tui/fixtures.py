@@ -555,6 +555,78 @@ def demo_snapshot() -> Snapshot:
                             "boundary_anchor_id": "anchor-demo-auth",
                             "raw_context_ref_id": "rawctx-demo-auth",
                             "turn_ids": ["turn-demo-1", "turn-demo-2"],
+                            "turns": [
+                                {
+                                    "turn_id": "turn-demo-1",
+                                    "turn_index": 1,
+                                    "request_id": "req_demo_fallback",
+                                    "summary": (
+                                        "User: keep raw payload state visible during auth migration. "
+                                        "Assistant: preserve inspector state transitions."
+                                    ),
+                                    "user_text_preview": (
+                                        "Keep raw payload state visible during auth migration."
+                                    ),
+                                    "assistant_text_preview": (
+                                        "Preserve inspector state transitions and fallback details."
+                                    ),
+                                    "tool_outline_preview": "tool: pytest tests/test_tui.py",
+                                    "tool_outline_available": True,
+                                    "source_refs": ["source:req_demo_hitl:/messages/17"],
+                                    "content_hash": "hash-turn-demo-1",
+                                    "topic_signal": {
+                                        "signal_id": "signal-turn-demo-1",
+                                        "turn_id": "turn-demo-1",
+                                        "topic": "auth migration raw state visibility",
+                                        "topic_preview": "auth migration raw state visibility",
+                                        "keywords": ["auth", "migration", "inspector"],
+                                        "topic_text": (
+                                            "auth migration raw state visibility | "
+                                            "auth, migration, inspector"
+                                        ),
+                                        "topic_text_preview": (
+                                            "auth migration raw state visibility | "
+                                            "auth, migration, inspector"
+                                        ),
+                                        "embedding_ref": "emb-topic-turn-demo-1",
+                                        "extractor_model": "deepseek-v4-flash",
+                                        "prompt_version": "ctxpress-topic-v1",
+                                        "content_hash": "hash-turn-demo-1",
+                                    },
+                                    "status": "available",
+                                },
+                                {
+                                    "turn_id": "turn-demo-2",
+                                    "turn_index": 2,
+                                    "request_id": "req_demo_hitl",
+                                    "summary": (
+                                        "User: implement migration. Assistant: stage memory context "
+                                        "cards for review."
+                                    ),
+                                    "user_text_preview": "Please implement the migration.",
+                                    "assistant_text_preview": "Staged memory context cards for review.",
+                                    "tool_outline_preview": "",
+                                    "tool_outline_available": False,
+                                    "source_refs": ["source:req_demo_hitl:/messages/18"],
+                                    "content_hash": "hash-turn-demo-2",
+                                    "topic_signal": {
+                                        "signal_id": "signal-turn-demo-2",
+                                        "turn_id": "turn-demo-2",
+                                        "topic": "memory context cards review",
+                                        "topic_preview": "memory context cards review",
+                                        "keywords": ["memory", "cards", "review"],
+                                        "topic_text": "memory context cards review | memory, cards, review",
+                                        "topic_text_preview": (
+                                            "memory context cards review | memory, cards, review"
+                                        ),
+                                        "embedding_ref": "emb-topic-turn-demo-2",
+                                        "extractor_model": "deepseek-v4-flash",
+                                        "prompt_version": "ctxpress-topic-v1",
+                                        "content_hash": "hash-turn-demo-2",
+                                    },
+                                    "status": "available",
+                                },
+                            ],
                             "summary": {
                                 "summary_id": "summary-demo-auth",
                                 "event_id": "event-demo-auth",

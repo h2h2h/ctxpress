@@ -1942,6 +1942,7 @@ def test_auto_memory_replacement_omits_closed_history(upstream_recorder, tmp_pat
             "memory_retrieval_timeout_s": 0.5,
             "memory_assembly_max_tokens": 1024,
             "memory_assembly_safety_margin_tokens": 0,
+            "memory_recent_full_turns": 0,
         },
         memory=MemoryConfig(enabled=True, run_after_turns=2),
     )
@@ -1989,6 +1990,90 @@ def test_auto_memory_replacement_omits_closed_history(upstream_recorder, tmp_pat
         was.close()
 
 
+def test_auto_memory_replacement_keeps_configured_recent_full_turns(upstream_recorder, tmp_path):
+    from ctxpress.proxy.formats import detect_format
+    from ctxpress.proxy.session import identify_session
+    from ctxpress.store.memory import MemoryStore
+    from ctxpress.store.sqlite import SqliteStore, WriteAheadStore
+
+    rec, upstream_url = upstream_recorder
+    raw = {
+        "model": "claude-sonnet-4",
+        "system": "you are testing",
+        "messages": [
+            {"role": "user", "content": "very old question"},
+            {"role": "assistant", "content": "very old answer " + ("legacy payload noise " * 500)},
+            {"role": "user", "content": "Keep this recent question."},
+            {"role": "assistant", "content": "Keep this recent answer."},
+            {"role": "user", "content": "phase seven retrieval question"},
+        ],
+        "max_tokens": 16,
+    }
+    fmt = detect_format(raw, "/v1/messages")
+    assert fmt is not None
+    sqlite = SqliteStore(tmp_path / "auto_memory_recent_full.db")
+    _write_visible_auto_memory_fixture(
+        sqlite,
+        raw=raw,
+        session_id=identify_session(raw, fmt),
+        provider_format=fmt.name,
+    )
+    was = WriteAheadStore(mem=MemoryStore(), sqlite=sqlite, warmup_events=100)
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=_free_port()),
+        upstream=UpstreamConfig(url=upstream_url),
+        context_window=ContextWindowConfig(default=20_000),
+        auto={
+            "enabled": True,
+            "assembly_threshold": 0.01,
+            "memory_retrieval_timeout_s": 0.5,
+            "memory_assembly_max_tokens": 1024,
+            "memory_assembly_safety_margin_tokens": 0,
+            "memory_recent_full_turns": 1,
+        },
+        memory=MemoryConfig(enabled=True, run_after_turns=2),
+    )
+    app = create_app(cfg, EventBus(), store=was)
+    server = _ServerThread(app, cfg.listen.host, cfg.listen.port)
+    server.start()
+    _wait_for_port(cfg.listen.host, cfg.listen.port)
+
+    try:
+        r = httpx.post(
+            f"http://{cfg.listen.host}:{cfg.listen.port}/v1/messages",
+            content=json.dumps(raw).encode("utf-8"),
+            headers={"content-type": "application/json"},
+            timeout=10.0,
+        )
+
+        assert r.status_code == 200
+        upstream_payload = json.loads(rec.bodies[-1])
+        upstream_text = json.dumps(upstream_payload, ensure_ascii=False)
+        assert len(upstream_payload["messages"]) == 3
+        assert "Keep this recent question." in upstream_text
+        assert "Keep this recent answer." in upstream_text
+        assert "phase seven retrieval question" in upstream_text
+        assert "legacy payload noise" not in upstream_text
+        assert "ctxpress_memory_context" not in upstream_text
+
+        metadata = json.loads(
+            sqlite._conn.execute("SELECT metadata_json FROM materialized_payloads").fetchone()[0]
+        )
+        trace = metadata["metadata"]["trace"]
+        assert metadata["metadata"]["materialization_strategy"] == "replacement"
+        assert metadata["metadata"]["selected_card_ids"] == []
+        assert metadata["metadata"]["mandatory_policy"] == {"recent_complete_turns": 1}
+        assert trace["recent_full_turns"]["count"] == 1
+        assert trace["recent_full_turns"]["turn_ids"]
+        decisions = trace["assembly_plan"]["decision_trace"]
+        assert decisions
+        assert all(row["decision"] == "omitted_protected_recent_full_turns" for row in decisions)
+    finally:
+        server.stop()
+        server.join(timeout=5.0)
+        was.close()
+
+
 def test_auto_memory_internal_detail_tool_loop_intercepts_calls(upstream_recorder, tmp_path):
     from ctxpress.proxy.formats import detect_format
     from ctxpress.proxy.session import identify_session
@@ -2005,6 +2090,8 @@ def test_auto_memory_internal_detail_tool_loop_intercepts_calls(upstream_recorde
                 "role": "assistant",
                 "content": "Remembered architecture decision. " + ("legacy payload noise " * 700),
             },
+            {"role": "user", "content": "another previous memory question"},
+            {"role": "assistant", "content": "another previous memory answer"},
             {"role": "user", "content": "phase seven retrieval question internal detail"},
         ],
         "max_tokens": 64,
@@ -2030,6 +2117,7 @@ def test_auto_memory_internal_detail_tool_loop_intercepts_calls(upstream_recorde
             "memory_retrieval_timeout_s": 0.5,
             "memory_assembly_max_tokens": 1024,
             "memory_assembly_safety_margin_tokens": 0,
+            "memory_recent_full_turns": 0,
             "replacement_assembly_enabled": True,
             "internal_detail_tools_enabled": True,
         },
@@ -2096,6 +2184,8 @@ def test_auto_memory_internal_detail_round_cap_returns_proxy_error(upstream_reco
                 "role": "assistant",
                 "content": "Remembered architecture decision. " + ("legacy payload noise " * 700),
             },
+            {"role": "user", "content": "another previous memory question"},
+            {"role": "assistant", "content": "another previous memory answer"},
             {"role": "user", "content": "phase seven retrieval question loop internal detail"},
         ],
         "max_tokens": 64,
@@ -2120,6 +2210,7 @@ def test_auto_memory_internal_detail_round_cap_returns_proxy_error(upstream_reco
             "memory_retrieval_timeout_s": 0.5,
             "memory_assembly_max_tokens": 1024,
             "memory_assembly_safety_margin_tokens": 0,
+            "memory_recent_full_turns": 0,
             "replacement_assembly_enabled": True,
             "internal_detail_tools_enabled": True,
         },
@@ -2163,6 +2254,8 @@ def test_auto_memory_internal_detail_unknown_tool_is_not_swallowed(upstream_reco
                 "role": "assistant",
                 "content": "Remembered architecture decision. " + ("legacy payload noise " * 700),
             },
+            {"role": "user", "content": "another previous memory question"},
+            {"role": "assistant", "content": "another previous memory answer"},
             {"role": "user", "content": "phase seven retrieval question unknown internal detail"},
         ],
         "max_tokens": 64,
@@ -2187,6 +2280,7 @@ def test_auto_memory_internal_detail_unknown_tool_is_not_swallowed(upstream_reco
             "memory_retrieval_timeout_s": 0.5,
             "memory_assembly_max_tokens": 1024,
             "memory_assembly_safety_margin_tokens": 0,
+            "memory_recent_full_turns": 0,
             "replacement_assembly_enabled": True,
             "internal_detail_tools_enabled": True,
         },

@@ -19,7 +19,7 @@ from ctxpress.memory.embeddings import (
     quantile,
     text_sha256,
 )
-from ctxpress.memory.llm import MemoryLLMProvider, MemoryLLMProviderError
+from ctxpress.memory.llm import MemoryLLMProvider, MemoryLLMProviderError, memory_llm_log_context
 from ctxpress.memory.models import (
     BoundaryAnchor,
     BoundaryCandidate,
@@ -38,6 +38,7 @@ TOPIC_PROMPT_VERSION = "ctxpress-topic-v1"
 BOUNDARY_PROMPT_VERSION = "ctxpress-boundary-v1"
 SUMMARY_PROMPT_VERSION = "ctxpress-event-summary-v1"
 ANCHOR_PROMPT_VERSION = "ctxpress-boundary-anchor-v1"
+MEMORY_LLM_MAX_TOKENS = 1024
 
 _TOKEN_RE = re.compile(r"[\w./#:-]{2,}", re.UNICODE)
 _STOPWORDS = {
@@ -122,40 +123,41 @@ class MemoryEventBuilder:
     async def process_session(self, session_id: str) -> ProcessedSession:
         if not _store_supports_memory_events(self.store):
             return ProcessedSession(session_id, (), (), (), ())
-        turns = tuple(
-            turn
-            for turn in (self.store.list_canonical_turns(session_id) or ())
-            if _turn_is_closed(turn)
-        )
-        if not turns:
-            return ProcessedSession(session_id, (), (), (), ())
+        with memory_llm_log_context(session_id=session_id):
+            turns = tuple(
+                turn
+                for turn in (self.store.list_canonical_turns(session_id) or ())
+                if _turn_is_closed(turn)
+            )
+            if not turns:
+                return ProcessedSession(session_id, (), (), (), ())
 
-        existing_signals = _latest_signal_by_turn(self.store.list_turn_topic_signals(session_id))
-        signals: list[TurnTopicSignal] = []
-        for turn in turns:
-            signal = existing_signals.get(turn.turn_id)
-            if not _signal_matches_turn(signal, turn, self.store):
-                signal = await self._extract_topic_signal(turn)
-                self.store.write_turn_topic_signal(signal)
-            signals.append(signal)
+            existing_signals = _latest_signal_by_turn(self.store.list_turn_topic_signals(session_id))
+            signals: list[TurnTopicSignal] = []
+            for turn in turns:
+                signal = existing_signals.get(turn.turn_id)
+                if not _signal_matches_turn(signal, turn, self.store):
+                    signal = await self._extract_topic_signal(turn)
+                    self.store.write_turn_topic_signal(signal)
+                signals.append(signal)
 
-        candidates, decisions, boundary_right_turns = await self._decide_boundaries(
-            session_id=session_id,
-            turns=turns,
-            signals=tuple(signals),
-        )
-        events = await self._write_events(
-            session_id=session_id,
-            turns=turns,
-            boundary_right_turns=boundary_right_turns,
-        )
-        return ProcessedSession(
-            session_id=session_id,
-            events=tuple(events),
-            signals=tuple(signals),
-            candidates=tuple(candidates),
-            decisions=tuple(decisions),
-        )
+            candidates, decisions, boundary_right_turns = await self._decide_boundaries(
+                session_id=session_id,
+                turns=turns,
+                signals=tuple(signals),
+            )
+            events = await self._write_events(
+                session_id=session_id,
+                turns=turns,
+                boundary_right_turns=boundary_right_turns,
+            )
+            return ProcessedSession(
+                session_id=session_id,
+                events=tuple(events),
+                signals=tuple(signals),
+                candidates=tuple(candidates),
+                decisions=tuple(decisions),
+            )
 
     async def _extract_topic_signal(self, turn: CanonicalTurn) -> TurnTopicSignal:
         topic = ""
@@ -167,14 +169,15 @@ class MemoryEventBuilder:
             llm_attempted = True
             prompt = _render_topic_prompt(turn, self.segmentation.max_prompt_chars)
             try:
-                data = await self.llm_provider.complete_json(
-                    prompt,
-                    system=(
-                        "Extract compact topic signals for ctxpress memory segmentation. "
-                        "Return only JSON."
-                    ),
-                    max_tokens=512,
-                )
+                with memory_llm_log_context(turn_id=turn.turn_id):
+                    data = await self.llm_provider.complete_json(
+                        prompt,
+                        system=(
+                            "Extract compact topic signals for ctxpress memory segmentation. "
+                            "Return only JSON."
+                        ),
+                        max_tokens=MEMORY_LLM_MAX_TOKENS,
+                    )
                 llm_keys = tuple(sorted(str(key) for key in data))
                 topic = _string(data.get("topic"))[:240]
                 keywords = _keywords(data.get("keywords"))
@@ -296,14 +299,19 @@ class MemoryEventBuilder:
                 max_chars=self.segmentation.max_prompt_chars,
             )
             try:
-                data = await self.llm_provider.complete_json(
-                    prompt,
-                    system=(
-                        "Classify whether two adjacent canonical turns should be split "
-                        "into separate MemoryEvents. Return only JSON."
-                    ),
-                    max_tokens=512,
-                )
+                with memory_llm_log_context(
+                    candidate_id=candidate.candidate_id,
+                    left_turn_id=left.turn_id,
+                    right_turn_id=right.turn_id,
+                ):
+                    data = await self.llm_provider.complete_json(
+                        prompt,
+                        system=(
+                            "Classify whether two adjacent canonical turns should be split "
+                            "into separate MemoryEvents. Return only JSON."
+                        ),
+                        max_tokens=MEMORY_LLM_MAX_TOKENS,
+                    )
                 llm_keys = tuple(sorted(str(key) for key in data))
                 high_label = _string(data.get("high_label")) or high_label
                 high_prob = _prob(data.get("high_prob"), high_prob)
@@ -431,11 +439,16 @@ class MemoryEventBuilder:
         if _should_use_llm(self.llm_provider):
             llm_attempted = True
             try:
-                data = await self.llm_provider.complete_json(
-                    _render_summary_prompt(turns, self.segmentation.max_prompt_chars),
-                    system="Summarize a MemoryEvent for retrieval. Return only JSON.",
-                    max_tokens=512,
-                )
+                with memory_llm_log_context(
+                    event_id=event_id,
+                    start_turn_id=turns[0].turn_id if turns else None,
+                    end_turn_id=turns[-1].turn_id if turns else None,
+                ):
+                    data = await self.llm_provider.complete_json(
+                        _render_summary_prompt(turns, self.segmentation.max_prompt_chars),
+                        system="Summarize a MemoryEvent for retrieval. Return only JSON.",
+                        max_tokens=MEMORY_LLM_MAX_TOKENS,
+                    )
                 llm_keys = tuple(sorted(str(key) for key in data))
                 text = _string(data.get("summary"))[:800]
                 keywords = _keywords(data.get("keywords"))
@@ -484,11 +497,21 @@ class MemoryEventBuilder:
         if _should_use_llm(self.llm_provider):
             llm_attempted = True
             try:
-                data = await self.llm_provider.complete_json(
-                    _render_anchor_prompt(previous_group, group, self.segmentation.max_prompt_chars),
-                    system="Write a boundary anchor for a MemoryEvent. Return only JSON.",
-                    max_tokens=512,
-                )
+                with memory_llm_log_context(
+                    event_id=event_id,
+                    from_event_id=from_event_id,
+                    start_turn_id=group[0].turn_id if group else None,
+                    end_turn_id=group[-1].turn_id if group else None,
+                ):
+                    data = await self.llm_provider.complete_json(
+                        _render_anchor_prompt(
+                            previous_group,
+                            group,
+                            self.segmentation.max_prompt_chars,
+                        ),
+                        system="Write a boundary anchor for a MemoryEvent. Return only JSON.",
+                        max_tokens=MEMORY_LLM_MAX_TOKENS,
+                    )
                 llm_keys = tuple(sorted(str(key) for key in data))
                 text = _string(data.get("anchor"))[:400]
             except MemoryLLMProviderError as exc:

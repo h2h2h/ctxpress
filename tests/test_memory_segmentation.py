@@ -115,7 +115,7 @@ async def test_memory_event_builder_creates_signals_boundaries_and_events(store:
     assert first_raw is not None
     assert first_raw.payload_refs == ("payload:req-1",)
     assert store.get_embedding_record(first_summary.embedding_ref) is not None
-    assert {call["max_tokens"] for call in llm.calls} == {512}
+    assert {call["max_tokens"] for call in llm.calls} == {1024}
 
     rerun = await builder.process_session("sess-1")
     assert len(rerun.events) == 2

@@ -637,7 +637,10 @@ class TuiState:
         anchor = as_dict(event.get("boundary_anchor"))
         raw_context = as_dict(event.get("raw_context"))
         facts = [as_dict(fact) for fact in as_list(event.get("facts"))]
+        turns = [as_dict(turn) for turn in as_list(event.get("turns"))]
         turn_ids = [str(turn_id) for turn_id in as_list(event.get("turn_ids"))]
+        if not turns:
+            turns = [{"turn_id": turn_id, "summary": "", "status": "missing"} for turn_id in turn_ids]
         nodes.extend(
             _pipeline_asset_nodes(
                 self.expanded_pipeline_nodes,
@@ -702,6 +705,39 @@ class TuiState:
                 )
                 if fact_expanded:
                     nodes.extend(_fact_detail_nodes(fact_node_id, fact))
+        turns_node_id = f"{event_node_id}:turns"
+        turns_expanded = turns_node_id in self.expanded_pipeline_nodes
+        nodes.append(
+            {
+                "node_id": turns_node_id,
+                "kind": "turns",
+                "depth": 1,
+                "expandable": bool(turns),
+                "expanded": turns_expanded,
+                "label": "turns",
+                "detail": f"{len(turns)} turns",
+            }
+        )
+        if turns and turns_expanded:
+            for index, turn in enumerate(turns):
+                turn_id = str(turn.get("turn_id") or f"turn-{index + 1}")
+                turn_node_id = f"{turns_node_id}:{turn_id}"
+                turn_expanded = turn_node_id in self.expanded_pipeline_nodes
+                nodes.append(
+                    {
+                        "node_id": turn_node_id,
+                        "kind": "turn",
+                        "depth": 2,
+                        "expandable": True,
+                        "expanded": turn_expanded,
+                        "label": _turn_node_label(turn, index),
+                        "detail": _turn_node_detail(turn),
+                    }
+                )
+                if turn_expanded:
+                    nodes.extend(
+                        _turn_detail_nodes(self.expanded_pipeline_nodes, turn_node_id, turn)
+                    )
         return nodes
 
     def selected_hitl_block(self) -> JsonDict:
@@ -2063,6 +2099,113 @@ def _fact_node_detail(fact: JsonDict) -> str:
     if what:
         bits.append(what)
     return " ".join(bits)
+
+
+def _turn_node_label(turn: JsonDict, index: int) -> str:
+    raw_index = turn.get("turn_index")
+    try:
+        turn_index = int(raw_index)
+    except (TypeError, ValueError):
+        turn_index = index + 1
+    return f"turn {turn_index}"
+
+
+def _turn_node_detail(turn: JsonDict) -> str:
+    bits = [str(turn.get("status") or "available")]
+    topic = as_dict(turn.get("topic_signal"))
+    topic_text = _short(str(topic.get("topic") or topic.get("topic_preview") or ""), 70)
+    if topic_text:
+        bits.append(f"topic={topic_text}")
+    if turn.get("tool_outline_available"):
+        bits.append("tools")
+    summary = _short(str(turn.get("summary") or ""), 100)
+    if summary:
+        bits.append(summary)
+    else:
+        bits.append(str(turn.get("turn_id") or ""))
+    return " ".join(bit for bit in bits if bit).strip()
+
+
+def _turn_detail_nodes(
+    expanded_nodes: set[str],
+    parent_id: str,
+    turn: JsonDict,
+) -> list[JsonDict]:
+    topic = as_dict(turn.get("topic_signal"))
+    topic_node_id = f"{parent_id}:topic"
+    topic_expanded = topic_node_id in expanded_nodes
+    nodes: list[JsonDict] = [
+        {
+            "node_id": topic_node_id,
+            "kind": "topic",
+            "depth": 3,
+            "expandable": bool(topic),
+            "expanded": topic_expanded,
+            "label": "topic",
+            "detail": _topic_node_detail(topic),
+        }
+    ]
+    if topic and topic_expanded:
+        nodes.extend(_topic_detail_nodes(topic_node_id, topic))
+    rows = _compact_detail_rows(
+        [
+            ("summary", str(turn.get("summary") or "")),
+            ("user", str(turn.get("user_text_preview") or "")),
+            ("assistant", str(turn.get("assistant_text_preview") or "")),
+            ("tool", str(turn.get("tool_outline_preview") or "")),
+            ("request", str(turn.get("request_id") or "")),
+            ("refs", ", ".join(str(item) for item in as_list(turn.get("source_refs")))),
+            ("hash", str(turn.get("content_hash") or "")),
+        ]
+    )
+    nodes.extend(
+        {
+            "node_id": f"{parent_id}:{key}",
+            "kind": "detail",
+            "depth": 3,
+            "expandable": False,
+            "expanded": False,
+            "label": key,
+            "detail": value,
+        }
+        for key, value in rows
+    )
+    return nodes
+
+
+def _topic_node_detail(topic: JsonDict) -> str:
+    if not topic:
+        return "missing"
+    keywords = as_list(topic.get("keywords"))
+    text = _short(str(topic.get("topic") or topic.get("topic_preview") or ""), 90)
+    bits = [text, f"keywords={len(keywords)}"]
+    return " ".join(bit for bit in bits if bit).strip()
+
+
+def _topic_detail_nodes(parent_id: str, topic: JsonDict) -> list[JsonDict]:
+    rows = _compact_detail_rows(
+        [
+            ("topic", str(topic.get("topic") or topic.get("topic_preview") or "")),
+            ("keywords", ", ".join(str(item) for item in as_list(topic.get("keywords")))),
+            ("topic text", str(topic.get("topic_text") or topic.get("topic_text_preview") or "")),
+            ("model", str(topic.get("extractor_model") or "")),
+            ("prompt", str(topic.get("prompt_version") or "")),
+            ("embedding", str(topic.get("embedding_ref") or "")),
+            ("hash", str(topic.get("content_hash") or "")),
+        ]
+    )
+    return [
+        {
+            "node_id": f"{parent_id}:{key}",
+            "kind": "detail",
+            "depth": 4,
+            "expandable": False,
+            "expanded": False,
+            "label": key,
+            "detail": value,
+        }
+        for key, value in rows
+    ]
 
 
 def _pipeline_asset_nodes(

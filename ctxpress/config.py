@@ -84,6 +84,7 @@ class SummaryConfig(BaseModel):
     cache_scope: Literal["store"] = "store"
     daily_budget_usd: float = 1.0
     timeout_s: float = 30.0
+    trust_env: bool = False
 
     @field_validator("base_url")
     @classmethod
@@ -173,6 +174,7 @@ class MemoryLLMConfig(BaseModel):
     base_url: str | None = None
     timeout_s: float = 30.0
     max_concurrent: int = 2
+    trust_env: bool = False
 
     @field_validator("base_url")
     @classmethod
@@ -281,6 +283,7 @@ class AutoConfig(BaseModel):
     memory_retrieval_timeout_s: float = 3.0
     memory_assembly_max_tokens: int = 8192
     memory_assembly_safety_margin_tokens: int = 1024
+    memory_recent_full_turns: int = 6
     replacement_assembly_enabled: bool = True
     legacy_manifest_assembly_enabled: bool = False
     internal_detail_tools_enabled: bool = False
@@ -323,6 +326,13 @@ class AutoConfig(BaseModel):
             raise ValueError(
                 f"memory_assembly_safety_margin_tokens must be non-negative, got {v}"
             )
+        return v
+
+    @field_validator("memory_recent_full_turns")
+    @classmethod
+    def _non_negative_memory_recent_turns(cls, v: int) -> int:
+        if v < 0:
+            raise ValueError(f"memory_recent_full_turns must be non-negative, got {v}")
         return v
 
     @field_validator("detail_tool_turn_list_threshold")

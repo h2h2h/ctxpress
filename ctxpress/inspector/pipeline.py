@@ -96,6 +96,7 @@ def _memory_pipeline_trace(store, config: Config, session_id: str, request_id: s
         for event in active_events
         if getattr(event, "summary_id", None) and getattr(event, "raw_context_ref_id", None)
     ]
+    topic_signals_by_turn = _topic_signals_by_turn(store, session_id)
     event_rows = []
     for event in active_events[:8]:
         turn_ids = tuple(_memory_event_turn_ids(store, event.event_id))
@@ -103,6 +104,7 @@ def _memory_pipeline_trace(store, config: Config, session_id: str, request_id: s
         anchor = _boundary_anchor_trace(store, getattr(event, "boundary_anchor_id", None))
         raw_context = _raw_event_context_trace(store, getattr(event, "raw_context_ref_id", None))
         facts = _memory_event_fact_traces(store, event, raw_context, turn_ids)
+        turns = _memory_event_turn_traces(store, session_id, turn_ids, topic_signals_by_turn)
         event_rows.append(
             {
                 "event_id": event.event_id,
@@ -119,6 +121,7 @@ def _memory_pipeline_trace(store, config: Config, session_id: str, request_id: s
                 "boundary_anchor": anchor,
                 "raw_context": raw_context,
                 "facts": facts,
+                "turns": turns,
             }
         )
     return {
@@ -377,6 +380,120 @@ def _raw_event_context_trace(store, raw_context_ref_id: str | None) -> dict | No
         "atom_ids": list(getattr(raw_ref, "atom_ids", ()) or ()),
         "payload_refs": list(getattr(raw_ref, "payload_refs", ()) or ()),
     }
+
+
+def _topic_signals_by_turn(store, session_id: str) -> dict[str, object]:
+    if store is None or not hasattr(store, "list_turn_topic_signals"):
+        return {}
+    try:
+        signals = store.list_turn_topic_signals(session_id) or []
+    except Exception:
+        return {}
+    rows = {}
+    for signal in signals:
+        turn_id = str(getattr(signal, "turn_id", "") or "")
+        if turn_id:
+            rows[turn_id] = signal
+    return rows
+
+
+def _memory_event_turn_traces(
+    store,
+    session_id: str,
+    turn_ids: tuple[str, ...],
+    topic_signals_by_turn: dict[str, object],
+) -> list[dict]:
+    if not turn_ids:
+        return []
+    turns_by_id = {}
+    if store is not None and hasattr(store, "get_canonical_turn"):
+        for turn_id in turn_ids:
+            try:
+                turn = store.get_canonical_turn(turn_id)
+            except Exception:
+                turn = None
+            if turn is not None:
+                turns_by_id[str(getattr(turn, "turn_id", turn_id))] = turn
+    if len(turns_by_id) < len(turn_ids) and store is not None and hasattr(store, "list_canonical_turns"):
+        try:
+            for turn in store.list_canonical_turns(session_id) or []:
+                turn_id = str(getattr(turn, "turn_id", "") or "")
+                if turn_id in turn_ids:
+                    turns_by_id[turn_id] = turn
+        except Exception:
+            pass
+    rows = []
+    for index, turn_id in enumerate(turn_ids):
+        turn = turns_by_id.get(turn_id)
+        if turn is None:
+            rows.append(
+                {
+                    "turn_id": turn_id,
+                    "turn_index": index,
+                    "summary": "",
+                    "status": "missing",
+                    "topic_signal": _topic_signal_trace(topic_signals_by_turn.get(turn_id)),
+                }
+            )
+            continue
+        rows.append(
+            {
+                "turn_id": turn_id,
+                "turn_index": getattr(turn, "turn_index", index),
+                "request_id": getattr(turn, "request_id", ""),
+                "conversation_id": getattr(turn, "conversation_id", None),
+                "summary": _turn_summary_text(turn),
+                "user_text_preview": _clip_compare_text(str(getattr(turn, "user_text", "") or ""))[
+                    :240
+                ],
+                "assistant_text_preview": _clip_compare_text(
+                    str(getattr(turn, "assistant_text", "") or "")
+                )[:240],
+                "tool_outline_preview": _clip_compare_text(
+                    str(getattr(turn, "tool_outline", "") or "")
+                )[:240],
+                "tool_outline_available": bool(
+                    str(getattr(turn, "tool_outline", "") or "").strip()
+                ),
+                "source_refs": list(getattr(turn, "source_refs", ()) or ()),
+                "content_hash": getattr(turn, "content_hash", ""),
+                "topic_signal": _topic_signal_trace(topic_signals_by_turn.get(turn_id)),
+                "status": "available",
+            }
+        )
+    return rows
+
+
+def _topic_signal_trace(signal) -> dict:
+    if signal is None:
+        return {}
+    topic = str(getattr(signal, "topic", "") or "")
+    topic_text = str(getattr(signal, "topic_text", "") or "")
+    return {
+        "signal_id": getattr(signal, "signal_id", ""),
+        "turn_id": getattr(signal, "turn_id", ""),
+        "topic": topic,
+        "topic_preview": _clip_compare_text(topic)[:240],
+        "keywords": list(getattr(signal, "keywords", ()) or ()),
+        "topic_text": topic_text,
+        "topic_text_preview": _clip_compare_text(topic_text)[:240],
+        "embedding_ref": getattr(signal, "embedding_ref", None),
+        "extractor_model": getattr(signal, "extractor_model", ""),
+        "prompt_version": getattr(signal, "prompt_version", ""),
+        "content_hash": getattr(signal, "content_hash", ""),
+    }
+
+
+def _turn_summary_text(turn) -> str:
+    parts = []
+    user_text = str(getattr(turn, "user_text", "") or "").strip()
+    assistant_text = str(getattr(turn, "assistant_text", "") or "").strip()
+    if user_text:
+        parts.append(f"User: {user_text}")
+    if assistant_text:
+        parts.append(f"Assistant: {assistant_text}")
+    text = "\n".join(parts) or str(getattr(turn, "tool_outline", "") or "").strip()
+    return _clip_compare_text(text)[:320]
 
 
 def _memory_event_fact_traces(

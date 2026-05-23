@@ -449,6 +449,7 @@ def test_inspector_views_render_wire_blocks_rewrite_payload_and_pipeline() -> No
     assert "boundary" in expanded_event
     assert "raw context" in expanded_event
     assert "facts" in expanded_event
+    assert "turns" in expanded_event
 
     for _ in range(4):
         state.dispatch_key("j")
@@ -461,6 +462,54 @@ def test_inspector_views_render_wire_blocks_rewrite_payload_and_pipeline() -> No
     expanded_fact = _render_text(state, 160, 48)
     assert "what" in expanded_fact
     assert "ctxpress keeps raw state transitions visible" in expanded_fact
+
+
+def test_inspector_pipeline_expands_memory_event_turn_summaries() -> None:
+    source = DemoDataSource()
+    state = TuiState(demo=True, screen="inspector")
+    state.refresh(source)
+    state.dispatch_key("p")
+    state.dispatch_key("enter")
+
+    turns_index = next(
+        index
+        for index, node in enumerate(state.pipeline_tree_nodes())
+        if node.get("node_id") == "memory_event:event-demo-auth:turns"
+    )
+    state.selected_pipeline_node_index = turns_index
+    state.dispatch_key("enter")
+    expanded_turns = _render_text(state, 160, 48)
+
+    assert "turn 1" in expanded_turns
+    assert "raw payload" in expanded_turns
+    assert "state visible" in expanded_turns
+
+    turn_index = next(
+        index
+        for index, node in enumerate(state.pipeline_tree_nodes())
+        if node.get("node_id") == "memory_event:event-demo-auth:turns:turn-demo-1"
+    )
+    state.selected_pipeline_node_index = turn_index
+    state.dispatch_key("enter")
+    turn_detail = _render_text(state, 160, 48)
+
+    assert "topic" in turn_detail
+    assert "auth migration raw state visibility" in turn_detail
+    assert "summary" in turn_detail
+    assert "tool: pytest tests/test_tui.py" in turn_detail
+
+    topic_index = next(
+        index
+        for index, node in enumerate(state.pipeline_tree_nodes())
+        if node.get("node_id") == "memory_event:event-demo-auth:turns:turn-demo-1:topic"
+    )
+    state.selected_pipeline_node_index = topic_index
+    state.dispatch_key("enter")
+    topic_detail = _render_text(state, 160, 48)
+
+    assert "keywords" in topic_detail
+    assert "auth, migration, inspector" in topic_detail
+    assert "deepseek-v4-flash" in topic_detail
 
 
 def test_payload_view_switches_forwarded_original_and_diff() -> None:

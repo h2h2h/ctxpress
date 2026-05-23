@@ -17,6 +17,7 @@ from ctxpress.recipe.model import AtomId
 
 _FALLBACK_MODEL = "compact-v1"
 _SEGMENT_MODEL = "llm-segments-v1"
+SEGMENT_LLM_MAX_TOKENS = 1024
 
 _log = logging.getLogger(__name__)
 
@@ -102,7 +103,7 @@ class Segmenter:
         if not atoms:
             return []
         prompt = render_full_segmentation_prompt(atoms)
-        raw = await self.provider.complete(prompt, max_tokens=800)
+        raw = await self.provider.complete(prompt, max_tokens=SEGMENT_LLM_MAX_TOKENS)
         generated_at = self._clock()
         segments = parse_full_segments(
             raw,
@@ -122,7 +123,7 @@ class Segmenter:
         if not new_atoms:
             return existing
         prompt = render_incremental_segmentation_prompt(existing, new_atoms)
-        raw = await self.provider.complete(prompt, max_tokens=500)
+        raw = await self.provider.complete(prompt, max_tokens=SEGMENT_LLM_MAX_TOKENS)
         generated_at = self._clock()
         segments = merge_incremental_segments(
             existing,

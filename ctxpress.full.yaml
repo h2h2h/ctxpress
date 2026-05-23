@@ -36,6 +36,7 @@ memory:
     base_url: https://api.deepseek.com
     timeout_s: 60
     max_concurrent: 2
+    trust_env: false
   segmentation:
     mi_quantile: 0.35
     boundary_threshold: 0.75
@@ -55,6 +56,7 @@ blocks:
     base_url: https://api.deepseek.com/v1
     eager_threshold: 0.50
     max_concurrent: 2
+    trust_env: false
     protected_recent_atoms: 6
     cache_scope: store
     daily_budget_usd: 1.0
@@ -73,6 +75,7 @@ auto:
   memory_retrieval_timeout_s: 30
   memory_assembly_max_tokens: 8192
   memory_assembly_safety_margin_tokens: 1024
+  memory_recent_full_turns: 6
 
 hitl:
   enabled: true

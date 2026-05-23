@@ -271,6 +271,41 @@ def test_phase_four_kind_order_is_explicit_for_equal_scores() -> None:
     ]
 
 
+def test_protected_recent_turn_cards_are_omitted_without_spending_budget() -> None:
+    protected = _card(
+        "turn:event:recent",
+        "turn",
+        score=0.99,
+        rank=1,
+        backing_turn_ids=("turn-recent",),
+        costs={"full": 90, "summary": 30, "preview": 10, "stub": 4, "omit": 0},
+    )
+    next_best = _card(
+        "turn:event:older",
+        "turn",
+        score=0.80,
+        rank=2,
+        backing_turn_ids=("turn-older",),
+        costs={"full": 40, "summary": 12, "preview": 6, "stub": 4, "omit": 0},
+    )
+
+    plan = GreedyAssemblyPlanner().plan_cards(
+        request_id="req-protected",
+        cards=(protected, next_best),
+        budget=AssemblyBudget(context_window=50),
+        protected_turn_ids=("turn-recent",),
+    )
+
+    assert [(item.card_id, item.depth, item.token_cost) for item in plan.items] == [
+        ("turn:event:recent", "omit", 0),
+        ("turn:event:older", "full", 40),
+    ]
+    assert plan.decision_trace[0]["decision"] == "omitted_protected_recent_full_turns"
+    assert plan.decision_trace[0]["protected_turn_overlap"] == ["turn-recent"]
+    assert plan.decision_trace[1]["remaining_before"] == 50
+    assert plan.materialization_policy["protected_turn_ids"] == ["turn-recent"]
+
+
 def test_recipe_compat_adapter_uses_backing_atoms_and_reports_skips() -> None:
     card = _card(
         "source_span:event-1:file",
@@ -334,6 +369,7 @@ def _card(
     depths: tuple[CardDepth, ...] = ("full", "summary", "preview", "stub", "omit"),
     costs: dict[str, int] | None = None,
     backing_atom_ids: tuple[str, ...] = (),
+    backing_turn_ids: tuple[str, ...] = (),
 ) -> ProjectedCard:
     return ProjectedCard(
         card_id=card_id,
@@ -343,6 +379,7 @@ def _card(
         preview_text=f"preview for {card_id}",
         full_text_ref=full_text_ref,
         source_refs=(f"source:{card_id}",),
+        backing_turn_ids=backing_turn_ids,
         backing_atom_ids=backing_atom_ids,
         available_depths=depths,
         token_cost_by_depth=costs

@@ -133,6 +133,7 @@ class TestAutoConfigValidation:
         assert cfg.legacy_manifest_assembly_enabled is False
         assert cfg.internal_detail_tools_enabled is False
         assert cfg.detail_tool_turn_list_threshold == 80
+        assert cfg.memory_recent_full_turns == 6
 
     def test_l2_timeout_must_be_positive(self) -> None:
         with pytest.raises(ValidationError):
@@ -153,14 +154,18 @@ class TestAutoConfigValidation:
             AutoConfig(memory_assembly_max_tokens=0)
         with pytest.raises(ValidationError):
             AutoConfig(memory_assembly_safety_margin_tokens=-1)
+        with pytest.raises(ValidationError):
+            AutoConfig(memory_recent_full_turns=-1)
         cfg = AutoConfig(
             memory_retrieval_enabled=True,
             memory_retrieval_timeout_s=0.5,
             memory_assembly_max_tokens=4096,
             memory_assembly_safety_margin_tokens=128,
+            memory_recent_full_turns=4,
         )
         assert cfg.memory_retrieval_enabled is True
         assert cfg.memory_retrieval_timeout_s == 0.5
+        assert cfg.memory_recent_full_turns == 4
 
 
 class TestSummaryConfigValidation:
@@ -432,6 +437,7 @@ class TestConfigFromYaml:
             "  l2_timeout_s: 1.5\n"
             "  memory_retrieval_timeout_s: 0.5\n"
             "  memory_assembly_max_tokens: 2048\n"
+            "  memory_recent_full_turns: 3\n"
             "  assembly_threshold: 0.55\n"
             "  replacement_assembly_enabled: true\n"
             "  legacy_manifest_assembly_enabled: true\n"
@@ -443,6 +449,7 @@ class TestConfigFromYaml:
         assert cfg.auto.l2_timeout_s == 1.5
         assert cfg.auto.memory_retrieval_timeout_s == 0.5
         assert cfg.auto.memory_assembly_max_tokens == 2048
+        assert cfg.auto.memory_recent_full_turns == 3
         assert cfg.auto.assembly_threshold == 0.55
         assert cfg.auto.replacement_assembly_enabled is True
         assert cfg.auto.legacy_manifest_assembly_enabled is True

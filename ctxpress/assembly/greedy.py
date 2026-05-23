@@ -41,6 +41,7 @@ class GreedyAssemblyPlanner:
         *,
         budget: AssemblyBudget,
         mode: str = "auto",
+        protected_turn_ids: Sequence[str] = (),
     ) -> AssemblyPlan:
         cards = projected_cards_from_dicts(candidate_set.candidate_cards)
         return self.plan_cards(
@@ -48,6 +49,7 @@ class GreedyAssemblyPlanner:
             cards=cards,
             budget=budget,
             mode=mode,
+            protected_turn_ids=protected_turn_ids,
             metadata={
                 "candidate_set": {
                     "query_text_hash": candidate_set.query_text_hash,
@@ -69,10 +71,12 @@ class GreedyAssemblyPlanner:
         budget: AssemblyBudget,
         mode: str = "auto",
         metadata: dict[str, object] | None = None,
+        protected_turn_ids: Sequence[str] = (),
     ) -> AssemblyPlan:
         remaining = budget.available_tokens
         items: list[AssemblyItem] = []
         trace: list[dict[str, object]] = []
+        protected_turn_id_set = {str(turn_id) for turn_id in protected_turn_ids if str(turn_id)}
         ranked_cards = sorted(
             cards,
             key=lambda card: (
@@ -84,7 +88,11 @@ class GreedyAssemblyPlanner:
         )
         for rank, card in enumerate(ranked_cards, start=1):
             remaining_before = remaining
-            choice = _choose_depth(card, remaining_before)
+            protected_overlap = _protected_overlap(card, protected_turn_id_set)
+            if protected_overlap:
+                choice = _protected_turn_choice()
+            else:
+                choice = _choose_depth(card, remaining_before)
             remaining = max(0, remaining - choice.token_cost)
             items.append(
                 AssemblyItem(
@@ -113,6 +121,7 @@ class GreedyAssemblyPlanner:
                     "remaining_after": remaining,
                     "decision": choice.decision,
                     "blocked_depths": list(choice.blocked_depths),
+                    "protected_turn_overlap": list(protected_overlap),
                 }
             )
         materialization_policy = {
@@ -120,6 +129,7 @@ class GreedyAssemblyPlanner:
             "validation": "deferred_to_phase_7",
             "budget_available_tokens": budget.available_tokens,
             "selected_tokens": sum(item.token_cost for item in items),
+            "protected_turn_ids": sorted(protected_turn_id_set),
             **(metadata or {}),
         }
         return AssemblyPlan(
@@ -161,6 +171,12 @@ def _projected_card_from_dict(data: dict[str, object]) -> ProjectedCard:
     )
 
 
+def _protected_overlap(card: ProjectedCard, protected_turn_ids: set[str]) -> tuple[str, ...]:
+    if not protected_turn_ids or not card.backing_turn_ids:
+        return ()
+    return tuple(turn_id for turn_id in card.backing_turn_ids if turn_id in protected_turn_ids)
+
+
 class _DepthChoice:
     def __init__(
         self,
@@ -176,6 +192,22 @@ class _DepthChoice:
         self.attempted_depths = attempted_depths
         self.blocked_depths = blocked_depths
         self.decision = decision
+
+
+def _protected_turn_choice() -> _DepthChoice:
+    return _DepthChoice(
+        depth="omit",
+        token_cost=0,
+        attempted_depths=("omit",),
+        blocked_depths=(
+            {
+                "depth": "full",
+                "reason": "already_covered_by_recent_full_turns",
+                "token_cost": 0,
+            },
+        ),
+        decision="omitted_protected_recent_full_turns",
+    )
 
 
 def _choose_depth(card: ProjectedCard, remaining: int) -> _DepthChoice:

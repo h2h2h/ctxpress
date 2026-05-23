@@ -38,6 +38,7 @@ _log = logging.getLogger(__name__)
 _ONLINE_MODEL = "online-boundary-v1"
 _COMPACTOR_MODEL = "segment-compactor-v1"
 _LLM_RETRY_COOLDOWN_SECONDS = 300.0
+SEMANTIC_COMPACTION_LLM_MAX_TOKENS = 1024
 
 _WORD_RE = re.compile(r"[\w./#:-]{3,}", re.UNICODE)
 _PATH_RE = re.compile(r"\b[\w./-]+\.(?:py|ts|tsx|js|jsx|md|json|yaml|yml|toml|rs|go)\b")
@@ -499,7 +500,10 @@ class SemanticEnrichmentScheduler:
             prompt = render_segment_compaction_prompt(segment, atoms, raw_body)
             try:
                 with _llm_status("ctxpress 正在调用 LLM 生成 HITL summary/facts..."):
-                    raw = await self.provider.complete(prompt, max_tokens=900)
+                    raw = await self.provider.complete(
+                        prompt,
+                        max_tokens=SEMANTIC_COMPACTION_LLM_MAX_TOKENS,
+                    )
                 parsed = _parse_compactor_json(raw)
                 summary = str(parsed.get("summary") or "").strip()
                 facts = _coerce_structured_facts(parsed.get("facts"))

@@ -45,6 +45,7 @@ from ctxpress.proxy.upstream import (
 _log = logging.getLogger(__name__)
 
 _FORWARD_METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"]
+_AUTO_MEMORY_TEST_TURN_THRESHOLD = 2
 
 
 def create_app(config: Config, bus: EventBus, store=None) -> FastAPI:
@@ -716,16 +717,21 @@ async def _auto_memory_assemble_and_forward(
     from ctxpress.proxy.auto_policy import choose_auto_context_state
 
     completed_turns = _completed_memory_turn_count(store, session_id, request_id)
+    current_turn_count = completed_turns + 1
     raw_payload_tokens = int(analysis.total_tokens or 0)
     decision = choose_auto_context_state(
         raw_payload_tokens,
         context_window,
         config.auto.assembly_threshold,
         "caught_up",
+        current_turn_count=current_turn_count,
+        turn_threshold=_AUTO_MEMORY_TEST_TURN_THRESHOLD,
     )
     trace: dict[str, object] = {
         "source": "auto_memory_request_path",
         "completed_turn_count": completed_turns,
+        "current_turn_count": current_turn_count,
+        "test_turn_threshold": _AUTO_MEMORY_TEST_TURN_THRESHOLD,
         "run_after_turns_compat": config.memory.run_after_turns,
         "context_window": context_window,
         "raw_payload_tokens": raw_payload_tokens,
@@ -745,6 +751,10 @@ async def _auto_memory_assemble_and_forward(
             context_window=context_window,
             assembly_threshold=config.auto.assembly_threshold,
             threshold_tokens=decision.threshold_tokens,
+            current_turn_count=current_turn_count,
+            completed_turns=completed_turns,
+            turn_threshold=_AUTO_MEMORY_TEST_TURN_THRESHOLD,
+            trigger=decision.trigger,
         )
         return None
 
@@ -759,6 +769,10 @@ async def _auto_memory_assemble_and_forward(
             raw_payload_tokens=raw_payload_tokens,
             context_window=context_window,
             assembly_threshold=config.auto.assembly_threshold,
+            current_turn_count=current_turn_count,
+            completed_turns=completed_turns,
+            turn_threshold=_AUTO_MEMORY_TEST_TURN_THRESHOLD,
+            trigger=decision.trigger,
         )
         return None
 
@@ -822,6 +836,8 @@ async def _auto_memory_assemble_and_forward(
         context_window,
         config.auto.assembly_threshold,
         index_status.state,
+        current_turn_count=current_turn_count,
+        turn_threshold=_AUTO_MEMORY_TEST_TURN_THRESHOLD,
     )
     trace["auto_context_state"] = decision.as_dict()
     if decision.state == "transport":
@@ -837,6 +853,10 @@ async def _auto_memory_assemble_and_forward(
             raw_payload_tokens=raw_payload_tokens,
             context_window=context_window,
             threshold_tokens=decision.threshold_tokens,
+            current_turn_count=current_turn_count,
+            completed_turns=completed_turns,
+            turn_threshold=_AUTO_MEMORY_TEST_TURN_THRESHOLD,
+            trigger=decision.trigger,
         )
         return await _auto_memory_fallback_and_forward(
             request_id=request_id,
@@ -933,7 +953,32 @@ async def _auto_memory_assemble_and_forward(
         context_window=context_window,
         threshold_tokens=decision.threshold_tokens,
         materialization_strategy=materialization_strategy,
+        current_turn_count=current_turn_count,
+        completed_turns=completed_turns,
+        turn_threshold=_AUTO_MEMORY_TEST_TURN_THRESHOLD,
+        trigger=decision.trigger,
     )
+    recent_full_turn_count = config.auto.memory_recent_full_turns
+    recent_full_turn_ids = _recent_visible_turn_ids(
+        visible_history_turn_ids,
+        recent_full_turn_count,
+    )
+    protected_turn_ids = _expand_protected_turn_ids(
+        store,
+        session_id=session_id,
+        turn_ids=recent_full_turn_ids,
+    )
+    protected_recent_tokens = _protected_turn_token_estimate(
+        store,
+        counter,
+        recent_full_turn_ids,
+    )
+    trace["recent_full_turns"] = {
+        "count": recent_full_turn_count,
+        "turn_ids": list(recent_full_turn_ids),
+        "protected_turn_ids": list(protected_turn_ids),
+        "token_estimate": protected_recent_tokens,
+    }
     log_stage(
         pipeline="auto_memory",
         stage="memory_wait",
@@ -1063,7 +1108,10 @@ async def _auto_memory_assemble_and_forward(
 
     from ctxpress.assembly.greedy import GreedyAssemblyPlanner, projected_cards_from_dicts
     from ctxpress.assembly.materializer import materialize_memory_assembly_plan
-    from ctxpress.assembly.replacement import materialize_replacement_assembly_plan
+    from ctxpress.assembly.replacement import (
+        ReplacementMaterializationError,
+        materialize_replacement_assembly_plan,
+    )
     from ctxpress.blocks.grouper import group_atoms
 
     budget = _memory_assembly_budget(
@@ -1071,6 +1119,7 @@ async def _auto_memory_assemble_and_forward(
         context_window,
         analysis,
         replacement_enabled=materialization_strategy == "replacement",
+        reserved_recent_tokens=protected_recent_tokens,
     )
     assembly_started = stage_started_at()
     log_stage(
@@ -1083,10 +1132,14 @@ async def _auto_memory_assemble_and_forward(
         context_window=budget.context_window,
         materialization_strategy=materialization_strategy,
     )
-    plan = GreedyAssemblyPlanner().plan_candidate_set(candidate_set, budget=budget)
+    plan = GreedyAssemblyPlanner().plan_candidate_set(
+        candidate_set,
+        budget=budget,
+        protected_turn_ids=protected_turn_ids,
+    )
     cards = projected_cards_from_dicts(candidate_set.candidate_cards)
     selected_items = [item for item in plan.items if item.depth != "omit"]
-    if not any(item.depth != "omit" for item in plan.items):
+    if not selected_items and materialization_strategy != "replacement":
         trace["assembly_plan"] = plan.as_dict()
         log_stage(
             pipeline="auto_memory",
@@ -1118,18 +1171,33 @@ async def _auto_memory_assemble_and_forward(
             reason="memory_assembly_no_selected_cards",
             trace=trace,
         )
-    log_stage(
-        pipeline="auto_memory",
-        stage="assembly",
-        status="ok",
-        request_id=request_id,
-        session_id=session_id,
-        started_at=assembly_started,
-        plan_id=plan.plan_id,
-        item_count=len(plan.items),
-        selected_items=len(selected_items),
-        selected_tokens=sum(item.token_cost for item in selected_items),
-    )
+    if not selected_items:
+        trace["assembly_plan"] = plan.as_dict()
+        log_stage(
+            pipeline="auto_memory",
+            stage="assembly",
+            status="ok",
+            request_id=request_id,
+            session_id=session_id,
+            started_at=assembly_started,
+            reason="replacement_mandatory_only",
+            item_count=len(plan.items),
+            selected_items=0,
+            selected_tokens=0,
+        )
+    else:
+        log_stage(
+            pipeline="auto_memory",
+            stage="assembly",
+            status="ok",
+            request_id=request_id,
+            session_id=session_id,
+            started_at=assembly_started,
+            plan_id=plan.plan_id,
+            item_count=len(plan.items),
+            selected_items=len(selected_items),
+            selected_tokens=sum(item.token_cost for item in selected_items),
+        )
 
     materialization_started = stage_started_at()
     log_stage(
@@ -1152,7 +1220,7 @@ async def _auto_memory_assemble_and_forward(
                 cards=cards,
                 counter=counter,
                 store=store,
-                mandatory_policy={"recent_complete_turns": 0},
+                mandatory_policy={"recent_complete_turns": recent_full_turn_count},
             )
         else:
             materialized = materialize_memory_assembly_plan(
@@ -1165,6 +1233,44 @@ async def _auto_memory_assemble_and_forward(
                 counter=counter,
                 store=store,
             )
+    except ReplacementMaterializationError as exc:
+        _log.warning(
+            "auto memory materialization fell back for %s: %s",
+            request_id,
+            exc,
+        )
+        trace["assembly_plan"] = plan.as_dict()
+        trace["materialization_error"] = str(exc)
+        log_stage(
+            pipeline="auto_memory",
+            stage="materialization",
+            status="fallback",
+            request_id=request_id,
+            session_id=session_id,
+            started_at=materialization_started,
+            reason="memory_materialization_error",
+            error=str(exc),
+            plan_id=plan.plan_id,
+        )
+        return await _auto_memory_fallback_and_forward(
+            request_id=request_id,
+            session_id=session_id,
+            parsed=parsed,
+            fmt_name=fmt_name,
+            body_bytes=body_bytes,
+            method=method,
+            url=url,
+            headers=headers,
+            params=params,
+            is_streaming=is_streaming,
+            upstream=upstream,
+            bus=bus,
+            start_time=start_time,
+            counter=counter,
+            store=store,
+            reason="memory_materialization_error",
+            trace=trace,
+        )
     except Exception:
         _log.exception("auto memory materialization failed for %s", request_id)
         trace["assembly_plan"] = plan.as_dict()
@@ -1469,6 +1575,76 @@ def _completed_memory_turn_count(
     )
 
 
+def _recent_visible_turn_ids(
+    visible_history_turn_ids: tuple[str, ...],
+    count: int,
+) -> tuple[str, ...]:
+    if count <= 0:
+        return ()
+    return tuple(visible_history_turn_ids[-count:])
+
+
+def _expand_protected_turn_ids(
+    store: object | None,
+    *,
+    session_id: str,
+    turn_ids: tuple[str, ...],
+) -> tuple[str, ...]:
+    if not turn_ids:
+        return ()
+    expanded = dict.fromkeys(turn_ids)
+    if (
+        store is None
+        or not hasattr(store, "get_canonical_turn")
+        or not hasattr(store, "list_canonical_turns")
+    ):
+        return tuple(expanded)
+    hashes = set()
+    for turn_id in turn_ids:
+        turn = store.get_canonical_turn(turn_id)
+        content_hash = str(getattr(turn, "content_hash", "") or "") if turn is not None else ""
+        if content_hash:
+            hashes.add(content_hash)
+    if not hashes:
+        return tuple(expanded)
+    for turn in store.list_canonical_turns(session_id) or ():
+        content_hash = str(getattr(turn, "content_hash", "") or "")
+        turn_id = str(getattr(turn, "turn_id", "") or "")
+        if turn_id and content_hash in hashes:
+            expanded.setdefault(turn_id, None)
+    return tuple(expanded)
+
+
+def _protected_turn_token_estimate(
+    store: object | None,
+    counter: object,
+    turn_ids: tuple[str, ...],
+) -> int:
+    if store is None or not hasattr(store, "get_canonical_turn") or not hasattr(counter, "count_text"):
+        return 0
+    total = 0
+    for turn_id in turn_ids:
+        turn = store.get_canonical_turn(turn_id)
+        if turn is None:
+            continue
+        total += int(counter.count_text(_canonical_turn_text(turn)))
+    return total
+
+
+def _canonical_turn_text(turn) -> str:
+    parts = []
+    user_text = str(getattr(turn, "user_text", "") or "").strip()
+    assistant_text = str(getattr(turn, "assistant_text", "") or "").strip()
+    tool_outline = str(getattr(turn, "tool_outline", "") or "").strip()
+    if user_text:
+        parts.append(f"User: {user_text}")
+    if assistant_text:
+        parts.append(f"Assistant: {assistant_text}")
+    if tool_outline:
+        parts.append(f"Tools: {tool_outline}")
+    return "\n".join(parts)
+
+
 def _memory_minimum_index_ready(store: object | None, session_id: str) -> bool:
     if store is None or not hasattr(store, "list_memory_events"):
         return False
@@ -1517,6 +1693,7 @@ def _memory_assembly_budget(
     analysis: PayloadAnalysis,
     *,
     replacement_enabled: bool = False,
+    reserved_recent_tokens: int = 0,
 ):
     from ctxpress.assembly.models import AssemblyBudget
 
@@ -1525,7 +1702,7 @@ def _memory_assembly_budget(
     base_window = context_window if context_window > 0 else analysis.total_tokens + safety + max_memory
     reserved_provider = analysis.system_tokens + analysis.tool_definitions_tokens
     reserved_current = analysis.current_message_tokens
-    reserved_recent = 0 if replacement_enabled else analysis.history_messages_tokens
+    reserved_recent = max(0, int(reserved_recent_tokens)) if replacement_enabled else analysis.history_messages_tokens
     available = max(0, base_window - reserved_provider - reserved_current - reserved_recent - safety)
     if available > max_memory:
         base_window = reserved_provider + reserved_current + reserved_recent + safety + max_memory
