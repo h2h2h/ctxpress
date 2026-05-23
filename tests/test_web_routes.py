@@ -21,6 +21,7 @@ from ctxpress.config import (
     SummaryConfig,
     UpstreamConfig,
 )
+from ctxpress.memory.facts import MEMORY_FACT_FALLBACK_RATIONALE
 from ctxpress.observe.bus import EventBus
 from ctxpress.observe.events import (
     CacheHint,
@@ -680,6 +681,7 @@ def test_turn_context_inspector_pipeline_trace_from_materialized_payload():
         source_turn_ids=("turn-1",),
         source_refs=("source:turn-1:/messages/0",),
         content_hash="hash-fact-pipeline",
+        rationale=MEMORY_FACT_FALLBACK_RATIONALE,
         session_id=session_id,
     )
     materialized = _pipeline_materialized_record(request_id)
@@ -722,6 +724,8 @@ def test_turn_context_inspector_pipeline_trace_from_materialized_payload():
     )
     assert trace["memory"]["events"][0]["raw_context"]["atom_ids"] == ["atom:turn-1"]
     assert trace["memory"]["events"][0]["facts"][0]["fact_id"] == "fact-pipeline"
+    assert trace["memory"]["events"][0]["facts"][0]["fallback"] is True
+    assert trace["memory"]["events"][0]["facts"][0]["consolidation"] == "fallback"
     assert trace["retrieval"]["candidate_card_count"] == 1
     assert trace["retrieval"]["retrieved_turn_count"] == 1
     assert trace["retrieval"]["event_recall"][0]["event_id"] == "event-pipeline"

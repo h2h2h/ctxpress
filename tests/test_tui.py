@@ -605,6 +605,56 @@ def test_inspector_pipeline_mounts_open_event_facts_under_turns() -> None:
     assert "Open event facts stay" in rendered
 
 
+def test_inspector_pipeline_marks_fallback_event_facts() -> None:
+    state = TuiState(demo=True, screen="inspector", inspector_view="pipeline")
+    state.snapshot_data = {
+        "inspector": {
+            "pipeline_trace": {
+                "memory": {
+                    "ready_event_count": 1,
+                    "event_count": 1,
+                    "events": [
+                        {
+                            "event_id": "event-fallback",
+                            "event_index": 1,
+                            "status": "closed",
+                            "turn_ids": ["turn-fallback"],
+                            "facts": [
+                                {
+                                    "fact_id": "fact-fallback",
+                                    "fact_type": "memory",
+                                    "status": "active",
+                                    "what": "Fallback facts are surfaced in the TUI.",
+                                    "source_turn_ids": ["turn-fallback"],
+                                    "fallback": True,
+                                    "consolidation": "fallback",
+                                    "rationale": "Fallback event consolidation from test.",
+                                }
+                            ],
+                            "turns": [{"turn_id": "turn-fallback", "turn_index": 1}],
+                        }
+                    ],
+                }
+            }
+        }
+    }
+    state.expanded_pipeline_nodes.update(
+        {
+            "memory_event:event-fallback",
+            "memory_event:event-fallback:facts",
+            "memory_event:event-fallback:facts:fact-fallback",
+        }
+    )
+
+    rendered = _render_text(state, 120, 30)
+
+    assert "facts=1 fallback=1" in rendered
+    assert "1 facts fallback=1" in rendered
+    assert "memory active fallback" in rendered
+    assert "consolidation" in rendered
+    assert "fallback" in rendered
+
+
 def test_payload_view_switches_forwarded_original_and_diff() -> None:
     state = TuiState(screen="inspector", inspector_view="payload")
     state.snapshot_data = {

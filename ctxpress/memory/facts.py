@@ -14,6 +14,10 @@ from ctxpress.memory.models import CanonicalTurn, MemoryEvent
 
 MEMORY_FACT_EXTRACTION_SOURCE = "memory-fact-extraction-v1"
 MEMORY_FACT_CONSOLIDATION_SOURCE = "memory-event-fact-consolidation-v1"
+MEMORY_FACT_FALLBACK_RATIONALE = (
+    "Fallback event consolidation from turn-level candidate facts after "
+    "event LLM consolidation did not return parseable facts."
+)
 
 _FACT_TYPES = {
     "preference",

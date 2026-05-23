@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from ctxpress.config import Config
 from ctxpress.memory.canonical_turns import canonical_turn_from_request
+from ctxpress.memory.facts import MEMORY_FACT_FALLBACK_RATIONALE
 
 _COMPARE_TEXT_LIMIT = 1200
 
@@ -557,6 +558,7 @@ def _memory_event_fact_traces(
             turn_ids & fact_turn_ids or source_refs & fact_source_refs
         ):
             continue
+        fallback = _fact_is_fallback(fact)
         rows.append(
             {
                 "fact_id": getattr(fact, "fact_id", ""),
@@ -574,11 +576,18 @@ def _memory_event_fact_traces(
                 "source_refs": fact_source_ref_list,
                 "content_hash": getattr(fact, "content_hash", ""),
                 "rationale": getattr(fact, "rationale", ""),
+                "fallback": fallback,
+                "consolidation": "fallback" if fallback else "llm",
                 "superseded_by": getattr(fact, "superseded_by", None),
             }
         )
     rows.sort(key=lambda row: (str(row.get("fact_type") or ""), str(row.get("fact_id") or "")))
     return rows[:12]
+
+
+def _fact_is_fallback(fact) -> bool:
+    rationale = str(getattr(fact, "rationale", "") or "")
+    return rationale.startswith(MEMORY_FACT_FALLBACK_RATIONALE)
 
 
 def _memory_event_turn_fact_traces(

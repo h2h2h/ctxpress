@@ -252,6 +252,8 @@ class TestMemoryConfigValidation:
                 segmentation=MemorySegmentationConfig(
                     mi_quantile=0.35,
                     boundary_threshold=0.75,
+                    hybrid_mi_weight=0.7,
+                    hybrid_keyword_weight=0.3,
                     event_summary_refresh_turn_interval=3,
                 ),
                 retrieval=MemoryRetrievalConfig(
@@ -273,6 +275,10 @@ class TestMemoryConfigValidation:
             MemorySegmentationConfig(mi_quantile=0.0)
         with pytest.raises(ValidationError):
             MemorySegmentationConfig(boundary_threshold=1.5)
+        with pytest.raises(ValidationError):
+            MemorySegmentationConfig(hybrid_mi_weight=-0.1)
+        with pytest.raises(ValidationError):
+            MemorySegmentationConfig(hybrid_mi_weight=0.0, hybrid_keyword_weight=0.0)
         with pytest.raises(ValidationError):
             MemorySegmentationConfig(event_summary_refresh_turn_interval=0)
         cfg = MemorySegmentationConfig(event_summary_refresh_turn_interval=5)

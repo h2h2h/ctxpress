@@ -677,6 +677,10 @@ class TuiState:
         if str(event.get("status") or "") == "closed":
             facts_node_id = f"{event_node_id}:facts"
             facts_expanded = facts_node_id in self.expanded_pipeline_nodes
+            fallback_count = _fallback_fact_count(facts)
+            facts_detail = f"{len(facts)} facts"
+            if fallback_count:
+                facts_detail = f"{facts_detail} fallback={fallback_count}"
             nodes.append(
                 {
                     "node_id": facts_node_id,
@@ -685,7 +689,7 @@ class TuiState:
                     "expandable": bool(facts),
                     "expanded": facts_expanded,
                     "label": "facts",
-                    "detail": f"{len(facts)} facts",
+                    "detail": facts_detail,
                 }
             )
             if facts and facts_expanded:
@@ -2058,7 +2062,11 @@ def _event_node_detail(event: JsonDict) -> str:
     turn_count = len(as_list(event.get("turn_ids")))
     status = str(event.get("status") or "unknown")
     if status == "closed":
-        fact_text = f"facts={len(as_list(event.get('facts')))}"
+        facts = [as_dict(fact) for fact in as_list(event.get("facts"))]
+        fact_text = f"facts={len(facts)}"
+        fallback_count = _fallback_fact_count(facts)
+        if fallback_count:
+            fact_text = f"{fact_text} fallback={fallback_count}"
     else:
         turn_fact_count = sum(
             len(as_list(as_dict(turn).get("facts"))) for turn in as_list(event.get("turns"))
@@ -2095,6 +2103,8 @@ def _fact_node_detail(fact: JsonDict) -> str:
         str(fact.get("fact_type") or "fact"),
         str(fact.get("status") or "unknown"),
     ]
+    if _fact_is_fallback(fact):
+        bits.append("fallback")
     score_bits = []
     if fact.get("confidence") is not None:
         score_bits.append(f"conf={fact.get('confidence')}")
@@ -2106,6 +2116,19 @@ def _fact_node_detail(fact: JsonDict) -> str:
     if what:
         bits.append(what)
     return " ".join(bits)
+
+
+def _fallback_fact_count(facts: list[JsonDict]) -> int:
+    return sum(1 for fact in facts if _fact_is_fallback(fact))
+
+
+def _fact_is_fallback(fact: JsonDict) -> bool:
+    if fact.get("fallback") is True:
+        return True
+    if str(fact.get("consolidation") or "").strip().lower() == "fallback":
+        return True
+    rationale = str(fact.get("rationale") or "")
+    return rationale.startswith("Fallback event consolidation")
 
 
 def _turn_node_label(turn: JsonDict, index: int) -> str:
@@ -2342,6 +2365,9 @@ def _raw_context_detail_rows(raw_context: JsonDict, fallback_turn_ids: list[str]
 
 
 def _fact_detail_nodes(parent_id: str, fact: JsonDict, *, depth: int = 3) -> list[JsonDict]:
+    consolidation = str(fact.get("consolidation") or "")
+    if not consolidation and _fact_is_fallback(fact):
+        consolidation = "fallback"
     rows = _compact_detail_rows(
         [
             ("what", str(fact.get("what") or "")),
@@ -2354,6 +2380,7 @@ def _fact_detail_nodes(parent_id: str, fact: JsonDict, *, depth: int = 3) -> lis
                 ),
             ),
             ("source", str(fact.get("source") or "")),
+            ("consolidation", consolidation),
             ("turns", ", ".join(str(item) for item in as_list(fact.get("source_turn_ids")))),
             ("refs", ", ".join(str(item) for item in as_list(fact.get("source_refs")))),
             ("rationale", str(fact.get("rationale") or "")),

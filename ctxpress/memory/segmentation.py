@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import logging
+import math
 import re
 import time
 from collections.abc import Sequence
@@ -18,10 +19,11 @@ from ctxpress.memory.embeddings import (
     EmbeddingProvider,
     gaussian_mutual_information,
     make_embedding_record,
-    quantile,
     text_sha256,
 )
 from ctxpress.memory.facts import (
+    ExtractedMemoryFact,
+    MEMORY_FACT_FALLBACK_RATIONALE,
     coerce_memory_facts,
     event_fact_record,
     fact_relation,
@@ -44,12 +46,12 @@ from ctxpress.memory.models import (
 _log = logging.getLogger(__name__)
 
 TOPIC_PROMPT_VERSION = "ctxpress-topic-v2"
-BOUNDARY_PROMPT_VERSION = "ctxpress-boundary-v1"
+BOUNDARY_PROMPT_VERSION = "ctxpress-boundary-v2"
 SUMMARY_PROMPT_VERSION = "ctxpress-event-summary-v1"
 ANCHOR_PROMPT_VERSION = "ctxpress-boundary-anchor-v1"
 EVENT_FACTS_PROMPT_VERSION = "ctxpress-event-facts-v1"
 MEMORY_LLM_MAX_TOKENS = 1024
-EVENT_FACTS_LLM_MAX_TOKENS = 2048
+EVENT_FACTS_LLM_MAX_TOKENS = 4096
 
 _TOKEN_RE = re.compile(r"[\w./#:-]{2,}", re.UNICODE)
 _STOPWORDS = {
@@ -97,6 +99,15 @@ class ProcessedSession:
     signals: tuple[TurnTopicSignal, ...]
     candidates: tuple[BoundaryCandidate, ...]
     decisions: tuple[BoundaryDecision, ...]
+
+
+@dataclass(frozen=True)
+class _BoundaryEdgeScore:
+    mi_score: float
+    mi_boundary_score: float
+    keyword_overlap: float
+    keyword_boundary_score: float
+    hybrid_boundary_score: float
 
 
 class MemoryEventBuilder:
@@ -241,26 +252,74 @@ class MemoryEventBuilder:
             gaussian_mutual_information(vectors[i - 1], vectors[i])
             for i in range(1, len(vectors))
         ]
-        threshold = quantile(mi_scores, self.segmentation.mi_quantile)
+        edge_scores = _boundary_edge_scores(mi_scores, signals, self.segmentation)
+        sticky_candidates, sticky_decisions = self._sticky_accepted_boundaries(
+            session_id=session_id,
+            turns=turns,
+        )
+        sticky_candidate_ids = set(sticky_candidates)
+        selected_candidate_ids, threshold = _top_hybrid_boundary_candidate_ids(
+            session_id=session_id,
+            turns=turns,
+            edge_scores=edge_scores,
+            top_fraction=self.segmentation.mi_quantile,
+            exclude_candidate_ids=sticky_candidate_ids,
+        )
         expected_candidate_ids: set[str] = set()
         candidates: list[BoundaryCandidate] = []
         decisions: list[BoundaryDecision] = []
         boundary_right_turns: set[str] = set()
 
-        for index, mi_score in enumerate(mi_scores, start=1):
-            if mi_score > threshold:
-                continue
+        for index, edge_score in enumerate(edge_scores, start=1):
             left = turns[index - 1]
             right = turns[index]
             candidate_id = _candidate_id(session_id, left.turn_id, right.turn_id)
+            sticky = candidate_id in sticky_candidate_ids
+            selected_for_llm = candidate_id in selected_candidate_ids
+            selected = sticky or selected_for_llm
+            _log.info(
+                "boundary hybrid edge score session_id=%s left_turn_id=%s right_turn_id=%s "
+                "selected=%s sticky=%s top_fraction=%.3f hybrid_threshold=%.6f "
+                "mi_score=%.6f mi_boundary_score=%.6f keyword_overlap=%.6f "
+                "keyword_boundary_score=%.6f hybrid_boundary_score=%.6f "
+                "hybrid_mi_weight=%.3f hybrid_keyword_weight=%.3f",
+                session_id,
+                left.turn_id,
+                right.turn_id,
+                selected,
+                sticky,
+                self.segmentation.mi_quantile,
+                threshold,
+                edge_score.mi_score,
+                edge_score.mi_boundary_score,
+                edge_score.keyword_overlap,
+                edge_score.keyword_boundary_score,
+                edge_score.hybrid_boundary_score,
+                self.segmentation.hybrid_mi_weight,
+                self.segmentation.hybrid_keyword_weight,
+            )
+            if sticky:
+                expected_candidate_ids.add(candidate_id)
+                candidate = sticky_candidates[candidate_id]
+                decision = sticky_decisions[candidate_id]
+                if candidate.state != "accepted":
+                    candidate = dataclasses.replace(candidate, state="accepted")
+                    self.store.write_boundary_candidate(candidate)
+                candidates.append(candidate)
+                decisions.append(decision)
+                boundary_right_turns.add(right.turn_id)
+                continue
+            if not selected_for_llm:
+                continue
             expected_candidate_ids.add(candidate_id)
             candidate = BoundaryCandidate(
                 candidate_id=candidate_id,
                 session_id=session_id,
                 left_turn_id=left.turn_id,
                 right_turn_id=right.turn_id,
-                mi_score=mi_score,
+                mi_score=edge_score.mi_score,
                 quantile_threshold=threshold,
+                candidate_reason="hybrid_boundary_score",
                 created_at=self._clock(),
             )
             decision = await self._boundary_decision(
@@ -670,15 +729,21 @@ class MemoryEventBuilder:
             llm_keys = tuple(sorted(str(key) for key in data))
             extracted_facts = coerce_memory_facts(data.get("facts"), limit=16)
         except MemoryLLMProviderError as exc:
-            _log.info("event fact consolidation failed; keeping turn candidates error=%s", exc)
+            _log.info(
+                "event fact consolidation failed; using candidate fallback error=%s",
+                exc,
+            )
             _log.debug("event fact consolidation failed", exc_info=True)
-            return ()
+            extracted_facts = _fallback_event_facts(candidate_facts)
         if not extracted_facts:
             _log.info(
-                "event fact consolidation returned no facts event_id=%s keys=%s",
+                "event fact consolidation returned no facts; using candidate fallback "
+                "event_id=%s keys=%s",
                 event.event_id,
                 list(llm_keys),
             )
+            extracted_facts = _fallback_event_facts(candidate_facts)
+        if not extracted_facts:
             return ()
 
         now = self._clock()
@@ -741,7 +806,37 @@ class MemoryEventBuilder:
         for candidate in self.store.list_boundary_candidates(session_id):
             if candidate.candidate_id in active_ids or candidate.state == "superseded":
                 continue
+            decision = self.store.get_boundary_decision(_decision_id(candidate.candidate_id))
+            if (
+                isinstance(decision, BoundaryDecision)
+                and decision.accepted
+            ):
+                continue
             self.store.write_boundary_candidate(dataclasses.replace(candidate, state="superseded"))
+
+    def _sticky_accepted_boundaries(
+        self,
+        *,
+        session_id: str,
+        turns: Sequence[CanonicalTurn],
+    ) -> tuple[dict[str, BoundaryCandidate], dict[str, BoundaryDecision]]:
+        adjacent_candidate_ids = {
+            _candidate_id(session_id, turns[index - 1].turn_id, turns[index].turn_id)
+            for index in range(1, len(turns))
+        }
+        candidates: dict[str, BoundaryCandidate] = {}
+        decisions: dict[str, BoundaryDecision] = {}
+        for candidate in self.store.list_boundary_candidates(session_id):
+            if candidate.candidate_id not in adjacent_candidate_ids:
+                continue
+            decision = self.store.get_boundary_decision(_decision_id(candidate.candidate_id))
+            if not isinstance(decision, BoundaryDecision):
+                continue
+            if not decision.accepted:
+                continue
+            candidates[candidate.candidate_id] = candidate
+            decisions[candidate.candidate_id] = decision
+        return candidates, decisions
 
 
 def _store_supports_memory_events(store) -> bool:
@@ -773,6 +868,139 @@ def _store_supports_fact_records(store) -> bool:
         hasattr(store, name)
         for name in ("write_fact_record", "list_fact_records", "write_fact_link")
     )
+
+
+def _boundary_edge_scores(
+    mi_scores: Sequence[float],
+    signals: Sequence[TurnTopicSignal],
+    segmentation: MemorySegmentationConfig,
+) -> tuple[_BoundaryEdgeScore, ...]:
+    mi_boundary_scores = _mi_boundary_scores(mi_scores)
+    mi_weight = float(segmentation.hybrid_mi_weight)
+    keyword_weight = float(segmentation.hybrid_keyword_weight)
+    weight_total = mi_weight + keyword_weight
+    if weight_total <= 0.0:
+        mi_weight = 1.0
+        keyword_weight = 0.0
+        weight_total = 1.0
+    out: list[_BoundaryEdgeScore] = []
+    for index, mi_score in enumerate(mi_scores, start=1):
+        keyword_overlap, keyword_boundary_score = _keyword_signal_scores(
+            signals[index - 1],
+            signals[index],
+        )
+        hybrid_boundary_score = (
+            (mi_boundary_scores[index - 1] * mi_weight)
+            + (keyword_boundary_score * keyword_weight)
+        ) / weight_total
+        out.append(
+            _BoundaryEdgeScore(
+                mi_score=float(mi_score),
+                mi_boundary_score=mi_boundary_scores[index - 1],
+                keyword_overlap=keyword_overlap,
+                keyword_boundary_score=keyword_boundary_score,
+                hybrid_boundary_score=_clamp01(hybrid_boundary_score),
+            )
+        )
+    return tuple(out)
+
+
+def _top_hybrid_boundary_candidate_ids(
+    *,
+    session_id: str,
+    turns: Sequence[CanonicalTurn],
+    edge_scores: Sequence[_BoundaryEdgeScore],
+    top_fraction: float,
+    exclude_candidate_ids: set[str],
+) -> tuple[set[str], float]:
+    scored_edges: list[tuple[int, str, float]] = []
+    for index, edge_score in enumerate(edge_scores, start=1):
+        candidate_id = _candidate_id(session_id, turns[index - 1].turn_id, turns[index].turn_id)
+        if candidate_id in exclude_candidate_ids:
+            continue
+        scored_edges.append((index, candidate_id, edge_score.hybrid_boundary_score))
+    if not scored_edges:
+        return set(), 1.0
+
+    selected_count = max(1, math.ceil(len(scored_edges) * _clamp01(top_fraction)))
+    selected_edges = sorted(scored_edges, key=lambda item: (-item[2], item[0]))[:selected_count]
+    threshold = selected_edges[-1][2]
+    selected_ids = {candidate_id for _index, candidate_id, _score in selected_edges}
+    return selected_ids, threshold
+
+
+def _mi_boundary_scores(mi_scores: Sequence[float]) -> tuple[float, ...]:
+    if not mi_scores:
+        return ()
+    values = [float(score) for score in mi_scores]
+    lo = min(values)
+    hi = max(values)
+    span = hi - lo
+    if span <= 1e-12:
+        return tuple(1.0 for _score in values)
+    return tuple(_clamp01(1.0 - ((score - lo) / span)) for score in values)
+
+
+def _keyword_signal_scores(
+    left_signal: TurnTopicSignal,
+    right_signal: TurnTopicSignal,
+) -> tuple[float, float]:
+    left = _keyword_terms(left_signal)
+    right = _keyword_terms(right_signal)
+    if not left or not right:
+        return 0.0, 0.0
+    matched_right: set[str] = set()
+    matches = 0
+    for left_term in sorted(left, key=lambda item: (-len(item), item)):
+        match = next(
+            (
+                right_term
+                for right_term in sorted(right, key=lambda item: (-len(item), item))
+                if right_term not in matched_right
+                and _keyword_terms_match(left_term, right_term)
+            ),
+            None,
+        )
+        if match is None:
+            continue
+        matched_right.add(match)
+        matches += 1
+    overlap = _clamp01(matches / min(len(left), len(right)))
+    return overlap, 1.0 - overlap
+
+
+def _keyword_terms(signal: TurnTopicSignal) -> set[str]:
+    terms: set[str] = set()
+    values = (signal.topic, *signal.keywords)
+    for value in values:
+        normalized = _normalize_keyword_term(value)
+        if normalized:
+            terms.add(normalized)
+        for token in _tokens(_string(value)):
+            normalized_token = _normalize_keyword_term(token)
+            if normalized_token:
+                terms.add(normalized_token)
+    return terms
+
+
+def _keyword_terms_match(left: str, right: str) -> bool:
+    if left == right:
+        return True
+    if min(len(left), len(right)) < 3:
+        return False
+    return left in right or right in left
+
+
+def _normalize_keyword_term(raw: Any) -> str:
+    term = re.sub(r"\s+", " ", _string(raw).strip().casefold())
+    term = term.strip(" \t\r\n,.;:!?，。；：！？()（）[]【】{}")
+    if len(term) < 2 or term in _STOPWORDS or term.isdigit():
+        return ""
+    return term
+
+
+def _clamp01(value: float) -> float:
+    return min(1.0, max(0.0, float(value)))
 
 
 def _event_candidate_facts(
@@ -848,6 +1076,38 @@ def _supersede_related_candidate_facts(
                 )
             )
             break
+
+
+def _fallback_event_facts(candidate_facts: Sequence[FactRecord]) -> tuple[ExtractedMemoryFact, ...]:
+    out: list[ExtractedMemoryFact] = []
+    seen: set[tuple[str, str, str, str, str]] = set()
+    for fact in candidate_facts:
+        key = (
+            fact.subject.strip().casefold(),
+            fact.verb.strip().casefold(),
+            fact.object.strip().casefold(),
+            fact.what.strip().casefold(),
+            str(fact.fact_type).strip().casefold(),
+        )
+        if key in seen or not fact.what.strip():
+            continue
+        seen.add(key)
+        out.append(
+            ExtractedMemoryFact(
+                subject=fact.subject,
+                verb=fact.verb,
+                object=fact.object,
+                what=fact.what,
+                fact_type=fact.fact_type,
+                confidence=fact.confidence,
+                importance=fact.importance,
+                rationale=MEMORY_FACT_FALLBACK_RATIONALE,
+                source_turn_ids=fact.source_turn_ids,
+            )
+        )
+        if len(out) >= 16:
+            break
+    return tuple(out)
 
 
 def _turn_is_closed(turn: CanonicalTurn) -> bool:
@@ -937,8 +1197,9 @@ def _render_boundary_prompt(
         "Same_Topic/Direct_Resp/Continuation for continuations.\n"
         "Return JSON with high_label, high_prob, low_label, low_prob, and optional "
         "boundary_probability.\n\n"
-        f"MI score: {candidate.mi_score:.6f}; candidate threshold: "
-        f"{candidate.quantile_threshold:.6f}\n\n"
+        f"MI score: {candidate.mi_score:.6f}; hybrid candidate threshold: "
+        f"{candidate.quantile_threshold:.6f}; candidate reason: "
+        f"{candidate.candidate_reason}\n\n"
         f"Left topic: {left_signal.topic}; keywords={list(left_signal.keywords)}\n"
         f"Left turn:\n{_turn_text(left)}\n\n"
         f"Right topic: {right_signal.topic}; keywords={list(right_signal.keywords)}\n"

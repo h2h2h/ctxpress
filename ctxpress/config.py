@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class ListenConfig(BaseModel):
@@ -206,6 +206,8 @@ class MemorySegmentationConfig(BaseModel):
     boundary_threshold: float = 0.75
     max_prompt_chars: int = 6000
     event_summary_refresh_turn_interval: int = 4
+    hybrid_mi_weight: float = 0.70
+    hybrid_keyword_weight: float = 0.30
 
     @field_validator("mi_quantile", "boundary_threshold")
     @classmethod
@@ -213,6 +215,19 @@ class MemorySegmentationConfig(BaseModel):
         if not (0.0 < v <= 1.0):
             raise ValueError(f"value must be in (0, 1], got {v}")
         return v
+
+    @field_validator("hybrid_mi_weight", "hybrid_keyword_weight")
+    @classmethod
+    def _non_negative_hybrid_weight(cls, v: float) -> float:
+        if v < 0.0:
+            raise ValueError(f"hybrid weights must be non-negative, got {v}")
+        return v
+
+    @model_validator(mode="after")
+    def _hybrid_weights_must_have_signal(self):
+        if self.hybrid_mi_weight + self.hybrid_keyword_weight <= 0.0:
+            raise ValueError("at least one hybrid boundary score weight must be positive")
+        return self
 
     @field_validator("max_prompt_chars")
     @classmethod

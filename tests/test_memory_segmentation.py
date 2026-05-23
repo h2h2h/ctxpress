@@ -8,8 +8,21 @@ import pytest
 from ctxpress.config import MemorySegmentationConfig
 from ctxpress.memory.canonical_turns import canonical_turn_content_hash
 from ctxpress.memory.embeddings import HashingEmbeddingProvider
-from ctxpress.memory.models import CanonicalTurn
-from ctxpress.memory.segmentation import MemoryEventBuilder, _render_topic_prompt
+from ctxpress.memory.llm import MemoryLLMProviderResponseError
+from ctxpress.memory.models import (
+    BoundaryCandidate,
+    BoundaryDecision,
+    CanonicalTurn,
+    EmbeddingRecord,
+    TurnTopicSignal,
+)
+from ctxpress.memory.segmentation import (
+    MemoryEventBuilder,
+    _boundary_edge_scores,
+    _candidate_id,
+    _decision_id,
+    _render_topic_prompt,
+)
 from ctxpress.store.sqlite import SqliteStore
 
 
@@ -89,6 +102,14 @@ class FakeMemoryLLM:
         return {}
 
 
+class FailingEventFactsLLM(FakeMemoryLLM):
+    async def complete_json(self, prompt: str, *, system: str, max_tokens: int = 512):
+        if "Consolidate durable facts" in prompt:
+            self.calls.append({"prompt": prompt, "system": system, "max_tokens": max_tokens})
+            raise MemoryLLMProviderResponseError("invalid event facts JSON")
+        return await super().complete_json(prompt, system=system, max_tokens=max_tokens)
+
+
 @pytest.fixture
 def store(tmp_path: Path):
     sqlite = SqliteStore(tmp_path / "memory.db")
@@ -162,7 +183,7 @@ async def test_memory_event_builder_creates_signals_boundaries_and_events(store:
         call for call in llm.calls if "Consolidate durable facts" in str(call.get("prompt") or "")
     ]
     other_calls = [call for call in llm.calls if call not in event_fact_calls]
-    assert {call["max_tokens"] for call in event_fact_calls} == {2048}
+    assert {call["max_tokens"] for call in event_fact_calls} == {4096}
     assert {call["max_tokens"] for call in other_calls} == {1024}
 
     active_facts = store.list_fact_records(session_id="sess-1", status="active")
@@ -177,6 +198,157 @@ async def test_memory_event_builder_creates_signals_boundaries_and_events(store:
     rerun = await builder.process_session("sess-1")
     assert len(rerun.events) == 2
     assert len(store.list_boundary_candidates("sess-1")) == 1
+
+
+@pytest.mark.asyncio
+async def test_event_fact_consolidation_falls_back_to_turn_candidates(store: SqliteStore) -> None:
+    turn1 = CanonicalTurn(
+        turn_id="turn-1",
+        session_id="sess-facts-fallback",
+        conversation_id="conv-1",
+        turn_index=0,
+        timestamp=1.0,
+        request_id="req-1",
+        user_text="先熟悉 ctxpress 项目，之后我们讨论重构计划",
+        assistant_text="我阅读了项目结构和关键模块。",
+        content_hash="hash-turn-1",
+        created_at=1.0,
+    )
+    turn2 = CanonicalTurn(
+        turn_id="turn-2",
+        session_id="sess-facts-fallback",
+        conversation_id="conv-1",
+        turn_index=1,
+        timestamp=2.0,
+        request_id="req-2",
+        user_text="without HITL 时 Assembly 怎么决定放什么、放多深、放哪里？",
+        assistant_text="讨论了 retrieval 后按预算贪心组装上下文。",
+        content_hash="hash-turn-2",
+        created_at=2.0,
+    )
+    store.write_canonical_turn(turn1)
+    store.write_canonical_turn(turn2)
+    llm = FailingEventFactsLLM()
+    builder = MemoryEventBuilder(
+        store=store,
+        embedding_provider=HashingEmbeddingProvider(dim=32),
+        llm_provider=llm,
+        segmentation=MemorySegmentationConfig(mi_quantile=0.35, boundary_threshold=0.75),
+        clock=lambda: 10.0,
+    )
+
+    await builder.process_session("sess-facts-fallback")
+
+    active_facts = store.list_fact_records(session_id="sess-facts-fallback", status="active")
+    superseded_facts = store.list_fact_records(session_id="sess-facts-fallback", status="superseded")
+    assert len(active_facts) == 1
+    assert active_facts[0].source_turn_ids == ("turn-1",)
+    assert "before refactor planning" in active_facts[0].what
+    assert active_facts[0].content_hash != "hash-turn-1"
+    assert any(fact.superseded_by == active_facts[0].fact_id for fact in superseded_facts)
+
+
+@pytest.mark.asyncio
+async def test_accepted_boundary_remains_sticky_when_it_falls_out_of_top_rank(
+    store: SqliteStore,
+) -> None:
+    turns = tuple(
+        CanonicalTurn(
+            turn_id=f"turn-{index}",
+            session_id="sess-sticky-boundary",
+            turn_index=index,
+            timestamp=float(index),
+            user_text=f"topic {index}",
+            assistant_text=f"answer {index}",
+            content_hash=f"hash-{index}",
+        )
+        for index in range(4)
+    )
+    signals: list[TurnTopicSignal] = []
+    for index, vector in enumerate(
+        (
+            (1.0, 0.0, 0.5),
+            (0.0, 1.0, 0.5),
+            (0.2, 0.3, 0.9),
+            (0.9, 0.1, 0.2),
+        )
+    ):
+        embedding_ref = f"emb-sticky-{index}"
+        store.write_embedding_record(
+            EmbeddingRecord(
+                embedding_ref=embedding_ref,
+                provider="test",
+                model="test",
+                dims=len(vector),
+                vector=vector,
+                text_hash=f"hash-emb-{index}",
+                created_at=1.0,
+            )
+        )
+        signals.append(
+            TurnTopicSignal(
+                signal_id=f"signal-{index}",
+                turn_id=turns[index].turn_id,
+                topic=f"topic {index}",
+                keywords=(f"keyword-{index}",),
+                embedding_ref=embedding_ref,
+                prompt_version="test",
+                content_hash=turns[index].content_hash,
+            )
+        )
+
+    sticky_candidate_id = _candidate_id(
+        "sess-sticky-boundary",
+        "turn-1",
+        "turn-2",
+    )
+    store.write_boundary_candidate(
+        BoundaryCandidate(
+            candidate_id=sticky_candidate_id,
+            session_id="sess-sticky-boundary",
+            left_turn_id="turn-1",
+            right_turn_id="turn-2",
+            mi_score=0.9,
+            quantile_threshold=0.9,
+            candidate_reason="hybrid_boundary_score",
+            state="superseded",
+            created_at=1.0,
+        )
+    )
+    store.write_boundary_decision(
+        BoundaryDecision(
+            decision_id=_decision_id(sticky_candidate_id),
+            candidate_id=sticky_candidate_id,
+            high_label="Topic_Shift",
+            high_prob=0.95,
+            low_label="Continuation",
+            low_prob=0.05,
+            boundary_probability=0.95,
+            accepted=True,
+            model="fake",
+            prompt_version="older-boundary-version",
+            created_at=1.0,
+        )
+    )
+
+    llm = FakeMemoryLLM()
+    builder = MemoryEventBuilder(
+        store=store,
+        embedding_provider=HashingEmbeddingProvider(dim=8),
+        llm_provider=llm,
+        segmentation=MemorySegmentationConfig(mi_quantile=0.34, boundary_threshold=0.75),
+        clock=lambda: 10.0,
+    )
+
+    candidates, _decisions, boundary_right_turns = await builder._decide_boundaries(
+        session_id="sess-sticky-boundary",
+        turns=turns,
+        signals=tuple(signals),
+    )
+
+    assert "turn-2" in boundary_right_turns
+    assert store.list_boundary_candidates("sess-sticky-boundary")[0].state == "accepted"
+    assert any(candidate.candidate_id == sticky_candidate_id for candidate in candidates)
 
 
 @pytest.mark.asyncio
@@ -378,6 +550,56 @@ def test_topic_signal_prompt_uses_only_full_canonical_text() -> None:
     assert "Tools: read file /tmp/example.md" in prompt
     assert '"facts"' in prompt
     assert "Allowed fact_type values" in prompt
+
+
+def test_hybrid_boundary_score_combines_mi_and_keyword_overlap() -> None:
+    signals = (
+        TurnTopicSignal(
+            signal_id="signal-relativity",
+            turn_id="turn-relativity",
+            topic="relativity explanation",
+            keywords=("relativity", "physics"),
+        ),
+        TurnTopicSignal(
+            signal_id="signal-go",
+            turn_id="turn-go",
+            topic="go learning plan",
+            keywords=("go", "board game", "learning"),
+        ),
+        TurnTopicSignal(
+            signal_id="signal-recipe",
+            turn_id="turn-recipe",
+            topic="tomato egg recipe",
+            keywords=("tomato egg", "recipe", "cooking"),
+        ),
+        TurnTopicSignal(
+            signal_id="signal-noodle",
+            turn_id="turn-noodle",
+            topic="tomato egg noodle recipe",
+            keywords=("tomato egg noodle", "tomato egg", "noodles", "recipe"),
+        ),
+    )
+
+    scores = _boundary_edge_scores(
+        (0.10, 0.40, 0.90),
+        signals,
+        MemorySegmentationConfig(hybrid_mi_weight=0.70, hybrid_keyword_weight=0.30),
+    )
+
+    assert scores[1].mi_boundary_score < scores[0].mi_boundary_score
+    assert scores[1].keyword_boundary_score == 1.0
+    assert scores[2].keyword_boundary_score < scores[1].keyword_boundary_score
+    assert scores[1].hybrid_boundary_score > scores[2].hybrid_boundary_score
+
+    missing_keyword_scores = _boundary_edge_scores(
+        (0.10,),
+        (
+            TurnTopicSignal(signal_id="signal-empty-left", turn_id="turn-empty-left", topic=""),
+            TurnTopicSignal(signal_id="signal-empty-right", turn_id="turn-empty-right", topic=""),
+        ),
+        MemorySegmentationConfig(hybrid_mi_weight=0.70, hybrid_keyword_weight=0.30),
+    )
+    assert missing_keyword_scores[0].keyword_boundary_score == 0.0
 
 
 def _summary_call_count(llm: FakeMemoryLLM) -> int:
