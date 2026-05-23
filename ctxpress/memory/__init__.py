@@ -3,6 +3,7 @@
 from ctxpress.memory.canonical_turns import (
     canonical_turn_content_hash,
     canonical_turn_from_request,
+    canonical_turn_semantic_hash,
     canonical_turn_with_response,
     canonical_turns_from_visible_history,
 )
@@ -35,6 +36,7 @@ __all__ = [
     "TurnTopicSignal",
     "canonical_turn_content_hash",
     "canonical_turn_from_request",
+    "canonical_turn_semantic_hash",
     "canonical_turns_from_visible_history",
     "canonical_turn_with_response",
     "HistorySyncResult",

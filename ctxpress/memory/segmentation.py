@@ -13,6 +13,7 @@ from typing import Any
 
 from ctxpress.config import MemorySegmentationConfig
 from ctxpress.feedback.model import FactRecord
+from ctxpress.memory.canonical_turns import canonical_turn_semantic_hash
 from ctxpress.memory.embeddings import (
     EmbeddingProvider,
     gaussian_mutual_information,
@@ -48,6 +49,7 @@ SUMMARY_PROMPT_VERSION = "ctxpress-event-summary-v1"
 ANCHOR_PROMPT_VERSION = "ctxpress-boundary-anchor-v1"
 EVENT_FACTS_PROMPT_VERSION = "ctxpress-event-facts-v1"
 MEMORY_LLM_MAX_TOKENS = 1024
+EVENT_FACTS_LLM_MAX_TOKENS = 2048
 
 _TOKEN_RE = re.compile(r"[\w./#:-]{2,}", re.UNICODE)
 _STOPWORDS = {
@@ -138,6 +140,7 @@ class MemoryEventBuilder:
                 for turn in (self.store.list_canonical_turns(session_id) or ())
                 if _turn_is_closed(turn)
             )
+            turns = _dedupe_equivalent_turns(turns)
             if not turns:
                 return ProcessedSession(session_id, (), (), (), ())
 
@@ -662,7 +665,7 @@ class MemoryEventBuilder:
                         "Consolidate durable facts for a closed ctxpress MemoryEvent. "
                         "Return only JSON."
                     ),
-                    max_tokens=MEMORY_LLM_MAX_TOKENS,
+                    max_tokens=EVENT_FACTS_LLM_MAX_TOKENS,
                 )
             llm_keys = tuple(sorted(str(key) for key in data))
             extracted_facts = coerce_memory_facts(data.get("facts"), limit=16)
@@ -852,6 +855,29 @@ def _turn_is_closed(turn: CanonicalTurn) -> bool:
         str(getattr(turn, "assistant_text", "") or "").strip()
         or str(getattr(turn, "tool_outline", "") or "").strip()
     )
+
+
+def _dedupe_equivalent_turns(turns: Sequence[CanonicalTurn]) -> tuple[CanonicalTurn, ...]:
+    out: list[CanonicalTurn] = []
+    seen: dict[tuple[int, str], int] = {}
+    for turn in turns:
+        key = (turn.turn_index, canonical_turn_semantic_hash(turn))
+        index = seen.get(key)
+        if index is None:
+            seen[key] = len(out)
+            out.append(turn)
+            continue
+        if _prefer_turn(turn, out[index]):
+            out[index] = turn
+    return tuple(out)
+
+
+def _prefer_turn(candidate: CanonicalTurn, current: CanonicalTurn) -> bool:
+    candidate_is_history = bool(candidate.metadata.get("history_sync"))
+    current_is_history = bool(current.metadata.get("history_sync"))
+    if candidate_is_history != current_is_history:
+        return not candidate_is_history
+    return candidate.timestamp < current.timestamp
 
 
 def _latest_signal_by_turn(signals: Sequence[TurnTopicSignal]) -> dict[str, TurnTopicSignal]:

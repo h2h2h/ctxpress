@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from ctxpress.config import MemorySegmentationConfig
+from ctxpress.memory.canonical_turns import canonical_turn_content_hash
 from ctxpress.memory.embeddings import HashingEmbeddingProvider
 from ctxpress.memory.models import CanonicalTurn
 from ctxpress.memory.segmentation import MemoryEventBuilder, _render_topic_prompt
@@ -156,7 +158,12 @@ async def test_memory_event_builder_creates_signals_boundaries_and_events(store:
     assert first_raw is not None
     assert first_raw.payload_refs == ("payload:req-1",)
     assert store.get_embedding_record(first_summary.embedding_ref) is not None
-    assert {call["max_tokens"] for call in llm.calls} == {1024}
+    event_fact_calls = [
+        call for call in llm.calls if "Consolidate durable facts" in str(call.get("prompt") or "")
+    ]
+    other_calls = [call for call in llm.calls if call not in event_fact_calls]
+    assert {call["max_tokens"] for call in event_fact_calls} == {2048}
+    assert {call["max_tokens"] for call in other_calls} == {1024}
 
     active_facts = store.list_fact_records(session_id="sess-1", status="active")
     candidate_facts = store.list_fact_records(session_id="sess-1", status="candidate")
@@ -292,6 +299,58 @@ async def test_open_event_closure_forces_final_summary_and_boundary_anchor(
     assert _summary_call_count(llm) == 3
     assert events[0].boundary_anchor_id is not None
     assert store.get_boundary_anchor(events[0].boundary_anchor_id) is not None
+
+
+@pytest.mark.asyncio
+async def test_memory_event_builder_dedupes_equivalent_history_turns(store: SqliteStore) -> None:
+    live = CanonicalTurn(
+        turn_id="turn-live",
+        session_id="sess-dedupe",
+        turn_index=0,
+        timestamp=1.0,
+        request_id="turn-live",
+        user_text="How should I learn calculus?",
+        assistant_text="Start with limits and derivatives.",
+        source_refs=("src-live",),
+    )
+    history = CanonicalTurn(
+        turn_id="hist-duplicate",
+        session_id="sess-dedupe",
+        turn_index=0,
+        timestamp=2.0,
+        request_id="hist-duplicate",
+        user_text="How should I learn calculus?",
+        assistant_text="Start with limits and derivatives.",
+        source_refs=("src-history-user", "src-history-assistant"),
+        metadata={"history_sync": True},
+    )
+    next_turn = CanonicalTurn(
+        turn_id="turn-next",
+        session_id="sess-dedupe",
+        turn_index=1,
+        timestamp=3.0,
+        request_id="turn-next",
+        user_text="How should I learn Go?",
+        assistant_text="Start with the rules and life-and-death problems.",
+    )
+    for turn in (live, history, next_turn):
+        store.write_canonical_turn(replace(turn, content_hash=canonical_turn_content_hash(turn)))
+    builder = MemoryEventBuilder(
+        store=store,
+        embedding_provider=HashingEmbeddingProvider(dim=16),
+        llm_provider=None,
+        segmentation=MemorySegmentationConfig(boundary_threshold=1.0),
+        clock=lambda: 4.0,
+    )
+
+    result = await builder.process_session("sess-dedupe")
+
+    assert [signal.turn_id for signal in result.signals] == ["turn-live", "turn-next"]
+    assert len(result.events) == 1
+    assert store.list_memory_event_turn_ids(result.events[0].event_id) == (
+        "turn-live",
+        "turn-next",
+    )
 
 
 def test_topic_signal_prompt_uses_only_full_canonical_text() -> None:

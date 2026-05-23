@@ -674,37 +674,38 @@ class TuiState:
                 rows=_raw_context_detail_rows(raw_context, turn_ids),
             )
         )
-        facts_node_id = f"{event_node_id}:facts"
-        facts_expanded = facts_node_id in self.expanded_pipeline_nodes
-        nodes.append(
-            {
-                "node_id": facts_node_id,
-                "kind": "facts",
-                "depth": 1,
-                "expandable": bool(facts),
-                "expanded": facts_expanded,
-                "label": "facts",
-                "detail": f"{len(facts)} facts",
-            }
-        )
-        if facts and facts_expanded:
-            for index, fact in enumerate(facts):
-                fact_id = str(fact.get("fact_id") or f"fact-{index + 1}")
-                fact_node_id = f"{facts_node_id}:{fact_id}"
-                fact_expanded = fact_node_id in self.expanded_pipeline_nodes
-                nodes.append(
-                    {
-                        "node_id": fact_node_id,
-                        "kind": "fact",
-                        "depth": 2,
-                        "expandable": True,
-                        "expanded": fact_expanded,
-                        "label": fact_id,
-                        "detail": _fact_node_detail(fact),
-                    }
-                )
-                if fact_expanded:
-                    nodes.extend(_fact_detail_nodes(fact_node_id, fact))
+        if str(event.get("status") or "") == "closed":
+            facts_node_id = f"{event_node_id}:facts"
+            facts_expanded = facts_node_id in self.expanded_pipeline_nodes
+            nodes.append(
+                {
+                    "node_id": facts_node_id,
+                    "kind": "facts",
+                    "depth": 1,
+                    "expandable": bool(facts),
+                    "expanded": facts_expanded,
+                    "label": "facts",
+                    "detail": f"{len(facts)} facts",
+                }
+            )
+            if facts and facts_expanded:
+                for index, fact in enumerate(facts):
+                    fact_id = str(fact.get("fact_id") or f"fact-{index + 1}")
+                    fact_node_id = f"{facts_node_id}:{fact_id}"
+                    fact_expanded = fact_node_id in self.expanded_pipeline_nodes
+                    nodes.append(
+                        {
+                            "node_id": fact_node_id,
+                            "kind": "fact",
+                            "depth": 2,
+                            "expandable": True,
+                            "expanded": fact_expanded,
+                            "label": fact_id,
+                            "detail": _fact_node_detail(fact),
+                        }
+                    )
+                    if fact_expanded:
+                        nodes.extend(_fact_detail_nodes(fact_node_id, fact))
         turns_node_id = f"{event_node_id}:turns"
         turns_expanded = turns_node_id in self.expanded_pipeline_nodes
         nodes.append(
@@ -2055,9 +2056,15 @@ def _depth_cost(costs: JsonDict, depth: str, fallback: object) -> int:
 
 def _event_node_detail(event: JsonDict) -> str:
     turn_count = len(as_list(event.get("turn_ids")))
-    fact_count = len(as_list(event.get("facts")))
     status = str(event.get("status") or "unknown")
-    return f"{status} turns={turn_count} facts={fact_count} {event.get('event_id') or ''}".strip()
+    if status == "closed":
+        fact_text = f"facts={len(as_list(event.get('facts')))}"
+    else:
+        turn_fact_count = sum(
+            len(as_list(as_dict(turn).get("facts"))) for turn in as_list(event.get("turns"))
+        )
+        fact_text = f"turn_facts={turn_fact_count}"
+    return f"{status} turns={turn_count} {fact_text} {event.get('event_id') or ''}".strip()
 
 
 def _summary_node_detail(summary: JsonDict) -> str:
@@ -2118,6 +2125,9 @@ def _turn_node_detail(turn: JsonDict) -> str:
         bits.append(f"topic={topic_text}")
     if turn.get("tool_outline_available"):
         bits.append("tools")
+    fact_count = len(as_list(turn.get("facts")))
+    if fact_count:
+        bits.append(f"facts={fact_count}")
     summary = _short(str(turn.get("summary") or ""), 100)
     if summary:
         bits.append(summary)
@@ -2147,6 +2157,7 @@ def _turn_detail_nodes(
     ]
     if topic and topic_expanded:
         nodes.extend(_topic_detail_nodes(topic_node_id, topic))
+    nodes.extend(_turn_fact_nodes(expanded_nodes, parent_id, as_list(turn.get("facts"))))
     rows = _compact_detail_rows(
         [
             ("summary", str(turn.get("summary") or "")),
@@ -2170,6 +2181,48 @@ def _turn_detail_nodes(
         }
         for key, value in rows
     )
+    return nodes
+
+
+def _turn_fact_nodes(
+    expanded_nodes: set[str],
+    parent_id: str,
+    facts: list[object],
+) -> list[JsonDict]:
+    if not facts:
+        return []
+    facts_node_id = f"{parent_id}:facts"
+    facts_expanded = facts_node_id in expanded_nodes
+    nodes: list[JsonDict] = [
+        {
+            "node_id": facts_node_id,
+            "kind": "facts",
+            "depth": 3,
+            "expandable": bool(facts),
+            "expanded": facts_expanded,
+            "label": "facts",
+            "detail": f"{len(facts)} turn facts",
+        }
+    ]
+    if facts_expanded:
+        for index, raw_fact in enumerate(facts):
+            fact = as_dict(raw_fact)
+            fact_id = str(fact.get("fact_id") or f"fact-{index + 1}")
+            fact_node_id = f"{facts_node_id}:{fact_id}"
+            fact_expanded = fact_node_id in expanded_nodes
+            nodes.append(
+                {
+                    "node_id": fact_node_id,
+                    "kind": "fact",
+                    "depth": 4,
+                    "expandable": True,
+                    "expanded": fact_expanded,
+                    "label": fact_id,
+                    "detail": _fact_node_detail(fact),
+                }
+            )
+            if fact_expanded:
+                nodes.extend(_fact_detail_nodes(fact_node_id, fact, depth=5))
     return nodes
 
 
@@ -2288,7 +2341,7 @@ def _raw_context_detail_rows(raw_context: JsonDict, fallback_turn_ids: list[str]
     )
 
 
-def _fact_detail_nodes(parent_id: str, fact: JsonDict) -> list[JsonDict]:
+def _fact_detail_nodes(parent_id: str, fact: JsonDict, *, depth: int = 3) -> list[JsonDict]:
     rows = _compact_detail_rows(
         [
             ("what", str(fact.get("what") or "")),
@@ -2311,7 +2364,7 @@ def _fact_detail_nodes(parent_id: str, fact: JsonDict) -> list[JsonDict]:
         {
             "node_id": f"{parent_id}:{key}",
             "kind": "detail",
-            "depth": 3,
+            "depth": depth,
             "expandable": False,
             "expanded": False,
             "label": key,

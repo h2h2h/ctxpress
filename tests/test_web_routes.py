@@ -740,6 +740,105 @@ def test_turn_context_inspector_pipeline_trace_from_materialized_payload():
     assert forwarded["payload"]["messages"][0]["content"] == "<ctxpress_memory_context>"
 
 
+def test_turn_context_inspector_mounts_open_event_facts_on_turns():
+    from ctxpress.feedback.model import FactRecord
+    from ctxpress.memory.models import (
+        CanonicalTurn,
+        EventSummary,
+        MemoryEvent,
+        RawEventContextRef,
+    )
+
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+        token_counter={"type": "estimate"},
+        memory={"enabled": True, "run_after_turns": 2},
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    raw = _inspector_rewrite_raw()
+    request_id = "inspect_open_pipeline"
+    session_id = "sess_open_pipeline"
+    _emit_turn_with_raw(
+        store, request_id, session_id, raw, fmt="anthropic", model="claude-sonnet-4"
+    )
+    turn = CanonicalTurn(
+        turn_id="turn-open",
+        session_id=session_id,
+        turn_index=3,
+        timestamp=1.0,
+        request_id=request_id,
+        user_text="current open turn",
+        assistant_text="candidate fact extracted",
+        source_refs=(f"source:{request_id}:/messages/4",),
+        content_hash="hash-open-turn",
+    )
+    event = MemoryEvent(
+        event_id="event-open",
+        session_id=session_id,
+        conversation_id=None,
+        event_index=1,
+        start_turn_id="turn-open",
+        end_turn_id="turn-open",
+        status="open",
+        summary_id="summary-open",
+        raw_context_ref_id="rawctx-open",
+    )
+    summary = EventSummary(
+        summary_id="summary-open",
+        event_id="event-open",
+        text="Open event summary.",
+        keywords=("open",),
+        summary_status="ready",
+    )
+    raw_ref = RawEventContextRef(
+        raw_context_ref_id="rawctx-open",
+        event_id="event-open",
+        canonical_turn_ids=("turn-open",),
+        source_refs=(f"source:{request_id}:/messages/4",),
+    )
+    fact = FactRecord(
+        fact_id="fact-open-candidate",
+        subject="ctxpress",
+        verb="shows",
+        object="open turn facts",
+        what="Open MemoryEvent facts stay attached to their source turn.",
+        fact_type="memory",
+        status="candidate",
+        source="llm",
+        confidence=0.74,
+        importance=0.48,
+        source_segment_id=None,
+        source_turn_ids=("turn-open",),
+        source_refs=(f"source:{request_id}:/messages/4",),
+        content_hash="hash-open-turn",
+        session_id=session_id,
+    )
+    store.write_fact_record(fact)
+    store.get_canonical_turn = lambda turn_id: turn if turn_id == "turn-open" else None
+    store.list_canonical_turns = lambda sid: [turn] if sid == session_id else []
+    store.list_memory_events = lambda sid: [event] if sid == session_id else []
+    store.list_memory_event_turn_ids = (
+        lambda event_id: ("turn-open",) if event_id == "event-open" else ()
+    )
+    store.get_event_summary = lambda summary_id: summary if summary_id == "summary-open" else None
+    store.get_raw_event_context_ref = (
+        lambda ref_id: raw_ref if ref_id == "rawctx-open" else None
+    )
+
+    r = c.get(f"/_api/turns/{request_id}/inspector")
+
+    assert r.status_code == 200
+    event_trace = r.json()["pipeline_trace"]["memory"]["events"][0]
+    assert event_trace["status"] == "open"
+    assert event_trace["facts"] == []
+    assert event_trace["turns"][0]["facts"][0]["fact_id"] == "fact-open-candidate"
+
+
 def test_turn_context_inspector_reads_assembly_plan_from_fallback_trace():
     bus = EventBus()
     store = MemoryStore()

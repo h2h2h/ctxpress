@@ -546,6 +546,65 @@ def test_inspector_pipeline_expands_memory_event_turn_summaries() -> None:
     assert "deepseek-v4-flash" in topic_detail
 
 
+def test_inspector_pipeline_mounts_open_event_facts_under_turns() -> None:
+    state = TuiState(demo=True, screen="inspector", inspector_view="pipeline")
+    state.snapshot_data = {
+        "inspector": {
+            "pipeline_trace": {
+                "memory": {
+                    "ready_event_count": 1,
+                    "event_count": 1,
+                    "events": [
+                        {
+                            "event_id": "event-open",
+                            "event_index": 1,
+                            "status": "open",
+                            "turn_ids": ["turn-open"],
+                            "facts": [],
+                            "turns": [
+                                {
+                                    "turn_id": "turn-open",
+                                    "turn_index": 1,
+                                    "status": "available",
+                                    "summary": "Open event turn.",
+                                    "facts": [
+                                        {
+                                            "fact_id": "fact-open-candidate",
+                                            "fact_type": "memory",
+                                            "status": "candidate",
+                                            "what": "Open event facts stay on turns.",
+                                            "source_turn_ids": ["turn-open"],
+                                        }
+                                    ],
+                                }
+                            ],
+                        }
+                    ],
+                }
+            }
+        }
+    }
+    state.expanded_pipeline_nodes.update(
+        {
+            "memory_event:event-open",
+            "memory_event:event-open:turns",
+            "memory_event:event-open:turns:turn-open",
+            "memory_event:event-open:turns:turn-open:facts",
+        }
+    )
+
+    nodes = state.pipeline_tree_nodes()
+    node_ids = {str(node.get("node_id")) for node in nodes}
+    rendered = _render_text(state, 120, 30)
+
+    assert "memory_event:event-open:facts" not in node_ids
+    assert "memory_event:event-open:turns:turn-open:facts" in node_ids
+    assert any(node_id.endswith(":fact-open-candidate") for node_id in node_ids)
+    assert "turn_facts=1" in rendered
+    assert "facts=1" in rendered
+    assert "Open event facts stay" in rendered
+
+
 def test_payload_view_switches_forwarded_original_and_diff() -> None:
     state = TuiState(screen="inspector", inspector_view="payload")
     state.snapshot_data = {

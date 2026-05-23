@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from ctxpress.memory.canonical_turns import canonical_turns_from_visible_history
+from ctxpress.memory.canonical_turns import (
+    canonical_turn_content_hash,
+    canonical_turns_from_visible_history,
+)
 from ctxpress.memory.embeddings import HashingEmbeddingProvider
 from ctxpress.memory.history import (
     memory_index_status,
@@ -140,6 +144,43 @@ def test_sync_visible_history_is_idempotent(store: SqliteStore) -> None:
     assert [turn.turn_id for turn in store.list_canonical_turns("sess-sync")] == list(
         first.visible_turn_ids
     )
+
+
+def test_sync_visible_history_reuses_existing_live_turn(store: SqliteStore) -> None:
+    live = CanonicalTurn(
+        turn_id="req-live",
+        session_id="sess-live-history",
+        turn_index=0,
+        timestamp=1.0,
+        request_id="req-live",
+        user_text="How should I learn calculus?",
+        assistant_text="Start with limits, derivatives, and integrals.",
+        source_refs=("src-live",),
+    )
+    store.write_canonical_turn(replace(live, content_hash=canonical_turn_content_hash(live)))
+    body = {
+        "messages": [
+            {"role": "user", "content": "How should I learn calculus?"},
+            {"role": "assistant", "content": "Start with limits, derivatives, and integrals."},
+            {"role": "user", "content": "How should I learn Go?"},
+        ],
+    }
+
+    result = sync_visible_history(
+        store,
+        session_id="sess-live-history",
+        provider_format="openai-chat",
+        raw_body=body,
+        current_request_id="req-current",
+        timestamp=2.0,
+    )
+
+    assert result.visible_turn_ids == ("req-live",)
+    assert result.existing_turn_ids == ("req-live",)
+    assert result.written_turn_ids == ()
+    assert [turn.turn_id for turn in store.list_canonical_turns("sess-live-history")] == [
+        "req-live"
+    ]
 
 
 def test_memory_index_status_requires_ready_event_assets(store: SqliteStore) -> None:

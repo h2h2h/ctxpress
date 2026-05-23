@@ -5,7 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
-from ctxpress.memory.canonical_turns import canonical_turns_from_visible_history
+from ctxpress.memory.canonical_turns import (
+    canonical_turn_semantic_hash,
+    canonical_turns_from_visible_history,
+)
 
 MemoryIndexState = Literal["unavailable", "indexing", "caught_up", "failed"]
 
@@ -75,16 +78,19 @@ def sync_visible_history(
     )
     written: list[str] = []
     existing: list[str] = []
+    visible: list[str] = []
     for turn in turns:
-        previous = store.get_canonical_turn(turn.turn_id)
-        if previous is not None and getattr(previous, "content_hash", "") == turn.content_hash:
-            existing.append(turn.turn_id)
+        previous = _matching_existing_turn(store, session_id=session_id, turn=turn)
+        if previous is not None:
+            visible.append(previous.turn_id)
+            existing.append(previous.turn_id)
             continue
         store.write_canonical_turn(turn)
+        visible.append(turn.turn_id)
         written.append(turn.turn_id)
     return HistorySyncResult(
         state="caught_up",
-        visible_turn_ids=tuple(turn.turn_id for turn in turns),
+        visible_turn_ids=tuple(visible),
         written_turn_ids=tuple(written),
         existing_turn_ids=tuple(existing),
     )
@@ -207,6 +213,24 @@ def _store_supports_history_sync(store) -> bool:
         and hasattr(store, "get_canonical_turn")
         and hasattr(store, "write_canonical_turn")
     )
+
+
+def _matching_existing_turn(store, *, session_id: str, turn):
+    previous = store.get_canonical_turn(turn.turn_id)
+    if previous is not None and getattr(previous, "content_hash", "") == turn.content_hash:
+        return previous
+    if not hasattr(store, "list_canonical_turns"):
+        return None
+    semantic_hash = canonical_turn_semantic_hash(turn)
+    for existing in store.list_canonical_turns(session_id) or ():
+        if getattr(existing, "turn_id", "") == turn.turn_id:
+            continue
+        if getattr(existing, "turn_index", None) != turn.turn_index:
+            continue
+        if canonical_turn_semantic_hash(existing) != semantic_hash:
+            continue
+        return existing
+    return None
 
 
 def _store_supports_index_status(store) -> bool:

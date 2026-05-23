@@ -151,6 +151,16 @@ def canonical_turn_content_hash(turn: CanonicalTurn) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
+def canonical_turn_semantic_hash(turn: CanonicalTurn) -> str:
+    payload = {
+        "user_text": turn.user_text,
+        "assistant_text": turn.assistant_text,
+        "tool_outline": turn.tool_outline,
+    }
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
 def _current_user_text(messages: list[object]) -> tuple[str, tuple[str, ...]]:
     for index in range(len(messages) - 1, -1, -1):
         message = messages[index]

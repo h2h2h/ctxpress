@@ -103,8 +103,26 @@ def _memory_pipeline_trace(store, config: Config, session_id: str, request_id: s
         summary = _event_summary_trace(store, getattr(event, "summary_id", None))
         anchor = _boundary_anchor_trace(store, getattr(event, "boundary_anchor_id", None))
         raw_context = _raw_event_context_trace(store, getattr(event, "raw_context_ref_id", None))
-        facts = _memory_event_fact_traces(store, event, raw_context, turn_ids)
-        turns = _memory_event_turn_traces(store, session_id, turn_ids, topic_signals_by_turn)
+        event_status = str(getattr(event, "status", "") or "")
+        turn_facts_by_id: dict[str, list[dict]] = {}
+        if event_status == "closed":
+            facts = _memory_event_fact_traces(
+                store,
+                event,
+                raw_context,
+                turn_ids,
+                statuses={"active", "conflict"},
+            )
+        else:
+            facts = []
+            turn_facts_by_id = _memory_event_turn_fact_traces(store, event, turn_ids)
+        turns = _memory_event_turn_traces(
+            store,
+            session_id,
+            turn_ids,
+            topic_signals_by_turn,
+            turn_facts_by_id=turn_facts_by_id,
+        )
         event_rows.append(
             {
                 "event_id": event.event_id,
@@ -402,9 +420,12 @@ def _memory_event_turn_traces(
     session_id: str,
     turn_ids: tuple[str, ...],
     topic_signals_by_turn: dict[str, object],
+    *,
+    turn_facts_by_id: dict[str, list[dict]] | None = None,
 ) -> list[dict]:
     if not turn_ids:
         return []
+    turn_facts_by_id = turn_facts_by_id or {}
     turns_by_id = {}
     if store is not None and hasattr(store, "get_canonical_turn"):
         for turn_id in turn_ids:
@@ -433,6 +454,7 @@ def _memory_event_turn_traces(
                     "summary": "",
                     "status": "missing",
                     "topic_signal": _topic_signal_trace(topic_signals_by_turn.get(turn_id)),
+                    "facts": turn_facts_by_id.get(turn_id, []),
                 }
             )
             continue
@@ -458,6 +480,7 @@ def _memory_event_turn_traces(
                 "source_refs": list(getattr(turn, "source_refs", ()) or ()),
                 "content_hash": getattr(turn, "content_hash", ""),
                 "topic_signal": _topic_signal_trace(topic_signals_by_turn.get(turn_id)),
+                "facts": turn_facts_by_id.get(turn_id, []),
                 "status": "available",
             }
         )
@@ -501,9 +524,12 @@ def _memory_event_fact_traces(
     event,
     raw_context: dict | None,
     fallback_turn_ids: tuple[str, ...],
+    *,
+    statuses: set[str] | None = None,
 ) -> list[dict]:
     if store is None or not hasattr(store, "list_fact_records"):
         return []
+    statuses = statuses or {"active", "candidate", "conflict"}
     try:
         facts = list(store.list_fact_records(session_id=event.session_id) or [])
     except Exception:
@@ -514,7 +540,9 @@ def _memory_event_fact_traces(
     rows = []
     for fact in facts:
         status = str(getattr(fact, "status", "") or "")
-        if status not in {"active", "candidate", "conflict"}:
+        if status not in statuses:
+            continue
+        if getattr(fact, "source_segment_id", None) is not None:
             continue
         if event.conversation_id and getattr(fact, "conversation_id", None) not in {
             event.conversation_id,
@@ -551,6 +579,29 @@ def _memory_event_fact_traces(
         )
     rows.sort(key=lambda row: (str(row.get("fact_type") or ""), str(row.get("fact_id") or "")))
     return rows[:12]
+
+
+def _memory_event_turn_fact_traces(
+    store,
+    event,
+    turn_ids: tuple[str, ...],
+) -> dict[str, list[dict]]:
+    rows_by_turn: dict[str, list[dict]] = {turn_id: [] for turn_id in turn_ids}
+    if not rows_by_turn:
+        return {}
+    rows = _memory_event_fact_traces(
+        store,
+        event,
+        None,
+        turn_ids,
+        statuses={"candidate", "conflict"},
+    )
+    for row in rows:
+        for turn_id in row.get("source_turn_ids") or ():
+            turn_id = str(turn_id)
+            if turn_id in rows_by_turn:
+                rows_by_turn[turn_id].append(row)
+    return {turn_id: rows for turn_id, rows in rows_by_turn.items() if rows}
 
 
 def _latest_materialized_payload_record(store, request_id: str) -> dict | None:

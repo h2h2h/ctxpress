@@ -2265,7 +2265,8 @@ class SqliteStore:
                 "SELECT turn_id, session_id, turn_index, timestamp, request_id, "
                 "conversation_id, response_id, user_text, assistant_text, tool_outline, "
                 "source_refs_json, content_hash, metadata_json, created_at "
-                "FROM canonical_turns WHERE session_id = ? ORDER BY turn_index ASC",
+                "FROM canonical_turns WHERE session_id = ? "
+                "ORDER BY turn_index ASC, timestamp ASC, turn_id ASC",
                 (session_id,),
             ).fetchall()
         return [_canonical_turn_from_row(row) for row in rows]
