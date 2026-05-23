@@ -13,7 +13,7 @@ from ctxpress.tui.client import TuiClient
 from ctxpress.tui.dto import REQUIRED_STATE_CODES
 from ctxpress.tui.fixtures import demo_snapshot
 from ctxpress.tui.layout import layout_mode
-from ctxpress.tui.render import render_app
+from ctxpress.tui.render import _pipeline_memory_tree, render_app
 from ctxpress.tui.state import DemoDataSource, LiveDataSource, TuiState
 
 
@@ -446,18 +446,52 @@ def test_inspector_views_render_wire_blocks_rewrite_payload_and_pipeline() -> No
     state.dispatch_key("enter")
     expanded_event = _render_text(state, 160, 48)
     assert "summary" in expanded_event
+    assert "summary-demo-auth" not in expanded_event
     assert "boundary" in expanded_event
     assert "raw context" in expanded_event
     assert "facts" in expanded_event
     assert "turns" in expanded_event
 
-    for _ in range(4):
-        state.dispatch_key("j")
+    summary_index = next(
+        index
+        for index, node in enumerate(state.pipeline_tree_nodes())
+        if node.get("node_id") == "memory_event:event-demo-auth:summary"
+    )
+    state.selected_pipeline_node_index = summary_index
+    state.dispatch_key("enter")
+    expanded_summary = _render_text(state, 160, 48)
+    assert "Auth migration kept raw payload states explicit." in expanded_summary
+    assert "summary-demo-auth" not in expanded_summary
+    assert "emb-summary-demo-auth" not in expanded_summary
+    assert "hash-summary-demo-auth" not in expanded_summary
+
+    text_index = next(
+        index
+        for index, node in enumerate(state.pipeline_tree_nodes())
+        if node.get("node_id") == "memory_event:event-demo-auth:summary:text"
+    )
+    state.selected_pipeline_node_index = text_index
+    memory = state.snapshot_data["inspector"]["pipeline_trace"]["memory"]
+    tree = _pipeline_memory_tree(state, memory)
+    selected_row = tree.renderables[text_index + 1]
+    assert selected_row.spans[-1].style == "#eeeeee on #6a2f2f"
+
+    facts_index = next(
+        index
+        for index, node in enumerate(state.pipeline_tree_nodes())
+        if node.get("node_id") == "memory_event:event-demo-auth:facts"
+    )
+    state.selected_pipeline_node_index = facts_index
     state.dispatch_key("enter")
     expanded_facts = _render_text(state, 160, 48)
     assert "demo-auth-tests" in expanded_facts
 
-    state.dispatch_key("j")
+    fact_index = next(
+        index
+        for index, node in enumerate(state.pipeline_tree_nodes())
+        if node.get("node_id") == "memory_event:event-demo-auth:facts:demo-auth-tests"
+    )
+    state.selected_pipeline_node_index = fact_index
     state.dispatch_key("enter")
     expanded_fact = _render_text(state, 160, 48)
     assert "what" in expanded_fact

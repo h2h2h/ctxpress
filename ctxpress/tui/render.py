@@ -1400,6 +1400,11 @@ def _pipeline_memory_tree(state: TuiState, memory: dict[str, Any]) -> Renderable
         label = str(node.get("label") or "")
         detail = str(node.get("detail") or "")
         style = THEME.context_box if index == selected_index else THEME.main_fg
+        detail_style = (
+            f"{THEME.selected_fg} on {THEME.selected_bg}"
+            if index == selected_index and kind == "detail"
+            else THEME.graph_text
+        )
         lines.append(
             Text.assemble(
                 _value(cursor, THEME.proc_misc if index == selected_index else THEME.graph_text),
@@ -1410,7 +1415,7 @@ def _pipeline_memory_tree(state: TuiState, memory: dict[str, Any]) -> Renderable
                 _muted(" "),
                 _value(label, style),
                 _muted("  "),
-                _value(detail, THEME.graph_text),
+                _value(detail, detail_style),
             )
         )
     if len(nodes) > 12:

@@ -2065,7 +2065,7 @@ def _summary_node_detail(summary: JsonDict) -> str:
         return "missing"
     keywords = as_list(summary.get("keywords"))
     status = str(summary.get("summary_status") or "unknown")
-    return f"{status} keywords={len(keywords)} {summary.get('summary_id') or ''}".strip()
+    return f"{status} keywords={len(keywords)}".strip()
 
 
 def _boundary_node_detail(anchor: JsonDict) -> str:
@@ -2255,8 +2255,6 @@ def _summary_detail_rows(summary: JsonDict) -> list[tuple[str, str]]:
             ("text", str(summary.get("text") or summary.get("text_preview") or "")),
             ("keywords", ", ".join(str(item) for item in as_list(summary.get("keywords")))),
             ("model", str(summary.get("model") or "")),
-            ("embedding", str(summary.get("embedding_ref") or "")),
-            ("hash", str(summary.get("content_hash") or "")),
         ]
     )
 
