@@ -20,6 +20,10 @@ from ctxpress.tui.theme import APP_STYLE
 _ESCAPE_SEQUENCE_TIMEOUT_S = 0.05
 _ESCAPE_SEQUENCE_MAX_CHARS = 16
 _ESCAPE_KEY_BY_FINAL = {"A": "up", "B": "down", "C": "right", "D": "left"}
+_ESCAPE_KEY_BY_SEQUENCE = {
+    "[5~": "pageup",
+    "[6~": "pagedown",
+}
 _KEY_POLL_TIMEOUT_S = 0.05
 _MIN_UI_FPS = 1.0
 _MAX_UI_FPS = 30.0
@@ -170,6 +174,8 @@ def _read_escape_sequence() -> str:
 
 
 def _decode_escape_sequence(seq: str) -> str:
+    if seq in _ESCAPE_KEY_BY_SEQUENCE:
+        return _ESCAPE_KEY_BY_SEQUENCE[seq]
     if len(seq) < 2:
         return "esc"
     if seq[0] in {"[", "O"}:

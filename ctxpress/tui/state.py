@@ -19,6 +19,7 @@ DEPTH_TO_LEVEL = {
 DEPTH_CYCLE = ("full", "summary", "preview", "metadata", "stub")
 EDITABLE_DEPTHS = (*DEPTH_CYCLE, "omit")
 HITL_BLOCK_PAGE_SIZE = 5
+PIPELINE_TREE_PAGE_SIZE = 12
 
 
 class TuiDataSource(Protocol):
@@ -1161,6 +1162,18 @@ class TuiState:
             and self.inspector_view == "pipeline"
         ):
             self._move_pipeline_node(-1)
+        elif (
+            key == "n"
+            and self.screen == "inspector"
+            and self.inspector_view == "pipeline"
+        ):
+            self._move_pipeline_node(PIPELINE_TREE_PAGE_SIZE)
+        elif (
+            key == "N"
+            and self.screen == "inspector"
+            and self.inspector_view == "pipeline"
+        ):
+            self._move_pipeline_node(-PIPELINE_TREE_PAGE_SIZE)
         elif (
             key in {"j", "down"}
             and self.screen == "inspector"

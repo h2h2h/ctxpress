@@ -14,7 +14,7 @@ from ctxpress.tui.dto import REQUIRED_STATE_CODES
 from ctxpress.tui.fixtures import demo_snapshot
 from ctxpress.tui.layout import layout_mode
 from ctxpress.tui.render import _pipeline_memory_tree, render_app
-from ctxpress.tui.state import DemoDataSource, LiveDataSource, TuiState
+from ctxpress.tui.state import DemoDataSource, LiveDataSource, PIPELINE_TREE_PAGE_SIZE, TuiState
 
 
 def _render_text(state: TuiState, width: int, height: int) -> str:
@@ -331,6 +331,8 @@ def test_arrow_key_reader_maps_left_and_right() -> None:
     assert _decode_escape_sequence("OD") == "left"
     assert _decode_escape_sequence("[1;2C") == "right"
     assert _decode_escape_sequence("[1;2D") == "left"
+    assert _decode_escape_sequence("[5~") == "pageup"
+    assert _decode_escape_sequence("[6~") == "pagedown"
 
 
 def test_inspector_views_render_wire_blocks_rewrite_payload_and_pipeline() -> None:
@@ -653,6 +655,63 @@ def test_inspector_pipeline_marks_fallback_event_facts() -> None:
     assert "memory active fallback" in rendered
     assert "consolidation" in rendered
     assert "fallback" in rendered
+
+
+def test_inspector_pipeline_pages_expanded_memory_tree() -> None:
+    state = TuiState(demo=True, screen="inspector", inspector_view="pipeline")
+    facts = [
+        {
+            "fact_id": f"fact-{index:02d}",
+            "fact_type": "memory",
+            "status": "active",
+            "what": f"Pipeline fact {index:02d}",
+        }
+        for index in range(15)
+    ]
+    state.snapshot_data = {
+        "inspector": {
+            "pipeline_trace": {
+                "memory": {
+                    "ready_event_count": 1,
+                    "event_count": 1,
+                    "events": [
+                        {
+                            "event_id": "event-big",
+                            "event_index": 1,
+                            "status": "closed",
+                            "turn_ids": ["turn-big"],
+                            "facts": facts,
+                            "turns": [{"turn_id": "turn-big", "turn_index": 1}],
+                        }
+                    ],
+                }
+            }
+        }
+    }
+    state.expanded_pipeline_nodes.update({"memory_event:event-big", "memory_event:event-big:facts"})
+    target_index = next(
+        index
+        for index, node in enumerate(state.pipeline_tree_nodes())
+        if node.get("node_id") == "memory_event:event-big:facts:fact-13"
+    )
+    state.selected_pipeline_node_index = target_index
+    memory = state.snapshot_data["inspector"]["pipeline_trace"]["memory"]
+
+    console = Console(width=140, height=30, record=True, color_system=None)
+    console.print(_pipeline_memory_tree(state, memory))
+    rendered = console.export_text(styles=False)
+
+    assert "page 2/2" in rendered
+    assert "13-21/21" in rendered
+    assert "n/N page" in rendered
+    assert "PgUp/PgDn page" not in rendered
+    assert "fact-13" in rendered
+    assert "fact-00" not in rendered
+
+    state.dispatch_key("N")
+    assert state.selected_pipeline_node_index == target_index - PIPELINE_TREE_PAGE_SIZE
+    state.dispatch_key("n")
+    assert state.selected_pipeline_node_index == target_index
 
 
 def test_payload_view_switches_forwarded_original_and_diff() -> None:

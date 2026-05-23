@@ -16,7 +16,7 @@ from rich.text import Text
 
 from ctxpress.tui.dto import as_dict, as_list, collect_state_codes, integer, number, text
 from ctxpress.tui.layout import LayoutMode, clamp_index, layout_mode
-from ctxpress.tui.state import HITL_BLOCK_PAGE_SIZE, TuiState
+from ctxpress.tui.state import HITL_BLOCK_PAGE_SIZE, PIPELINE_TREE_PAGE_SIZE, TuiState
 from ctxpress.tui.theme import APP_STYLE, THEME
 from ctxpress.tui.widgets import badge, clip, meter, pct, tokens
 
@@ -113,6 +113,11 @@ def _footer(state: TuiState) -> Text:
         shortcuts = (
             "w wire  f payload  d diff  j/k row  e expand  Enter expand  "
             "p pipeline  ? help  q quit"
+        )
+    elif state.screen == "inspector" and state.inspector_view == "pipeline":
+        shortcuts = (
+            "w wire  b blocks  f payload  d diff  j/k node  n/N page  "
+            "e/Enter expand  ? help  q quit"
         )
     elif state.screen == "inspector":
         shortcuts = (
@@ -1383,13 +1388,15 @@ def _pipeline_memory_tree(state: TuiState, memory: dict[str, Any]) -> Renderable
             f"{memory.get('ready_event_count') or 0}/{memory.get('event_count') or 0}",
             THEME.proc_misc,
         ),
-        _muted("  j/k move  e/Enter expand"),
+        _muted("  j/k move  n/N page  e/Enter expand"),
     )
     if not nodes:
         return Group(header, Text("  no memory events", style=THEME.graph_text))
     lines: list[Text] = [header]
-    selected_index = clamp_index(state.selected_pipeline_node_index, len(nodes))
-    for index, node in enumerate(nodes[:12]):
+    start, end, selected_index = _page_for_selection(
+        len(nodes), state.selected_pipeline_node_index, PIPELINE_TREE_PAGE_SIZE
+    )
+    for index, node in enumerate(nodes[start:end], start=start):
         node = as_dict(node)
         depth = int(node.get("depth") or 0)
         expandable = bool(node.get("expandable"))
@@ -1418,8 +1425,14 @@ def _pipeline_memory_tree(state: TuiState, memory: dict[str, Any]) -> Renderable
                 _value(detail, detail_style),
             )
         )
-    if len(nodes) > 12:
-        lines.append(Text(f"  ... +{len(nodes) - 12} more", style=THEME.graph_text))
+    if len(nodes) > PIPELINE_TREE_PAGE_SIZE:
+        lines.append(
+            Text(
+                "  "
+                + _pipeline_page_position_hint(start, end, len(nodes), PIPELINE_TREE_PAGE_SIZE),
+                style=THEME.graph_text,
+            )
+        )
     return Group(*lines)
 
 
@@ -3324,3 +3337,11 @@ def _page_position_hint(start: int, end: int, count: int, page_size: int) -> str
     page_count = max(1, (count + page_size - 1) // page_size)
     page = min(page_count, start // page_size + 1)
     return f"page {page}/{page_count}  {_position_hint(start, end, count)}  PgUp/PgDn page"
+
+
+def _pipeline_page_position_hint(start: int, end: int, count: int, page_size: int) -> str:
+    if count <= 0 or page_size <= 0:
+        return "page 0/0  0/0"
+    page_count = max(1, (count + page_size - 1) // page_size)
+    page = min(page_count, start // page_size + 1)
+    return f"page {page}/{page_count}  {_position_hint(start, end, count)}  n/N page"
