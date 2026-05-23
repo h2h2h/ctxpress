@@ -249,7 +249,11 @@ class TestMemoryConfigValidation:
                     api_key_env="DEEPSEEK_API_KEY",
                     base_url="https://api.deepseek.com/",
                 ),
-                segmentation=MemorySegmentationConfig(mi_quantile=0.35, boundary_threshold=0.75),
+                segmentation=MemorySegmentationConfig(
+                    mi_quantile=0.35,
+                    boundary_threshold=0.75,
+                    event_summary_refresh_turn_interval=3,
+                ),
                 retrieval=MemoryRetrievalConfig(
                     anchor_top_k=10,
                     expansion_window=3,
@@ -269,6 +273,10 @@ class TestMemoryConfigValidation:
             MemorySegmentationConfig(mi_quantile=0.0)
         with pytest.raises(ValidationError):
             MemorySegmentationConfig(boundary_threshold=1.5)
+        with pytest.raises(ValidationError):
+            MemorySegmentationConfig(event_summary_refresh_turn_interval=0)
+        cfg = MemorySegmentationConfig(event_summary_refresh_turn_interval=5)
+        assert cfg.event_summary_refresh_turn_interval == 5
 
     def test_memory_retrieval_values_are_validated(self) -> None:
         with pytest.raises(ValidationError):
@@ -407,6 +415,8 @@ class TestConfigFromYaml:
             "    model: deepseek-v4-flash\n"
             "    api_key_env: DEEPSEEK_API_KEY\n"
             "    base_url: https://api.deepseek.com\n"
+            "  segmentation:\n"
+            "    event_summary_refresh_turn_interval: 5\n"
             "  retrieval:\n"
             "    anchor_top_k: 8\n"
             "    expansion_window: 2\n"
@@ -422,6 +432,7 @@ class TestConfigFromYaml:
         assert cfg.memory.llm.provider == "deepseek"
         assert cfg.memory.embedding.provider == "sentence-transformers"
         assert cfg.memory.embedding.device == "mps"
+        assert cfg.memory.segmentation.event_summary_refresh_turn_interval == 5
         assert cfg.memory.retrieval.anchor_top_k == 8
         assert cfg.memory.retrieval.turn_rerank_enabled is True
         assert cfg.memory.retrieval.turn_top_k == 12

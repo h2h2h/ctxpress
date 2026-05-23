@@ -56,17 +56,26 @@ class MemoryRetrievalService:
         session_id: str,
         query_text: str,
         conversation_id: str | None = None,
+        protected_turn_ids: Sequence[str] = (),
     ) -> CandidateSet:
         if hasattr(self.store, "flush"):
             await asyncio.to_thread(self.store.flush)
 
         query_record = await self._embed_query(query_text)
         query_hash = query_record.text_hash
-        events = _eligible_events(
+        all_events = tuple(
             self.store.list_memory_events(session_id) if hasattr(self.store, "list_memory_events") else (),
+        )
+        events = _eligible_events(
+            all_events,
             conversation_id=conversation_id,
         )
-        if not events:
+        open_turn_seeds = _open_event_turn_seeds(
+            self.store,
+            _eligible_open_events(all_events, conversation_id=conversation_id),
+            protected_turn_ids=set(str(turn_id) for turn_id in protected_turn_ids),
+        )
+        if not events and not open_turn_seeds:
             return self._empty_candidates(
                 request_id=request_id,
                 query_hash=query_hash,
@@ -77,13 +86,16 @@ class MemoryRetrievalService:
         if anchor_hits:
             scores = self._expand_and_rerank(query_record.vector, events, anchor_hits)
             fallback_reason = None
+        elif not events and open_turn_seeds:
+            scores = []
+            fallback_reason = "closed_event_index_missing_open_turn_scan"
         else:
             scores = self._summary_scan(query_record.vector, events)
             fallback_reason = "anchor_index_missing_summary_scan" if scores else "retrieval_index_missing"
 
         retrieved = self._rank_scores(scores)
         retrieved_turns = ()
-        if self.config.turn_rerank_enabled and retrieved:
+        if self.config.turn_rerank_enabled or open_turn_seeds:
             from ctxpress.retrieval.turn_rerank import rerank_turns
 
             retrieved_turns = await rerank_turns(
@@ -92,7 +104,8 @@ class MemoryRetrievalService:
                 config=self.config,
                 query_text=query_text,
                 query_vector=query_record.vector,
-                retrieved_events=tuple(retrieved),
+                retrieved_events=tuple(retrieved) if self.config.turn_rerank_enabled else (),
+                additional_candidates=tuple(open_turn_seeds),
             )
         trace = RetrievalTrace(
             query_text_hash=query_hash,
@@ -118,6 +131,9 @@ class MemoryRetrievalService:
                 "session_id": session_id,
                 "conversation_id": conversation_id,
                 "turn_rerank_enabled": self.config.turn_rerank_enabled,
+                "closed_event_retrieval": True,
+                "open_event_turn_candidates": len(open_turn_seeds),
+                "protected_turn_ids": list(str(turn_id) for turn_id in protected_turn_ids),
             },
         )
         return self.card_projector.project_candidate_set(candidate_set)
@@ -323,13 +339,87 @@ def _eligible_events(
     *,
     conversation_id: str | None,
 ) -> tuple[MemoryEvent, ...]:
-    active = [event for event in events if event.lifecycle_state == "active"]
+    active = [
+        event
+        for event in events
+        if event.lifecycle_state == "active" and getattr(event, "status", "open") == "closed"
+    ]
     if conversation_id is None:
         return tuple(active)
     exact = [event for event in active if event.conversation_id == conversation_id]
     if exact:
         return tuple(exact)
     return tuple(event for event in active if event.conversation_id is None)
+
+
+def _eligible_open_events(
+    events: Iterable[MemoryEvent],
+    *,
+    conversation_id: str | None,
+) -> tuple[MemoryEvent, ...]:
+    active = [
+        event
+        for event in events
+        if event.lifecycle_state == "active" and getattr(event, "status", "open") == "open"
+    ]
+    if conversation_id is None:
+        return tuple(active)
+    exact = [event for event in active if event.conversation_id == conversation_id]
+    if exact:
+        return tuple(exact)
+    return tuple(event for event in active if event.conversation_id is None)
+
+
+def _open_event_turn_seeds(
+    store,
+    open_events: Sequence[MemoryEvent],
+    *,
+    protected_turn_ids: set[str],
+):
+    from ctxpress.memory.models import CanonicalTurn, RawEventContextRef
+    from ctxpress.retrieval.turn_rerank import TurnRerankSeed
+
+    if not all(
+        hasattr(store, method)
+        for method in ("get_raw_event_context_ref", "get_canonical_turn")
+    ):
+        return ()
+    seeds = []
+    for event in open_events:
+        if not event.raw_context_ref_id:
+            continue
+        raw_ref = store.get_raw_event_context_ref(event.raw_context_ref_id)
+        if not isinstance(raw_ref, RawEventContextRef):
+            continue
+        parent = RetrievedMemoryEvent(
+            event_id=event.event_id,
+            rank=999_999,
+            event_score=0.0,
+            score_boundary=0.0,
+            score_summary=0.0,
+        )
+        for turn_id in raw_ref.canonical_turn_ids:
+            if str(turn_id) in protected_turn_ids:
+                continue
+            turn = store.get_canonical_turn(turn_id)
+            if not isinstance(turn, CanonicalTurn) or not _turn_is_closed(turn):
+                continue
+            seeds.append(
+                TurnRerankSeed(
+                    turn=turn,
+                    event=event,
+                    parent=parent,
+                    source="open_event_unprotected",
+                )
+            )
+    return tuple(seeds)
+
+
+def _turn_is_closed(turn) -> bool:
+    return bool(
+        str(getattr(turn, "assistant_text", "") or "").strip()
+        or str(getattr(turn, "tool_outline", "") or "").strip()
+    )
 
 
 def _similarity(left: Sequence[float], right: Sequence[float]) -> float:

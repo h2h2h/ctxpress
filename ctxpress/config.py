@@ -205,6 +205,7 @@ class MemorySegmentationConfig(BaseModel):
     mi_quantile: float = 0.35
     boundary_threshold: float = 0.75
     max_prompt_chars: int = 6000
+    event_summary_refresh_turn_interval: int = 4
 
     @field_validator("mi_quantile", "boundary_threshold")
     @classmethod
@@ -218,6 +219,15 @@ class MemorySegmentationConfig(BaseModel):
     def _positive_prompt_chars(cls, v: int) -> int:
         if v <= 0:
             raise ValueError(f"max_prompt_chars must be positive, got {v}")
+        return v
+
+    @field_validator("event_summary_refresh_turn_interval")
+    @classmethod
+    def _positive_summary_refresh_interval(cls, v: int) -> int:
+        if v <= 0:
+            raise ValueError(
+                f"event_summary_refresh_turn_interval must be positive, got {v}"
+            )
         return v
 
 

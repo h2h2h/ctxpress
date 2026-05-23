@@ -106,12 +106,13 @@ async def test_memory_event_builder_creates_signals_boundaries_and_events(store:
     assert store.list_memory_event_turn_ids(events[1].event_id) == ("turn-2",)
 
     first_summary = store.get_event_summary(events[0].summary_id)
-    second_anchor = store.get_boundary_anchor(events[1].boundary_anchor_id)
+    first_anchor = store.get_boundary_anchor(events[0].boundary_anchor_id)
     first_raw = store.get_raw_event_context_ref(events[0].raw_context_ref_id)
     assert first_summary is not None
     assert "inspect ctxpress" in first_summary.text
-    assert second_anchor is not None
-    assert "retrieval design" in second_anchor.text
+    assert first_anchor is not None
+    assert "retrieval design" in first_anchor.text
+    assert events[1].boundary_anchor_id is None
     assert first_raw is not None
     assert first_raw.payload_refs == ("payload:req-1",)
     assert store.get_embedding_record(first_summary.embedding_ref) is not None
@@ -120,6 +121,128 @@ async def test_memory_event_builder_creates_signals_boundaries_and_events(store:
     rerun = await builder.process_session("sess-1")
     assert len(rerun.events) == 2
     assert len(store.list_boundary_candidates("sess-1")) == 1
+
+
+@pytest.mark.asyncio
+async def test_open_event_summary_refresh_is_throttled_until_interval(
+    store: SqliteStore,
+) -> None:
+    llm = FakeMemoryLLM()
+    builder = MemoryEventBuilder(
+        store=store,
+        embedding_provider=HashingEmbeddingProvider(dim=32),
+        llm_provider=llm,
+        segmentation=MemorySegmentationConfig(
+            mi_quantile=0.35,
+            boundary_threshold=1.0,
+            event_summary_refresh_turn_interval=3,
+        ),
+        clock=lambda: 10.0,
+    )
+
+    store.write_canonical_turn(
+        CanonicalTurn(
+            turn_id="turn-1",
+            session_id="sess-throttle",
+            turn_index=0,
+            timestamp=1.0,
+            request_id="req-1",
+            user_text="Discuss memory retrieval.",
+            assistant_text="We covered coarse recall.",
+            content_hash="hash-turn-1",
+        )
+    )
+    await builder.process_session("sess-throttle")
+    assert _summary_call_count(llm) == 1
+
+    store.write_canonical_turn(
+        CanonicalTurn(
+            turn_id="turn-2",
+            session_id="sess-throttle",
+            turn_index=1,
+            timestamp=2.0,
+            request_id="req-2",
+            user_text="Continue memory retrieval.",
+            assistant_text="We covered fine rerank.",
+            content_hash="hash-turn-2",
+        )
+    )
+    await builder.process_session("sess-throttle")
+    assert _summary_call_count(llm) == 1
+
+    store.write_canonical_turn(
+        CanonicalTurn(
+            turn_id="turn-3",
+            session_id="sess-throttle",
+            turn_index=2,
+            timestamp=3.0,
+            request_id="req-3",
+            user_text="Continue memory retrieval again.",
+            assistant_text="We covered assembly.",
+            content_hash="hash-turn-3",
+        )
+    )
+    await builder.process_session("sess-throttle")
+    assert _summary_call_count(llm) == 2
+
+
+@pytest.mark.asyncio
+async def test_open_event_closure_forces_final_summary_and_boundary_anchor(
+    store: SqliteStore,
+) -> None:
+    llm = FakeMemoryLLM()
+    store.write_canonical_turn(
+        CanonicalTurn(
+            turn_id="turn-1",
+            session_id="sess-close",
+            turn_index=0,
+            timestamp=1.0,
+            request_id="req-1",
+            user_text="先熟悉 ctxpress 项目，之后我们讨论重构计划",
+            assistant_text="我阅读了项目结构和关键模块。",
+            content_hash="hash-turn-1",
+        )
+    )
+    open_builder = MemoryEventBuilder(
+        store=store,
+        embedding_provider=HashingEmbeddingProvider(dim=32),
+        llm_provider=llm,
+        segmentation=MemorySegmentationConfig(boundary_threshold=1.0),
+        clock=lambda: 10.0,
+    )
+    await open_builder.process_session("sess-close")
+    assert _summary_call_count(llm) == 1
+    first_event = store.list_memory_events("sess-close")[0]
+    assert first_event.status == "open"
+    assert first_event.boundary_anchor_id is None
+
+    store.write_canonical_turn(
+        CanonicalTurn(
+            turn_id="turn-2",
+            session_id="sess-close",
+            turn_index=1,
+            timestamp=2.0,
+            request_id="req-2",
+            user_text="without HITL 时 Assembly 怎么决定放什么、放多深、放哪里？",
+            assistant_text="讨论了 retrieval 后按预算贪心组装上下文。",
+            content_hash="hash-turn-2",
+        )
+    )
+    closing_builder = MemoryEventBuilder(
+        store=store,
+        embedding_provider=HashingEmbeddingProvider(dim=32),
+        llm_provider=llm,
+        segmentation=MemorySegmentationConfig(boundary_threshold=0.75),
+        clock=lambda: 11.0,
+    )
+
+    await closing_builder.process_session("sess-close")
+
+    events = store.list_memory_events("sess-close")
+    assert [event.status for event in events] == ["closed", "open"]
+    assert _summary_call_count(llm) == 3
+    assert events[0].boundary_anchor_id is not None
+    assert store.get_boundary_anchor(events[0].boundary_anchor_id) is not None
 
 
 def test_topic_signal_prompt_uses_only_full_canonical_text() -> None:
@@ -145,3 +268,11 @@ def test_topic_signal_prompt_uses_only_full_canonical_text() -> None:
     assert "User: 介绍英雄联盟 图奇 的背景故事" in prompt
     assert "Assistant: 图奇是来自祖安下水道的变异老鼠。" in prompt
     assert "Tools: read file /tmp/example.md" in prompt
+
+
+def _summary_call_count(llm: FakeMemoryLLM) -> int:
+    return sum(
+        1
+        for call in llm.calls
+        if "Summarize this MemoryEvent" in str(call.get("prompt") or "")
+    )

@@ -182,7 +182,7 @@ def _event_ready(store, event) -> bool:
     summary_id = getattr(event, "summary_id", None)
     raw_ref_id = getattr(event, "raw_context_ref_id", None)
     boundary_anchor_id = getattr(event, "boundary_anchor_id", None)
-    if not summary_id or not raw_ref_id or not boundary_anchor_id:
+    if not summary_id or not raw_ref_id:
         return False
     if hasattr(store, "get_event_summary") and store.get_event_summary(summary_id) is None:
         return False
@@ -191,6 +191,10 @@ def _event_ready(store, event) -> bool:
         and store.get_raw_event_context_ref(raw_ref_id) is None
     ):
         return False
+    if getattr(event, "status", "open") == "closed" and not boundary_anchor_id:
+        return False
+    if not boundary_anchor_id:
+        return True
     return not (
         hasattr(store, "get_boundary_anchor")
         and store.get_boundary_anchor(boundary_anchor_id) is None

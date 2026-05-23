@@ -323,6 +323,101 @@ async def test_turn_rerank_uses_typed_evidence_for_tool_and_path_queries(
     assert candidates.retrieved_turns[0].lexical_score == 0.0
 
 
+@pytest.mark.asyncio
+async def test_retrieval_uses_closed_events_and_unprotected_open_event_turns(
+    store: SqliteStore,
+) -> None:
+    _write_turn_event(
+        store,
+        index=0,
+        event_id="event-closed",
+        summary_vec=(0.9, 0.1),
+        turns=(
+            CanonicalTurn(
+                turn_id="turn-closed",
+                session_id="sess",
+                conversation_id="conv",
+                turn_index=0,
+                timestamp=1.0,
+                request_id="req-closed",
+                user_text="Closed event talked about auth persistence.",
+                assistant_text="The closed event answer is available for retrieval.",
+                content_hash="hash-closed",
+            ),
+        ),
+        status="closed",
+    )
+    _write_turn_event(
+        store,
+        index=1,
+        event_id="event-open",
+        summary_vec=(0.0, 1.0),
+        turns=(
+            CanonicalTurn(
+                turn_id="turn-open-old",
+                session_id="sess",
+                conversation_id="conv",
+                turn_index=1,
+                timestamp=2.0,
+                request_id="req-open-old",
+                user_text="Open event older detail about retrieval.",
+                assistant_text="This older open turn should be reranked.",
+                content_hash="hash-open-old",
+            ),
+            CanonicalTurn(
+                turn_id="turn-open-protected",
+                session_id="sess",
+                conversation_id="conv",
+                turn_index=2,
+                timestamp=3.0,
+                request_id="req-open-protected",
+                user_text="Recent protected detail about retrieval.",
+                assistant_text="This protected turn is already in the full window.",
+                content_hash="hash-open-protected",
+            ),
+        ),
+        status="open",
+    )
+    service = MemoryRetrievalService(
+        store=store,
+        embedding_provider=MapEmbeddingProvider(
+            {
+                "open retrieval detail": (1.0, 0.0),
+                (
+                    "User: Open event older detail about retrieval.\n"
+                    "Assistant: This older open turn should be reranked."
+                ): (1.0, 0.0),
+                (
+                    "User: Closed event talked about auth persistence.\n"
+                    "Assistant: The closed event answer is available for retrieval."
+                ): (0.8, 0.2),
+            }
+        ),
+        config=MemoryRetrievalConfig(turn_rerank_enabled=True, turn_top_k=5),
+    )
+
+    candidates = await service.retrieve(
+        request_id="req-open-rerank",
+        session_id="sess",
+        conversation_id="conv",
+        query_text="open retrieval detail",
+        protected_turn_ids=("turn-open-protected",),
+    )
+
+    assert [event.event_id for event in candidates.retrieved_events] == ["event-closed"]
+    assert {turn.turn_id for turn in candidates.retrieved_turns} == {
+        "turn-open-old",
+        "turn-closed",
+    }
+    assert "turn-open-protected" not in [
+        turn.turn_id for turn in candidates.retrieved_turns
+    ]
+    by_turn = {turn.turn_id: turn for turn in candidates.retrieved_turns}
+    assert by_turn["turn-open-old"].score_breakdown["candidate_source"] == "open_event_unprotected"
+    assert candidates.metadata["open_event_turn_candidates"] == 1
+    assert candidates.metadata["card_projection"] == "memory_turn_assets_v1"
+
+
 def _write_event(
     store: SqliteStore,
     *,
@@ -365,6 +460,7 @@ def _write_event(
             event_index=index,
             start_turn_id=f"turn-{index}",
             end_turn_id=f"turn-{index}",
+            status="closed",
             summary_id=summary_id,
             boundary_anchor_id=anchor_id,
             start_ts=float(index),
@@ -380,6 +476,7 @@ def _write_turn_event(
     event_id: str,
     summary_vec: tuple[float, ...],
     turns: tuple[CanonicalTurn, ...],
+    status: str = "closed",
 ) -> None:
     summary_id = f"summary-{event_id}"
     raw_id = f"rawctx-{event_id}"
@@ -411,6 +508,7 @@ def _write_turn_event(
             event_index=index,
             start_turn_id=turns[0].turn_id,
             end_turn_id=turns[-1].turn_id,
+            status=status,
             summary_id=summary_id,
             raw_context_ref_id=raw_id,
             start_ts=turns[0].timestamp,

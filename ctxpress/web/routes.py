@@ -4140,6 +4140,10 @@ def _hitl_memory_event_index_state(store, event) -> str:
     if hasattr(store, "get_raw_event_context_ref") and store.get_raw_event_context_ref(raw_ref_id) is None:
         return "indexing"
     boundary_anchor_id = getattr(event, "boundary_anchor_id", None)
+    if getattr(event, "status", "open") == "closed" and not boundary_anchor_id:
+        return "indexing"
+    if not boundary_anchor_id:
+        return "ready"
     if (
         boundary_anchor_id
         and hasattr(store, "get_boundary_anchor")

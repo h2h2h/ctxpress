@@ -2558,6 +2558,7 @@ def _write_visible_auto_memory_fixture(
             end_turn_id=turns[-1].turn_id,
             start_ts=turns[0].timestamp,
             end_ts=turns[-1].timestamp,
+            status="closed",
             summary_id="summary-auto-memory-visible",
             boundary_anchor_id="anchor-auto-memory-visible",
             raw_context_ref_id="rawctx-auto-memory-visible",

@@ -84,6 +84,15 @@ class _TurnCandidate:
     turn: CanonicalTurn
     event: MemoryEvent
     parent: RetrievedMemoryEvent
+    source: str = "closed_event"
+
+
+@dataclass(frozen=True)
+class TurnRerankSeed:
+    turn: CanonicalTurn
+    event: MemoryEvent
+    parent: RetrievedMemoryEvent
+    source: str = "open_event"
 
 
 async def rerank_turns(
@@ -94,8 +103,9 @@ async def rerank_turns(
     query_text: str,
     query_vector: Sequence[float],
     retrieved_events: Sequence[RetrievedMemoryEvent],
+    additional_candidates: Sequence[TurnRerankSeed] = (),
 ) -> tuple[RetrievedCanonicalTurn, ...]:
-    candidates = _turn_candidates(store, retrieved_events)
+    candidates = _turn_candidates(store, retrieved_events, additional_candidates)
     if not candidates:
         return ()
 
@@ -180,18 +190,48 @@ async def rerank_turns(
                     "lexical_weight": _SIGNAL_WEIGHTS["lexical"],
                     "typed_evidence_weight": _SIGNAL_WEIGHTS["typed_evidence"],
                     "parent_event_rank": candidate.parent.rank,
+                    "candidate_source": candidate.source,
                 },
             )
         )
     return tuple(retrieved)
 
 
-def _turn_candidates(store, retrieved_events: Sequence[RetrievedMemoryEvent]) -> tuple[_TurnCandidate, ...]:
+def _turn_candidates(
+    store,
+    retrieved_events: Sequence[RetrievedMemoryEvent],
+    additional_candidates: Sequence[TurnRerankSeed] = (),
+) -> tuple[_TurnCandidate, ...]:
     if not all(
         hasattr(store, method)
         for method in ("get_memory_event", "get_raw_event_context_ref", "get_canonical_turn")
     ):
-        return ()
+        base_candidates: tuple[_TurnCandidate, ...] = ()
+    else:
+        base_candidates = _closed_event_turn_candidates(store, retrieved_events)
+    by_turn_id: dict[str, _TurnCandidate] = {}
+    for candidate in (
+        *base_candidates,
+        *(
+            _TurnCandidate(
+                turn=seed.turn,
+                event=seed.event,
+                parent=seed.parent,
+                source=seed.source,
+            )
+            for seed in additional_candidates
+        ),
+    ):
+        existing = by_turn_id.get(candidate.turn.turn_id)
+        if existing is None or candidate.parent.event_score > existing.parent.event_score:
+            by_turn_id[candidate.turn.turn_id] = candidate
+    return tuple(sorted(by_turn_id.values(), key=lambda row: (row.event.event_index, row.turn.turn_index)))
+
+
+def _closed_event_turn_candidates(
+    store,
+    retrieved_events: Sequence[RetrievedMemoryEvent],
+) -> tuple[_TurnCandidate, ...]:
     by_turn_id: dict[str, _TurnCandidate] = {}
     for parent in retrieved_events:
         event = store.get_memory_event(parent.event_id)

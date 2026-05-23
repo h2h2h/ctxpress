@@ -1032,6 +1032,7 @@ async def _auto_memory_assemble_and_forward(
             request_id=request_id,
             session_id=session_id,
             query_text=query_text,
+            protected_turn_ids=protected_turn_ids,
         )
     except Exception:
         _log.exception("auto memory retrieval failed for %s", request_id)

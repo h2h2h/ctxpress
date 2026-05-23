@@ -41,6 +41,7 @@ memory:
     mi_quantile: 0.35
     boundary_threshold: 0.75
     max_prompt_chars: 6000
+    event_summary_refresh_turn_interval: 2
   retrieval:
     anchor_top_k: 10
     expansion_window: 3

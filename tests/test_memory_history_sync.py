@@ -180,6 +180,39 @@ def test_memory_index_status_requires_ready_event_assets(store: SqliteStore) -> 
     assert ready.ready_event_ids == ("event-index",)
 
 
+def test_memory_index_status_allows_open_event_without_boundary_anchor(
+    store: SqliteStore,
+) -> None:
+    turn = CanonicalTurn(
+        turn_id="turn-open-event",
+        session_id="sess-open-index",
+        turn_index=0,
+        timestamp=1.0,
+        request_id="req-open-event",
+        user_text="Open event question.",
+        assistant_text="Open event answer.",
+        content_hash="hash-open-event",
+    )
+    store.write_canonical_turn(turn)
+    _write_ready_event(
+        store,
+        session_id="sess-open-index",
+        event_id="event-open-index",
+        turn_ids=(turn.turn_id,),
+        status="open",
+        with_anchor=False,
+    )
+
+    ready = memory_index_status(
+        store,
+        session_id="sess-open-index",
+        visible_turn_ids=(turn.turn_id,),
+    )
+
+    assert ready.state == "caught_up"
+    assert ready.ready_event_ids == ("event-open-index",)
+
+
 @pytest.mark.asyncio
 async def test_memory_event_builder_ignores_open_current_turn(store: SqliteStore) -> None:
     closed = CanonicalTurn(
@@ -222,6 +255,8 @@ def _write_ready_event(
     session_id: str,
     event_id: str,
     turn_ids: tuple[str, ...],
+    status: str = "closed",
+    with_anchor: bool = True,
 ) -> None:
     summary_id = f"summary-{event_id}"
     anchor_id = f"anchor-{event_id}"
@@ -234,15 +269,16 @@ def _write_ready_event(
             content_hash="hash-summary",
         )
     )
-    store.write_boundary_anchor(
-        BoundaryAnchor(
-            boundary_anchor_id=anchor_id,
-            from_event_id=None,
-            to_event_id=event_id,
-            text="Ready boundary anchor.",
-            boundary_turn_ids=turn_ids,
+    if with_anchor:
+        store.write_boundary_anchor(
+            BoundaryAnchor(
+                boundary_anchor_id=anchor_id,
+                from_event_id=None,
+                to_event_id=event_id,
+                text="Ready boundary anchor.",
+                boundary_turn_ids=turn_ids,
+            )
         )
-    )
     store.write_raw_event_context_ref(
         RawEventContextRef(
             raw_context_ref_id=raw_id,
@@ -258,8 +294,9 @@ def _write_ready_event(
             event_index=0,
             start_turn_id=turn_ids[0],
             end_turn_id=turn_ids[-1],
+            status=status,
             summary_id=summary_id,
-            boundary_anchor_id=anchor_id,
+            boundary_anchor_id=anchor_id if with_anchor else None,
             raw_context_ref_id=raw_id,
         ),
         turn_ids=turn_ids,

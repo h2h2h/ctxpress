@@ -373,15 +373,48 @@ class MemoryEventBuilder:
         for index, group in enumerate(groups):
             event_id = _event_id(session_id, group[0].turn_id)
             content_hash = _event_content_hash(group)
-            summary = await self._event_summary(event_id, group, content_hash)
-            raw_ref = self._raw_context_ref(event_id, group)
-            anchor = await self._boundary_anchor(
-                event_id=event_id,
-                from_event_id=previous_event_id,
-                group=group,
-                previous_group=groups[index - 1] if index else (),
-            )
+            status = "open" if index == len(groups) - 1 else "closed"
             existing = existing_by_id.get(event_id)
+            transitioned_to_closed = (
+                existing is not None
+                and getattr(existing, "status", None) != "closed"
+                and status == "closed"
+            )
+            existing_summary = self.store.get_event_summary(_summary_id(event_id))
+            summary_content_changed = not (
+                isinstance(existing_summary, EventSummary)
+                and existing_summary.content_hash == content_hash
+            )
+            summary = await self._event_summary(
+                event_id,
+                group,
+                content_hash,
+                status=status,
+                force_refresh=transitioned_to_closed,
+            )
+            raw_ref = self._raw_context_ref(event_id, group)
+            anchor = None
+            if status == "closed":
+                previous_summary_text = ""
+                if index:
+                    previous_event_id_for_summary = _event_id(session_id, groups[index - 1][0].turn_id)
+                    previous_summary = self.store.get_event_summary(
+                        _summary_id(previous_event_id_for_summary)
+                    )
+                    previous_summary_text = (
+                        previous_summary.text
+                        if isinstance(previous_summary, EventSummary)
+                        else ""
+                    )
+                anchor = await self._boundary_anchor(
+                    event_id=event_id,
+                    from_event_id=previous_event_id,
+                    group=group,
+                    previous_group=groups[index - 1] if index else (),
+                    current_summary_text=summary.text,
+                    previous_summary_text=previous_summary_text,
+                    force_refresh=transitioned_to_closed or summary_content_changed,
+                )
             event = MemoryEvent(
                 event_id=event_id,
                 session_id=session_id,
@@ -391,17 +424,18 @@ class MemoryEventBuilder:
                 end_turn_id=group[-1].turn_id,
                 start_ts=group[0].timestamp,
                 end_ts=group[-1].timestamp,
-                status="open" if index == len(groups) - 1 else "closed",
+                status=status,
                 lifecycle_state="active",
                 summary_id=summary.summary_id,
-                boundary_anchor_id=anchor.boundary_anchor_id,
+                boundary_anchor_id=anchor.boundary_anchor_id if anchor is not None else None,
                 raw_context_ref_id=raw_ref.raw_context_ref_id,
                 created_at=existing.created_at if existing is not None else now,
                 updated_at=now,
             )
             self.store.write_event_summary(summary)
             self.store.write_raw_event_context_ref(raw_ref)
-            self.store.write_boundary_anchor(anchor)
+            if anchor is not None:
+                self.store.write_boundary_anchor(anchor)
             self.store.write_memory_event(event, turn_ids=tuple(turn.turn_id for turn in group))
             events.append(event)
             previous_event_id = event_id
@@ -425,11 +459,24 @@ class MemoryEventBuilder:
         event_id: str,
         turns: Sequence[CanonicalTurn],
         content_hash: str,
+        *,
+        status: str,
+        force_refresh: bool = False,
     ) -> EventSummary:
         summary_id = _summary_id(event_id)
         existing = self.store.get_event_summary(summary_id)
-        if existing is not None and existing.content_hash == content_hash:
-            return existing
+        if existing is not None:
+            if existing.content_hash == content_hash and not force_refresh:
+                return existing
+            if (
+                status == "open"
+                and not force_refresh
+                and not _open_summary_refresh_due(
+                    len(turns),
+                    self.segmentation.event_summary_refresh_turn_interval,
+                )
+            ):
+                return existing
 
         text = ""
         keywords: tuple[str, ...] = ()
@@ -484,10 +531,13 @@ class MemoryEventBuilder:
         from_event_id: str | None,
         group: Sequence[CanonicalTurn],
         previous_group: Sequence[CanonicalTurn],
+        current_summary_text: str = "",
+        previous_summary_text: str = "",
+        force_refresh: bool = False,
     ) -> BoundaryAnchor:
         anchor_id = _anchor_id(event_id)
         existing = self.store.get_boundary_anchor(anchor_id)
-        if existing is not None:
+        if existing is not None and not force_refresh:
             return existing
 
         text = ""
@@ -508,6 +558,8 @@ class MemoryEventBuilder:
                             previous_group,
                             group,
                             self.segmentation.max_prompt_chars,
+                            previous_summary_text=previous_summary_text,
+                            current_summary_text=current_summary_text,
                         ),
                         system="Write a boundary anchor for a MemoryEvent. Return only JSON.",
                         max_tokens=MEMORY_LLM_MAX_TOKENS,
@@ -688,10 +740,19 @@ def _render_anchor_prompt(
     previous_group: Sequence[CanonicalTurn],
     group: Sequence[CanonicalTurn],
     max_chars: int,
+    *,
+    previous_summary_text: str = "",
+    current_summary_text: str = "",
 ) -> str:
     lines = [
         "Write a short boundary anchor explaining why this MemoryEvent starts here.",
         'Return JSON: {"anchor": "..."}.',
+        "",
+        "Previous event summary:",
+        previous_summary_text.strip() or "(none)",
+        "",
+        "Current event final summary:",
+        current_summary_text.strip() or "(none)",
         "",
         "Previous event tail:",
         *(_numbered_turns(previous_group[-2:]) if previous_group else ["(session start)"]),
@@ -736,6 +797,12 @@ def _fallback_event_summary(turns: Sequence[CanonicalTurn]) -> tuple[str, tuple[
     tail = turns[-1].assistant_text or turns[-1].user_text
     summary = f"{head.strip()} / {tail.strip()}" if tail and tail != head else head.strip()
     return _truncate(summary.replace("\n", " "), 500), keywords
+
+
+def _open_summary_refresh_due(turn_count: int, interval: int) -> bool:
+    if turn_count <= 1:
+        return True
+    return turn_count % max(1, interval) == 0
 
 
 def _fallback_anchor(
