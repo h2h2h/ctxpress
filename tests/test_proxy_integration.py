@@ -1823,6 +1823,7 @@ def test_auto_memory_retrieves_assembles_and_forwards_manifest(upstream_recorder
         assert materialized_rows
         metadata = json.loads(materialized_rows[-1][0])
         assert metadata["metadata"]["generated_by"] == "auto_memory"
+        assert metadata["metadata"]["trace"]["materialization_strategy"] == "legacy_manifest"
         assert metadata["metadata"]["candidate_set"]["candidate_cards"]
         assert metadata["validation"]["status"] == "ok"
         assert sqlite._conn.execute("SELECT count(*) FROM assembly_plans").fetchone()[0] == 1
@@ -1866,6 +1867,7 @@ def test_auto_memory_context_assembly_requires_materializer_flag(upstream_record
             "assembly_threshold": 0.00001,
             "memory_retrieval_timeout_s": 0.5,
             "memory_assembly_safety_margin_tokens": 0,
+            "replacement_assembly_enabled": False,
         },
         memory=MemoryConfig(enabled=True, run_after_turns=2),
     )
@@ -1940,7 +1942,6 @@ def test_auto_memory_replacement_omits_closed_history(upstream_recorder, tmp_pat
             "memory_retrieval_timeout_s": 0.5,
             "memory_assembly_max_tokens": 1024,
             "memory_assembly_safety_margin_tokens": 0,
-            "replacement_assembly_enabled": True,
         },
         memory=MemoryConfig(enabled=True, run_after_turns=2),
     )

@@ -129,7 +129,7 @@ class TestAutoConfigValidation:
         assert cfg.allow_l2_summary is False
         assert cfg.l2_timeout_s == 3.0
         assert cfg.assembly_threshold == 0.50
-        assert cfg.replacement_assembly_enabled is False
+        assert cfg.replacement_assembly_enabled is True
         assert cfg.legacy_manifest_assembly_enabled is False
         assert cfg.internal_detail_tools_enabled is False
         assert cfg.detail_tool_turn_list_threshold == 80
@@ -304,7 +304,6 @@ class TestHitlConfigValidation:
         cfg = HitlConfig(
             trigger=HitlTriggerConfig(threshold=0.75),
             manual_only=True,
-            memory_builder_enabled=True,
             hold_timeout_seconds=120,
             ping_interval_seconds=15,
         )

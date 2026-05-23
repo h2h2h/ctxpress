@@ -246,14 +246,14 @@ Add or prepare config fields:
 
 ```text
 auto.assembly_threshold: float = 0.50
-auto.replacement_assembly_enabled: bool = false
+auto.replacement_assembly_enabled: bool = true
 auto.internal_detail_tools_enabled: bool = false
 auto.detail_tool_turn_list_threshold: int = 80
 memory.retrieval.turn_rerank_enabled: bool = false
 memory.retrieval.turn_top_k: int = 40
 memory.retrieval.rrf_k: int = 60
 hitl.manual_only: bool = true
-hitl.memory_builder_enabled: bool = false
+hitl.memory_builder_enabled: bool = true
 ```
 
 The exact nesting can be adjusted, but the rollout must have independent flags
@@ -1150,13 +1150,14 @@ Internal detail tool: retrieve a full turn and confirm scope limits.
 
 ## 12. Rollout And Default Strategy
 
-Recommended defaults during development:
+Phase 10 defaults after the replacement path and manual HITL memory builder are
+available:
 
 ```text
 turn_rerank_enabled = false
-replacement_assembly_enabled = false
+replacement_assembly_enabled = true
 internal_detail_tools_enabled = false
-hitl.memory_builder_enabled = false
+hitl.memory_builder_enabled = true
 hitl.manual_only = true
 ```
 
@@ -1169,16 +1170,21 @@ Suggested rollout:
 4. Enable auto two-state behavior in local config.
 5. Enable manual HITL memory builder in local config.
 6. Enable internal detail tools after full response persistence is verified.
-7. Change defaults only after integration and manual validation.
+7. Change defaults only after integration and manual validation. Phase 10 is
+   that defaults migration point for replacement assembly and manual HITL memory
+   browsing.
 ```
 
 Rollback strategy:
 
 ```text
-Disable replacement_assembly_enabled to return to transport/legacy behavior.
+Disable replacement_assembly_enabled to return auto mode to transport behavior,
+unless legacy_manifest_assembly_enabled is explicitly enabled.
 Disable turn_rerank_enabled to return to event-only retrieval.
 Disable internal_detail_tools_enabled to remove managed tool loop.
 Disable hitl.memory_builder_enabled to return to existing HITL Context IDE behavior.
+Enable legacy_manifest_assembly_enabled only for the old manifest insertion
+path; it takes precedence over replacement assembly when both are set.
 ```
 
 ## 13. Known Risks And Mitigations
@@ -1223,4 +1229,3 @@ Legacy augmentation behavior is no longer the default memory path.
 5. Should provider format adapters expose a common replacement insertion API,
    or should replacement remain centralized in `ctxpress/assembly/replacement.py`
    with provider-specific helpers?
-

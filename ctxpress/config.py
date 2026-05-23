@@ -281,7 +281,7 @@ class AutoConfig(BaseModel):
     memory_retrieval_timeout_s: float = 3.0
     memory_assembly_max_tokens: int = 8192
     memory_assembly_safety_margin_tokens: int = 1024
-    replacement_assembly_enabled: bool = False
+    replacement_assembly_enabled: bool = True
     legacy_manifest_assembly_enabled: bool = False
     internal_detail_tools_enabled: bool = False
     detail_tool_turn_list_threshold: int = 80
@@ -349,7 +349,7 @@ class HitlConfig(BaseModel):
     enabled: bool = False
     trigger: HitlTriggerConfig = Field(default_factory=HitlTriggerConfig)
     manual_only: bool = True
-    memory_builder_enabled: bool = False
+    memory_builder_enabled: bool = True
     hold_timeout_seconds: int = 180
     ping_interval_seconds: int = 30
 

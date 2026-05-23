@@ -1425,10 +1425,10 @@ def _auto_memory_available(config: Config, store: object | None, memory_retrieva
 
 
 def _auto_memory_materialization_strategy(config: Config) -> str | None:
+    if config.auto.legacy_manifest_assembly_enabled:
+        return "legacy_manifest"
     if config.auto.replacement_assembly_enabled:
         return "replacement"
-    if config.auto.legacy_manifest_assembly_enabled:
-        return "manifest"
     return None
 
 
