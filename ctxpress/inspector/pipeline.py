@@ -184,7 +184,7 @@ def _retrieval_pipeline_trace(materialized: dict | None) -> dict:
         retrieved_events if isinstance(retrieved_events, list) else trace.get("event_scores")
     )
     turn_scores = retrieved_turns if isinstance(retrieved_turns, list) else trace.get("turn_scores")
-    fallback_reason = trace.get("fallback_reason") or fallback_trace.get("fallback_reason")
+    fallback_reason = trace.get("fallback_reason")
     return {
         "status": "fallback" if fallback_reason else "available",
         "query_text_hash": candidate_set.get("query_text_hash") or trace.get("query_text_hash"),

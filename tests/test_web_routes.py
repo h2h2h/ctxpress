@@ -934,7 +934,8 @@ def test_turn_context_inspector_reads_assembly_plan_from_fallback_trace():
 
     assert r.status_code == 200
     trace = r.json()["pipeline_trace"]
-    assert trace["retrieval"]["status"] == "fallback"
+    assert trace["retrieval"]["status"] == "available"
+    assert trace["retrieval"]["fallback_reason"] is None
     assert trace["retrieval"]["candidate_card_count"] == 1
     assert trace["assembly"]["plan_id"] == f"assembly:{request_id}"
     assert trace["assembly"]["selected_item_count"] == 1
