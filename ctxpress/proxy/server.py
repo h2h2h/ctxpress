@@ -1225,12 +1225,12 @@ async def _auto_memory_assemble_and_forward(
         )
     cards = projected_cards_from_dicts(candidate_cards)
     selected_items = [item for item in plan.items if item.depth != "omit"]
-    if not selected_items and not compression_plan.has_compression and materialization_strategy != "replacement":
+    if not selected_items and not compression_plan.has_compression:
         trace["assembly_plan"] = plan.as_dict()
         log_stage(
             pipeline="auto_memory",
             stage="assembly",
-            status="fallback",
+            status="transport",
             request_id=request_id,
             session_id=session_id,
             started_at=assembly_started,

@@ -2068,7 +2068,7 @@ def test_auto_memory_compresses_when_retrieval_returns_no_cards(upstream_recorde
         was.close()
 
 
-def test_auto_memory_replacement_keeps_configured_recent_full_turns(upstream_recorder, tmp_path):
+def test_auto_memory_no_selected_cards_forwards_original(upstream_recorder, tmp_path):
     from ctxpress.proxy.formats import detect_format
     from ctxpress.proxy.session import identify_session
     from ctxpress.store.memory import MemoryStore
@@ -2125,27 +2125,36 @@ def test_auto_memory_replacement_keeps_configured_recent_full_turns(upstream_rec
         )
 
         assert r.status_code == 200
+        body = json.dumps(raw).encode("utf-8")
+        assert rec.bodies[-1] == body
         upstream_payload = json.loads(rec.bodies[-1])
         upstream_text = json.dumps(upstream_payload, ensure_ascii=False)
-        assert len(upstream_payload["messages"]) == 3
+        assert len(upstream_payload["messages"]) == len(raw["messages"])
         assert "Keep this recent question." in upstream_text
         assert "Keep this recent answer." in upstream_text
         assert "phase seven retrieval question" in upstream_text
-        assert "legacy payload noise" not in upstream_text
+        assert "legacy payload noise" in upstream_text
         assert "ctxpress_memory_context" not in upstream_text
 
         metadata = json.loads(
             sqlite._conn.execute("SELECT metadata_json FROM materialized_payloads").fetchone()[0]
         )
         trace = metadata["metadata"]["trace"]
-        assert metadata["metadata"]["materialization_strategy"] == "replacement"
-        assert metadata["metadata"]["selected_card_ids"] == []
-        assert metadata["metadata"]["mandatory_policy"] == {"recent_complete_turns": 1}
+        assert metadata["fallback"]["reason"] == "memory_assembly_no_selected_cards"
+        assert metadata["changed_paths"] == []
+        assert metadata["diff_summary"]["estimated_tokens_saved"] == 0
         assert trace["recent_full_turns"]["count"] == 1
         assert trace["recent_full_turns"]["turn_ids"]
+        assert trace["fallback_reason"] == "memory_assembly_no_selected_cards"
         decisions = trace["assembly_plan"]["decision_trace"]
         assert decisions
         assert all(row["decision"] == "omitted_protected_recent_full_turns" for row in decisions)
+        forwarded = sqlite._conn.execute(
+            "SELECT source, payload_json FROM forwarded_payloads"
+        ).fetchone()
+        assert forwarded is not None
+        assert forwarded[0] == "auto_memory_fallback"
+        assert json.loads(forwarded[1]) == raw
     finally:
         server.stop()
         server.join(timeout=5.0)
