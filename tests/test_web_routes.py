@@ -632,6 +632,40 @@ def test_turn_context_inspector_pipeline_trace_from_materialized_payload():
         source_refs=(f"source:{request_id}:/messages/4",),
         content_hash="hash-canonical",
     )
+    history_duplicate = CanonicalTurn(
+        turn_id="hist-duplicate",
+        session_id=session_id,
+        turn_index=0,
+        timestamp=1.0,
+        request_id="hist-duplicate",
+        user_text="prior request",
+        assistant_text="prior answer",
+        source_refs=("source:history:/messages/0",),
+        content_hash="hash-history-duplicate",
+        metadata={"history_sync": True},
+    )
+    event_turn_1 = CanonicalTurn(
+        turn_id="turn-1",
+        session_id=session_id,
+        turn_index=1,
+        timestamp=2.0,
+        request_id="turn-1",
+        user_text="prior request",
+        assistant_text="prior answer",
+        source_refs=("source:turn-1:/messages/0",),
+        content_hash="hash-turn-1",
+    )
+    event_turn_2 = CanonicalTurn(
+        turn_id="turn-2",
+        session_id=session_id,
+        turn_index=3,
+        timestamp=3.0,
+        request_id="turn-2",
+        user_text="next request",
+        assistant_text="next answer",
+        source_refs=("source:turn-2:/messages/2",),
+        content_hash="hash-turn-2",
+    )
     event = MemoryEvent(
         event_id="event-pipeline",
         session_id=session_id,
@@ -661,7 +695,7 @@ def test_turn_context_inspector_pipeline_trace_from_materialized_payload():
     raw_ref = RawEventContextRef(
         raw_context_ref_id="rawctx-pipeline",
         event_id="event-pipeline",
-        canonical_turn_ids=("turn-1", "turn-2"),
+        canonical_turn_ids=("hist-duplicate", "turn-1", "turn-2"),
         source_refs=("source:turn-1:/messages/0",),
         atom_ids=("atom:turn-1",),
         payload_refs=("payload:req-1",),
@@ -685,10 +719,19 @@ def test_turn_context_inspector_pipeline_trace_from_materialized_payload():
         session_id=session_id,
     )
     materialized = _pipeline_materialized_record(request_id)
-    store.list_canonical_turns = lambda sid: [canonical] if sid == session_id else []
+    turns_by_id = {
+        turn.turn_id: turn
+        for turn in (canonical, history_duplicate, event_turn_1, event_turn_2)
+    }
+    store.get_canonical_turn = lambda turn_id: turns_by_id.get(turn_id)
+    store.list_canonical_turns = (
+        lambda sid: list(turns_by_id.values()) if sid == session_id else []
+    )
     store.list_memory_events = lambda sid: [event] if sid == session_id else []
     store.list_memory_event_turn_ids = (
-        lambda eid: ("turn-1", "turn-2") if eid == "event-pipeline" else ()
+        lambda eid: ("hist-duplicate", "turn-1", "turn-2")
+        if eid == "event-pipeline"
+        else ()
     )
     store.get_event_summary = lambda sid: summary if sid == "summary-pipeline" else None
     store.get_boundary_anchor = lambda aid: anchor if aid == "anchor-pipeline" else None
@@ -722,6 +765,10 @@ def test_turn_context_inspector_pipeline_trace_from_materialized_payload():
     assert trace["memory"]["events"][0]["boundary_anchor"]["text"] == (
         "Shifted into pipeline debugging."
     )
+    assert trace["memory"]["events"][0]["raw_context"]["canonical_turn_ids"] == [
+        "turn-1",
+        "turn-2",
+    ]
     assert trace["memory"]["events"][0]["raw_context"]["atom_ids"] == ["atom:turn-1"]
     assert trace["memory"]["events"][0]["facts"][0]["fact_id"] == "fact-pipeline"
     assert trace["memory"]["events"][0]["facts"][0]["fallback"] is True

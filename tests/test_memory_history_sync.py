@@ -183,6 +183,58 @@ def test_sync_visible_history_reuses_existing_live_turn(store: SqliteStore) -> N
     ]
 
 
+def test_sync_visible_history_reuses_live_turn_with_shifted_index(store: SqliteStore) -> None:
+    stale_open = CanonicalTurn(
+        turn_id="req-held",
+        session_id="sess-shifted-history",
+        turn_index=0,
+        timestamp=1.0,
+        request_id="req-held",
+        user_text="How do I manage fury?",
+        assistant_text="",
+        source_refs=("src-held",),
+    )
+    live = CanonicalTurn(
+        turn_id="req-live",
+        session_id="sess-shifted-history",
+        turn_index=1,
+        timestamp=2.0,
+        request_id="req-live",
+        user_text="How do I manage fury?",
+        assistant_text="Spend empowered abilities after crossing 50 fury.",
+        source_refs=("src-live",),
+    )
+    for turn in (stale_open, live):
+        store.write_canonical_turn(replace(turn, content_hash=canonical_turn_content_hash(turn)))
+    body = {
+        "messages": [
+            {"role": "user", "content": "How do I manage fury?"},
+            {
+                "role": "assistant",
+                "content": "Spend empowered abilities after crossing 50 fury.",
+            },
+            {"role": "user", "content": "What about Viktor?"},
+        ],
+    }
+
+    result = sync_visible_history(
+        store,
+        session_id="sess-shifted-history",
+        provider_format="openai-chat",
+        raw_body=body,
+        current_request_id="req-current",
+        timestamp=3.0,
+    )
+
+    assert result.visible_turn_ids == ("req-live",)
+    assert result.existing_turn_ids == ("req-live",)
+    assert result.written_turn_ids == ()
+    assert [turn.turn_id for turn in store.list_canonical_turns("sess-shifted-history")] == [
+        "req-held",
+        "req-live",
+    ]
+
+
 def test_memory_index_status_requires_ready_event_assets(store: SqliteStore) -> None:
     body = {
         "messages": [

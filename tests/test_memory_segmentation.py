@@ -474,11 +474,13 @@ async def test_open_event_closure_forces_final_summary_and_boundary_anchor(
 
 
 @pytest.mark.asyncio
-async def test_memory_event_builder_dedupes_equivalent_history_turns(store: SqliteStore) -> None:
+async def test_memory_event_builder_dedupes_shifted_equivalent_history_turns(
+    store: SqliteStore,
+) -> None:
     live = CanonicalTurn(
         turn_id="turn-live",
         session_id="sess-dedupe",
-        turn_index=0,
+        turn_index=1,
         timestamp=1.0,
         request_id="turn-live",
         user_text="How should I learn calculus?",
@@ -499,7 +501,7 @@ async def test_memory_event_builder_dedupes_equivalent_history_turns(store: Sqli
     next_turn = CanonicalTurn(
         turn_id="turn-next",
         session_id="sess-dedupe",
-        turn_index=1,
+        turn_index=2,
         timestamp=3.0,
         request_id="turn-next",
         user_text="How should I learn Go?",

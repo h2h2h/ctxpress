@@ -222,15 +222,44 @@ def _matching_existing_turn(store, *, session_id: str, turn):
     if not hasattr(store, "list_canonical_turns"):
         return None
     semantic_hash = canonical_turn_semantic_hash(turn)
+    candidates: list[tuple[int, int, float, object]] = []
+    incoming_is_history = _is_history_sync_turn(turn)
     for existing in store.list_canonical_turns(session_id) or ():
         if getattr(existing, "turn_id", "") == turn.turn_id:
             continue
-        if getattr(existing, "turn_index", None) != turn.turn_index:
-            continue
         if canonical_turn_semantic_hash(existing) != semantic_hash:
             continue
-        return existing
-    return None
+        existing_index = getattr(existing, "turn_index", None)
+        index_delta = (
+            abs(int(existing_index) - int(turn.turn_index))
+            if isinstance(existing_index, int)
+            else 1_000_000
+        )
+        if existing_index == turn.turn_index:
+            candidates.append((0, _history_match_rank(existing), index_delta, existing))
+            continue
+        if incoming_is_history and not _is_history_sync_turn(existing):
+            candidates.append((1, _history_match_rank(existing), index_delta, existing))
+    if not candidates:
+        return None
+    candidates.sort(
+        key=lambda item: (
+            item[0],
+            item[1],
+            item[2],
+            float(getattr(item[3], "timestamp", 0.0) or 0.0),
+        )
+    )
+    return candidates[0][3]
+
+
+def _is_history_sync_turn(turn) -> bool:
+    metadata = getattr(turn, "metadata", {}) or {}
+    return bool(metadata.get("history_sync"))
+
+
+def _history_match_rank(turn) -> int:
+    return 1 if _is_history_sync_turn(turn) else 0
 
 
 def _store_supports_index_status(store) -> bool:

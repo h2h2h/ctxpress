@@ -1118,26 +1118,45 @@ def _turn_is_closed(turn: CanonicalTurn) -> bool:
 
 
 def _dedupe_equivalent_turns(turns: Sequence[CanonicalTurn]) -> tuple[CanonicalTurn, ...]:
-    out: list[CanonicalTurn] = []
-    seen: dict[tuple[int, str], int] = {}
+    selected_by_index: dict[tuple[int, str], CanonicalTurn] = {}
+    ordered_keys: list[tuple[int, str]] = []
     for turn in turns:
-        key = (turn.turn_index, canonical_turn_semantic_hash(turn))
-        index = seen.get(key)
-        if index is None:
-            seen[key] = len(out)
-            out.append(turn)
+        semantic_hash = canonical_turn_semantic_hash(turn)
+        key = (turn.turn_index, semantic_hash)
+        current = selected_by_index.get(key)
+        if current is None:
+            selected_by_index[key] = turn
+            ordered_keys.append(key)
             continue
-        if _prefer_turn(turn, out[index]):
-            out[index] = turn
-    return tuple(out)
+        if _prefer_turn(turn, current):
+            selected_by_index[key] = turn
+
+    selected = [selected_by_index[key] for key in ordered_keys]
+    non_history_hashes = {
+        canonical_turn_semantic_hash(turn)
+        for turn in selected
+        if not _is_history_sync_turn(turn)
+    }
+    return tuple(
+        turn
+        for turn in selected
+        if not (
+            _is_history_sync_turn(turn)
+            and canonical_turn_semantic_hash(turn) in non_history_hashes
+        )
+    )
 
 
 def _prefer_turn(candidate: CanonicalTurn, current: CanonicalTurn) -> bool:
-    candidate_is_history = bool(candidate.metadata.get("history_sync"))
-    current_is_history = bool(current.metadata.get("history_sync"))
+    candidate_is_history = _is_history_sync_turn(candidate)
+    current_is_history = _is_history_sync_turn(current)
     if candidate_is_history != current_is_history:
         return not candidate_is_history
     return candidate.timestamp < current.timestamp
+
+
+def _is_history_sync_turn(turn: CanonicalTurn) -> bool:
+    return bool(turn.metadata.get("history_sync"))
 
 
 def _latest_signal_by_turn(signals: Sequence[TurnTopicSignal]) -> dict[str, TurnTopicSignal]:

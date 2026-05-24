@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from ctxpress.config import Config
-from ctxpress.memory.canonical_turns import canonical_turn_from_request
+from ctxpress.memory.canonical_turns import canonical_turn_from_request, canonical_turn_semantic_hash
 from ctxpress.memory.facts import MEMORY_FACT_FALLBACK_RATIONALE
 
 _COMPARE_TEXT_LIMIT = 1200
@@ -330,9 +330,39 @@ def _memory_event_turn_ids(store, event_id: str) -> tuple[str, ...]:
     if store is None or not hasattr(store, "list_memory_event_turn_ids"):
         return ()
     try:
-        return tuple(str(turn_id) for turn_id in store.list_memory_event_turn_ids(event_id))
+        turn_ids = tuple(str(turn_id) for turn_id in store.list_memory_event_turn_ids(event_id))
     except Exception:
         return ()
+    return _dedupe_memory_event_turn_ids(store, turn_ids)
+
+
+def _dedupe_memory_event_turn_ids(store, turn_ids: tuple[str, ...]) -> tuple[str, ...]:
+    if not turn_ids or store is None or not hasattr(store, "get_canonical_turn"):
+        return turn_ids
+    rows: list[tuple[str, str | None, bool]] = []
+    non_history_hashes: set[str] = set()
+    seen_turn_ids: set[str] = set()
+    for turn_id in turn_ids:
+        if turn_id in seen_turn_ids:
+            continue
+        seen_turn_ids.add(turn_id)
+        try:
+            turn = store.get_canonical_turn(turn_id)
+        except Exception:
+            turn = None
+        if turn is None:
+            rows.append((turn_id, None, False))
+            continue
+        semantic_hash = canonical_turn_semantic_hash(turn)
+        is_history = bool((getattr(turn, "metadata", {}) or {}).get("history_sync"))
+        if not is_history:
+            non_history_hashes.add(semantic_hash)
+        rows.append((turn_id, semantic_hash, is_history))
+    return tuple(
+        turn_id
+        for turn_id, semantic_hash, is_history in rows
+        if not (is_history and semantic_hash in non_history_hashes)
+    )
 
 
 def _event_summary_trace(store, summary_id: str | None) -> dict | None:
@@ -391,10 +421,14 @@ def _raw_event_context_trace(store, raw_context_ref_id: str | None) -> dict | No
         return None
     if raw_ref is None:
         return None
+    turn_ids = _dedupe_memory_event_turn_ids(
+        store,
+        tuple(str(turn_id) for turn_id in getattr(raw_ref, "canonical_turn_ids", ()) or ()),
+    )
     return {
         "raw_context_ref_id": getattr(raw_ref, "raw_context_ref_id", raw_context_ref_id),
         "event_id": getattr(raw_ref, "event_id", None),
-        "canonical_turn_ids": list(getattr(raw_ref, "canonical_turn_ids", ()) or ()),
+        "canonical_turn_ids": list(turn_ids),
         "source_refs": list(getattr(raw_ref, "source_refs", ()) or ()),
         "atom_ids": list(getattr(raw_ref, "atom_ids", ()) or ()),
         "payload_refs": list(getattr(raw_ref, "payload_refs", ()) or ()),
