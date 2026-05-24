@@ -14,7 +14,7 @@ from ctxpress.tui.dto import REQUIRED_STATE_CODES
 from ctxpress.tui.fixtures import demo_snapshot
 from ctxpress.tui.layout import layout_mode
 from ctxpress.tui.render import _pipeline_memory_tree, render_app
-from ctxpress.tui.state import DemoDataSource, LiveDataSource, PIPELINE_TREE_PAGE_SIZE, TuiState
+from ctxpress.tui.state import PIPELINE_TREE_PAGE_SIZE, DemoDataSource, LiveDataSource, TuiState
 
 
 def _render_text(state: TuiState, width: int, height: int) -> str:
@@ -95,8 +95,27 @@ def test_hitl_screen_shows_read_only_assembly_without_pending_review() -> None:
     state.snapshot_data = {
         "inspector": {
             "request_id": "req_auto",
+            "composition": {
+                "total_tokens": 9000,
+                "system_tokens": 1200,
+                "tool_definitions_tokens": 1800,
+                "history_messages_tokens": 3200,
+                "current_message_tokens": 700,
+            },
             "pipeline_trace": {
                 "request_id": "req_auto",
+                "memory": {
+                    "events": [
+                        {
+                            "event_id": "event-auth",
+                            "status": "closed",
+                            "turn_ids": ["turn-auth-1"],
+                            "summary": {
+                                "text_preview": "Authentication flow debugging and login fixes."
+                            },
+                        }
+                    ]
+                },
                 "retrieval": {
                     "status": "available",
                     "retrieved_event_count": 2,
@@ -139,7 +158,14 @@ def test_hitl_screen_shows_read_only_assembly_without_pending_review() -> None:
                     },
                     "plan_id": "assembly:req_auto",
                     "mode": "auto",
-                    "budget": {"available_tokens": 1000},
+                    "budget": {
+                        "context_window": 12000,
+                        "reserved_provider_tokens": 3000,
+                        "reserved_recent_context_tokens": 3200,
+                        "reserved_current_user_tokens": 700,
+                        "safety_margin_tokens": 1000,
+                        "available_tokens": 4100,
+                    },
                     "item_count": 3,
                     "selected_item_count": 2,
                     "selected_tokens": 180,
@@ -151,6 +177,10 @@ def test_hitl_screen_shows_read_only_assembly_without_pending_review() -> None:
                             "placement": "manifest",
                             "token_cost": 140,
                             "reason": "selected by retrieval rank",
+                            "origin_event_id": "event-auth",
+                            "title": "Auth flow summary",
+                            "preview_text": "The prior MemoryEvent captured login failures and session repair.",
+                            "backing_turn_ids": ["turn-auth-1"],
                         },
                         {
                             "card_id": "tool:search",
@@ -159,6 +189,9 @@ def test_hitl_screen_shows_read_only_assembly_without_pending_review() -> None:
                             "placement": "manifest",
                             "token_cost": 40,
                             "reason": "downgraded by budget",
+                            "origin_event_id": "event-auth",
+                            "title": "Search evidence",
+                            "preview_text": "Search tool evidence from the auth debugging event.",
                         },
                     ],
                     "decision_trace": [
@@ -182,14 +215,29 @@ def test_hitl_screen_shows_read_only_assembly_without_pending_review() -> None:
 
     rendered = _render_text(state, 140, 32)
 
-    assert "read-only assembly view" in rendered
-    assert "no HITL hold" in rendered
-    assert "context_assembly" in rendered
-    assert "memory_turn_assets_v1" in rendered
+    assert "auto assembly context window" in rendered
+    assert "Context Window" in rendered
+    assert "Provider / System" in rendered
+    assert "Tools" in rendered
+    assert "Recent Conversation" in rendered
+    assert "CtxPress Memory Context" in rendered
+    assert "Selected Memory Cards" in rendered
+    assert "event-auth" in rendered
+    assert "Auth flow summary" in rendered
     assert "turn-auth-1" in rendered
-    assert "event:auth" in rendered
-    assert "tool:search" in rendered
-    assert "enable HITL hold to edit" in rendered
+    assert "decision trace" not in rendered
+    assert "memory_turn_assets_v1" not in rendered
+    assert "0.86" not in rendered
+
+    while state.selected_auto_assembly_row().get("row_type") != "card":
+        state.dispatch_key("j")
+    state.dispatch_key("enter")
+    detail = _render_text(state, 140, 34)
+
+    assert "auto assembly detail" in detail
+    assert "MemoryEvent: event-auth" in detail
+    assert "Source turns: turn-auth-1" in detail
+    assert "Debug details such as retrieval score" in detail
 
 
 def test_conversation_panel_separates_turn_selection() -> None:
@@ -1467,8 +1515,7 @@ def test_hitl_context_lazy_loads_selected_memory_event_cards() -> None:
     context = state.snapshot_data["hitl_context"]
 
     assert all(
-        card.get("card_id") != "fact:demo-replacement-tests"
-        for card in context["available_cards"]
+        card.get("card_id") != "fact:demo-replacement-tests" for card in context["available_cards"]
     )
 
     state.selected_memory_event_index = 1
@@ -1477,8 +1524,7 @@ def test_hitl_context_lazy_loads_selected_memory_event_cards() -> None:
     context = state.snapshot_data["hitl_context"]
     assert state.status == "loaded 3 cards from event-demo-tests"
     assert any(
-        card.get("card_id") == "fact:demo-replacement-tests"
-        for card in context["available_cards"]
+        card.get("card_id") == "fact:demo-replacement-tests" for card in context["available_cards"]
     )
     assert context["memory_events"][1]["cards_loaded"] is True
     assert context["memory_events"][1]["loaded_card_count"] == 3

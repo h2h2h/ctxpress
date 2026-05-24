@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from ctxpress.config import Config
-from ctxpress.memory.canonical_turns import canonical_turn_from_request, canonical_turn_semantic_hash
+from ctxpress.memory.canonical_turns import (
+    canonical_turn_from_request,
+    canonical_turn_semantic_hash,
+)
 from ctxpress.memory.facts import MEMORY_FACT_FALLBACK_RATIONALE
 
 _COMPARE_TEXT_LIMIT = 1200
@@ -46,7 +49,9 @@ def build_pipeline_trace_for_turn(
 
 def _canonicalization_trace(turn, raw: dict | None, store, session_id: str) -> dict:
     stored = _canonical_turn_for_request(store, session_id, turn.request_id)
-    source = "store" if stored is not None else "reconstructed" if raw is not None else "unavailable"
+    source = (
+        "store" if stored is not None else "reconstructed" if raw is not None else "unavailable"
+    )
     canonical = stored
     if canonical is None and raw is not None:
         canonical = canonical_turn_from_request(
@@ -175,7 +180,9 @@ def _retrieval_pipeline_trace(materialized: dict | None) -> dict:
     candidate_cards = candidate_set.get("candidate_cards")
     retrieved_events = candidate_set.get("retrieved_events")
     retrieved_turns = candidate_set.get("retrieved_turns")
-    event_scores = retrieved_events if isinstance(retrieved_events, list) else trace.get("event_scores")
+    event_scores = (
+        retrieved_events if isinstance(retrieved_events, list) else trace.get("event_scores")
+    )
     turn_scores = retrieved_turns if isinstance(retrieved_turns, list) else trace.get("turn_scores")
     fallback_reason = trace.get("fallback_reason") or fallback_trace.get("fallback_reason")
     return {
@@ -201,6 +208,14 @@ def _assembly_pipeline_trace(materialized: dict | None, assembly_record: dict | 
     metadata = _materialized_metadata(materialized)
     assembly_plan = _as_dict(metadata.get("assembly_plan"))
     trace = _as_dict(metadata.get("trace"))
+    candidate_set = _as_dict(metadata.get("candidate_set"))
+    candidate_cards = candidate_set.get("candidate_cards")
+    candidate_card_rows = candidate_cards if isinstance(candidate_cards, list) else []
+    candidate_by_id = {
+        str(card.get("card_id") or ""): card
+        for card in candidate_card_rows
+        if isinstance(card, dict)
+    }
     if not assembly_plan:
         assembly_plan = _as_dict(trace.get("assembly_plan"))
     if not assembly_plan and assembly_record:
@@ -209,7 +224,9 @@ def _assembly_pipeline_trace(materialized: dict | None, assembly_record: dict | 
         fallback = _materialized_fallback(materialized)
         return {
             "status": "unavailable",
-            "reason": fallback.get("reason") or trace.get("fallback_reason") or "assembly_plan_missing",
+            "reason": fallback.get("reason")
+            or trace.get("fallback_reason")
+            or "assembly_plan_missing",
         }
     items = [item for item in assembly_plan.get("items") or [] if isinstance(item, dict)]
     selected = [item for item in items if item.get("depth") != "omit"]
@@ -226,22 +243,37 @@ def _assembly_pipeline_trace(materialized: dict | None, assembly_record: dict | 
         "selected_tokens": sum(
             int(item.get("token_cost") or item.get("token_estimate") or 0) for item in selected
         ),
-        "items": [
-            {
-                "card_id": item.get("card_id") or item.get("block_id") or item.get("item_id"),
-                "card_kind": item.get("card_kind"),
-                "depth": item.get("depth"),
-                "placement": item.get("placement"),
-                "token_cost": item.get("token_cost") or item.get("token_estimate"),
-                "reason": item.get("reason") or item.get("rationale"),
-            }
-            for item in items[:12]
-        ],
+        "items": [_assembly_item_trace(item, candidate_by_id) for item in items[:12]],
         "decision_trace": [
             dict(row)
             for row in (assembly_plan.get("decision_trace") or [])
             if isinstance(row, dict)
         ][:12],
+    }
+
+
+def _assembly_item_trace(item: dict, candidate_by_id: dict[str, dict]) -> dict:
+    card_id = str(item.get("card_id") or item.get("block_id") or item.get("item_id") or "")
+    card = _as_dict(candidate_by_id.get(card_id))
+    provenance = _as_dict(card.get("provenance"))
+    origin_event_id = (
+        item.get("origin_event_id") or card.get("origin_event_id") or provenance.get("event_id")
+    )
+    source_refs = item.get("source_refs")
+    if not source_refs:
+        source_refs = card.get("source_refs")
+    return {
+        "card_id": card_id,
+        "card_kind": item.get("card_kind") or card.get("card_kind"),
+        "depth": item.get("depth"),
+        "placement": item.get("placement"),
+        "token_cost": item.get("token_cost") or item.get("token_estimate"),
+        "reason": item.get("reason") or item.get("rationale"),
+        "origin_event_id": origin_event_id,
+        "title": card.get("title"),
+        "preview_text": card.get("preview_text"),
+        "source_refs": list(source_refs or ()),
+        "backing_turn_ids": list(card.get("backing_turn_ids") or ()),
     }
 
 
@@ -306,7 +338,10 @@ def _canonical_turn_for_request(store, session_id: str, request_id: str):
     except Exception:
         return None
     for turn in turns:
-        if getattr(turn, "request_id", None) == request_id or getattr(turn, "turn_id", None) == request_id:
+        if (
+            getattr(turn, "request_id", None) == request_id
+            or getattr(turn, "turn_id", None) == request_id
+        ):
             return turn
     return None
 
@@ -470,7 +505,11 @@ def _memory_event_turn_traces(
                 turn = None
             if turn is not None:
                 turns_by_id[str(getattr(turn, "turn_id", turn_id))] = turn
-    if len(turns_by_id) < len(turn_ids) and store is not None and hasattr(store, "list_canonical_turns"):
+    if (
+        len(turns_by_id) < len(turn_ids)
+        and store is not None
+        and hasattr(store, "list_canonical_turns")
+    ):
         try:
             for turn in store.list_canonical_turns(session_id) or []:
                 turn_id = str(getattr(turn, "turn_id", "") or "")

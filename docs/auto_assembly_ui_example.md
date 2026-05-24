@@ -27,23 +27,25 @@
 │                                                             │
 └─────────────────────────────────────────────────────────────┘
 
-# 3 HITL / Auto Assembly UI 重构方案
+# 3 HITL 中 Auto Assembly 视图重构方案
 
 ## 目标
 
-`3 hitl` 中的 auto assembly 视图不应该像调试面板，而应该像一个“当前 context window 账本”。用户进入这个界面时，首先要直观看到：
+本方案只针对 `3 hitl` 页面里的 **auto assembly 视图**。当前 manual HITL 选卡/编辑 UI 先保持不变，不在这一轮重构范围内。
+
+`3 hitl` 中的 auto assembly 视图不应该像调试面板，而应该像一个“当前 context window 账本”。用户进入这个视图时，首先要直观看到：
 
 1. LLM 这次实际会收到哪些上下文组成部分。
 2. 每个部分大概占用了多少 token。
 3. 哪些内容是固定保留的，哪些是 ctxpress 选择加入的 Memory Card。
 4. ctxpress 选择的 Memory Card 来自哪个 MemoryEvent、哪轮 turn、哪些 facts/source spans。
-5. 如果用户接管 HITL，可以从同一套界面里改选、调整深度、再重新编译。
+5. 如果后续需要进入 manual HITL，再跳转到现有 HITL 编辑界面。
 
 `decision_trace`、原始 similarity score、hash、embedding、candidate_set 细节、materialization 内部结构等内容默认不展示。这些信息更适合进入 log，或者放到一个显式的 debug/advanced overlay 中。
 
 ## 核心心智模型
 
-Auto assembly 和 HITL manual selection 应该共享同一个 UI 模型：
+这一轮重构的重点是让 auto assembly 的结果更像一个可理解的 context window，而不是暴露内部调试对象。底层仍然可以沿用当前已经成型的 assembly 模型：
 
 ```text
 MemoryEvent
@@ -53,12 +55,12 @@ MemoryEvent
   -> materialized payload preview
 ```
 
-区别只在于“谁做选择”：
+本阶段的边界：
 
-- auto assembly：系统根据 retrieval 结果、card 排名、budget 自动选择。
-- HITL：用户从同一批 MemoryEvent/card 中手动选择或调整。
+- auto assembly：系统根据 retrieval 结果、card 排名、budget 自动选择，本视图负责解释“最终放进了什么”。
+- manual HITL：用户手动选卡和调 depth 的 UI 暂不改。
 
-因此主界面可以统一为“Context Window Composition”。auto 模式下它是只读的自动方案；用户需要介入时，再把 selected cards 变成可编辑。
+因此主界面先做成只读的 `Context Window Composition`。用户如果要接管选择，再进入现有 manual HITL 流程。
 
 ## 主界面信息架构
 
@@ -66,7 +68,7 @@ MemoryEvent
 
 第一层：本次上下文窗口总览
 
-- 当前模式：`auto assembly` / `HITL editing`
+- 当前视图：`auto assembly`
 - model 与 context window
 - compiled tokens / window tokens / remaining tokens
 - materialization strategy：例如 `replacement`
@@ -132,7 +134,7 @@ MemoryEvent
 │      path: MemoryEvent 883 -> turn 9f5fbfcc2023                                              │
 │      reason: nearby game-mechanics context                                                    │
 ├──────────────────────────────────────────────────────────────────────────────────────────────┤
-│ Enter open · e edit selection · p payload preview · l logs · r refresh · a accept · q back     │
+│ Enter open · p payload preview · l logs · r refresh · h open HITL editor · a accept · q back   │
 └──────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -230,9 +232,7 @@ Memory Card 展开时重点展示“内容本身”和“追溯路径”。score
 ```text
 ↑/↓       move
 Enter     open selected section/card detail
-e         take over auto plan and edit selections
-space     toggle card when editing
-d         cycle selected depth
+h         open existing manual HITL editor
 p         preview materialized payload
 l         open related logs/debug trace
 r         refresh memory/index state

@@ -363,6 +363,12 @@ class ContextCardDetailOverlay:
 
 
 @dataclass
+class AutoAssemblyDetailOverlay:
+    row_key: str
+    scroll: int = 0
+
+
+@dataclass
 class HitlDraftState:
     request_id: str
     base_plan_id: str
@@ -391,12 +397,14 @@ class TuiState:
     inspector_detail_overlay: InspectorDetailOverlay | None = None
     hitl_diff_overlay: HitlDiffOverlay | None = None
     context_card_overlay: ContextCardDetailOverlay | None = None
+    auto_assembly_detail_overlay: AutoAssemblyDetailOverlay | None = None
     selected_request_index: int = 0
     selected_turn_index: int = 0
     selected_block_index: int = 0
     selected_context_collection_index: int = 0
     selected_memory_event_index: int = 0
     selected_inspector_block_index: int = 0
+    selected_auto_assembly_index: int = 0
     selected_pipeline_node_index: int = 0
     selected_payload_diff_index: int = 0
     snapshot_data: Snapshot = field(default_factory=dict)
@@ -641,7 +649,9 @@ class TuiState:
         turns = [as_dict(turn) for turn in as_list(event.get("turns"))]
         turn_ids = [str(turn_id) for turn_id in as_list(event.get("turn_ids"))]
         if not turns:
-            turns = [{"turn_id": turn_id, "summary": "", "status": "missing"} for turn_id in turn_ids]
+            turns = [
+                {"turn_id": turn_id, "summary": "", "status": "missing"} for turn_id in turn_ids
+            ]
         nodes.extend(
             _pipeline_asset_nodes(
                 self.expanded_pipeline_nodes,
@@ -1013,6 +1023,9 @@ class TuiState:
         if self.overlay == "context_card_detail":
             self._dispatch_context_card_detail_key(key)
             return
+        if self.overlay == "auto_assembly_detail":
+            self._dispatch_auto_assembly_detail_key(key)
+            return
         if key in {"q", "ctrl-c"}:
             self.should_quit = True
         elif key == "?":
@@ -1050,6 +1063,18 @@ class TuiState:
             self._move_memory_event(-1)
         elif self.screen == "hitl" and self.has_context_ide() and key == "e":
             self.open_context_card_detail_overlay()
+        elif self.screen == "hitl" and self.has_read_only_auto_assembly() and key in {"j", "down"}:
+            self._move_auto_assembly_row(1)
+        elif self.screen == "hitl" and self.has_read_only_auto_assembly() and key in {"k", "up"}:
+            self._move_auto_assembly_row(-1)
+        elif self.screen == "hitl" and self.has_read_only_auto_assembly() and key in {"e", "enter"}:
+            self.open_auto_assembly_detail_overlay()
+        elif self.screen == "hitl" and self.has_read_only_auto_assembly() and key == "p":
+            self.screen = "inspector"
+            self.inspector_view = "payload"
+            self.status = "payload preview"
+        elif self.screen == "hitl" and self.has_read_only_auto_assembly() and key == "l":
+            self.status = "auto assembly debug details are in ctxpress logs"
         elif self.screen == "hitl" and key in {" ", "space"}:
             self.cycle_selected_depth(source)
         elif self.screen == "hitl" and key in {"f", "s", "v", "m", "t"}:
@@ -1099,26 +1124,33 @@ class TuiState:
             and key in {"g", "m", "t"}
         ):
             self.open_inspector_detail_overlay({"g": "gist", "m": "messages", "t": "tree"}[key])
-        elif (
-            self.screen == "inspector"
-            and (
-                (self.inspector_view in {"payload", "raw"} and key == "enter")
-                or (self.inspector_view == "raw" and key == "f")
-            )
+        elif self.screen == "inspector" and (
+            (self.inspector_view in {"payload", "raw"} and key == "enter")
+            or (self.inspector_view == "raw" and key == "f")
         ):
             self.open_inspector_raw_overlay()
-        elif self.screen == "inspector" and self.inspector_view == "payload" and key in {
-            "f",
-            "o",
-        }:
+        elif (
+            self.screen == "inspector"
+            and self.inspector_view == "payload"
+            and key
+            in {
+                "f",
+                "o",
+            }
+        ):
             self.inspector_payload_view = {
                 "f": "forwarded",
                 "o": "original",
             }[key]
-        elif self.screen == "inspector" and self.inspector_view == "payload_diff" and key in {
-            "e",
-            "enter",
-        }:
+        elif (
+            self.screen == "inspector"
+            and self.inspector_view == "payload_diff"
+            and key
+            in {
+                "e",
+                "enter",
+            }
+        ):
             self.toggle_payload_diff_expansion()
         elif key == "e" and self.screen in {"overview", "inspector"}:
             self.toggle_selected_turn_expansion()
@@ -1157,22 +1189,12 @@ class TuiState:
         ):
             self._move_pipeline_node(1)
         elif (
-            key in {"k", "up"}
-            and self.screen == "inspector"
-            and self.inspector_view == "pipeline"
+            key in {"k", "up"} and self.screen == "inspector" and self.inspector_view == "pipeline"
         ):
             self._move_pipeline_node(-1)
-        elif (
-            key == "n"
-            and self.screen == "inspector"
-            and self.inspector_view == "pipeline"
-        ):
+        elif key == "n" and self.screen == "inspector" and self.inspector_view == "pipeline":
             self._move_pipeline_node(PIPELINE_TREE_PAGE_SIZE)
-        elif (
-            key == "N"
-            and self.screen == "inspector"
-            and self.inspector_view == "pipeline"
-        ):
+        elif key == "N" and self.screen == "inspector" and self.inspector_view == "pipeline":
             self._move_pipeline_node(-PIPELINE_TREE_PAGE_SIZE)
         elif (
             key in {"j", "down"}
@@ -1405,6 +1427,33 @@ class TuiState:
         self.status = f"{card_id} full detail"
         return True
 
+    def auto_assembly_view(self) -> JsonDict:
+        return _auto_assembly_view(self.snapshot_data)
+
+    def auto_assembly_rows(self) -> list[JsonDict]:
+        return [as_dict(row) for row in as_list(self.auto_assembly_view().get("focus_rows"))]
+
+    def has_read_only_auto_assembly(self) -> bool:
+        if as_dict(self.snapshot_data.get("hitl_review")):
+            return False
+        return bool(as_list(self.auto_assembly_view().get("sections")))
+
+    def selected_auto_assembly_row(self) -> JsonDict:
+        rows = self.auto_assembly_rows()
+        if not rows:
+            return {}
+        return rows[min(self.selected_auto_assembly_index, len(rows) - 1)]
+
+    def open_auto_assembly_detail_overlay(self) -> bool:
+        row = self.selected_auto_assembly_row()
+        row_key = str(row.get("row_key") or "")
+        if not row_key:
+            return False
+        self.auto_assembly_detail_overlay = AutoAssemblyDetailOverlay(row_key=row_key)
+        self.overlay = "auto_assembly_detail"
+        self.status = f"{row_key} detail"
+        return True
+
     def toggle_selected_inspector_block_expansion(
         self, *, force: bool = False, collapse: bool = False
     ) -> bool:
@@ -1566,6 +1615,27 @@ class TuiState:
         if key == "esc":
             self.expanded_context_cards.discard(detail.card_id)
             self.context_card_overlay = None
+            self.overlay = None
+        elif key in {"j", "down"}:
+            detail.scroll += 1
+        elif key in {"k", "up"}:
+            detail.scroll = max(0, detail.scroll - 1)
+        elif key in {"pagedown", "ctrl-f"}:
+            detail.scroll += 8
+        elif key in {"pageup", "ctrl-b"}:
+            detail.scroll = max(0, detail.scroll - 8)
+        elif key == "home":
+            detail.scroll = 0
+        elif key == "end":
+            detail.scroll = 10_000
+
+    def _dispatch_auto_assembly_detail_key(self, key: str) -> None:
+        detail = self.auto_assembly_detail_overlay
+        if detail is None:
+            self.overlay = None
+            return
+        if key in {"esc", "escape", "q", "enter"}:
+            self.auto_assembly_detail_overlay = None
             self.overlay = None
         elif key in {"j", "down"}:
             detail.scroll += 1
@@ -1829,6 +1899,12 @@ class TuiState:
             len(self.memory_events()),
         )
 
+    def _move_auto_assembly_row(self, delta: int) -> None:
+        self.selected_auto_assembly_index = clamp_index(
+            self.selected_auto_assembly_index + delta,
+            len(self.auto_assembly_rows()),
+        )
+
     def _move_turn(self, delta: int) -> None:
         before = self.selected_turn_index
         self.selected_turn_index = clamp_index(
@@ -1862,6 +1938,10 @@ class TuiState:
         self.selected_memory_event_index = clamp_index(
             self.selected_memory_event_index,
             len(self.memory_events()),
+        )
+        self.selected_auto_assembly_index = clamp_index(
+            self.selected_auto_assembly_index,
+            len(self.auto_assembly_rows()),
         )
         hitl_rows = self.visible_context_cards() if self.has_context_ide() else self.hitl_blocks()
         self.selected_block_index = clamp_index(self.selected_block_index, len(hitl_rows))
@@ -2071,6 +2151,267 @@ def _depth_cost(costs: JsonDict, depth: str, fallback: object) -> int:
         return 0
 
 
+def _auto_assembly_view(snapshot: Snapshot) -> JsonDict:
+    inspector = as_dict(snapshot.get("inspector"))
+    trace = as_dict(inspector.get("pipeline_trace"))
+    assembly = as_dict(trace.get("assembly"))
+    if not assembly:
+        return {}
+    retrieval = as_dict(trace.get("retrieval"))
+    memory = as_dict(trace.get("memory"))
+    materialization = as_dict(trace.get("materialization"))
+    composition = as_dict(inspector.get("composition"))
+    budget = as_dict(assembly.get("budget"))
+    items = [as_dict(item) for item in as_list(assembly.get("items"))]
+    selected_items = [item for item in items if str(item.get("depth") or "") != "omit"]
+    event_groups = _auto_memory_event_groups(selected_items, memory)
+    selected_tokens = _sum_tokens(
+        card for group in event_groups for card in as_list(group.get("cards"))
+    )
+    if not selected_tokens:
+        selected_tokens = _safe_int(assembly.get("selected_tokens"))
+
+    system_tokens = _safe_int(composition.get("system_tokens"))
+    tool_tokens = _safe_int(composition.get("tool_definitions_tokens"))
+    provider_tokens = _safe_int(budget.get("reserved_provider_tokens"))
+    if not system_tokens and not tool_tokens and provider_tokens:
+        system_tokens = provider_tokens
+    recent_tokens = _safe_int(budget.get("reserved_recent_context_tokens")) or _safe_int(
+        composition.get("history_messages_tokens")
+    )
+    current_tokens = _safe_int(budget.get("reserved_current_user_tokens")) or _safe_int(
+        composition.get("current_message_tokens")
+    )
+    safety_tokens = _safe_int(budget.get("safety_margin_tokens"))
+    compiled_tokens = _safe_int(materialization.get("token_estimate")) or (
+        system_tokens + tool_tokens + recent_tokens + selected_tokens + current_tokens
+    )
+    context_window = (
+        _safe_int(budget.get("context_window"))
+        or _safe_int(composition.get("total_tokens"))
+        or compiled_tokens
+    )
+    remaining_tokens = max(0, context_window - compiled_tokens)
+
+    sections = [
+        _auto_section(
+            "system",
+            "Provider / System",
+            "fixed",
+            system_tokens,
+            "runtime, platform, policies",
+            "payload.system",
+        ),
+        _auto_section(
+            "tools",
+            "Tools",
+            "fixed",
+            tool_tokens,
+            "callable tool schemas",
+            "payload.tools",
+        ),
+        _auto_section(
+            "recent",
+            "Recent Conversation",
+            "kept",
+            recent_tokens,
+            "recent complete turns kept in context",
+            "payload.messages",
+        ),
+        _auto_section(
+            "memory",
+            "CtxPress Memory Context",
+            "selected" if selected_items else "empty",
+            selected_tokens,
+            _auto_memory_summary(event_groups),
+            "ctxpress_memory_context",
+        ),
+        _auto_section(
+            "current",
+            "Current User Turn",
+            "fixed",
+            current_tokens,
+            "current request",
+            "payload.current_user",
+        ),
+    ]
+    if safety_tokens:
+        sections.append(
+            _auto_section(
+                "safety",
+                "Safety Margin",
+                "reserved",
+                safety_tokens,
+                "reserved by ctxpress",
+                "budget",
+            )
+        )
+    sections = [
+        section
+        for section in sections
+        if _safe_int(section.get("tokens")) or section["section_id"] == "memory"
+    ]
+
+    focus_rows: list[JsonDict] = []
+    focus_rows.extend(sections)
+    for group in event_groups:
+        focus_rows.extend(as_dict(card) for card in as_list(group.get("cards")))
+
+    return {
+        "request_id": inspector.get("request_id") or trace.get("request_id"),
+        "status": assembly.get("status") or materialization.get("status") or "unknown",
+        "mode": assembly.get("mode") or "auto",
+        "materialization_strategy": materialization.get("materialization_strategy")
+        or assembly.get("materialization_strategy")
+        or "unknown",
+        "retrieval_status": retrieval.get("status"),
+        "retrieved_event_count": retrieval.get("retrieved_event_count"),
+        "retrieved_turn_count": retrieval.get("retrieved_turn_count"),
+        "candidate_card_count": retrieval.get("candidate_card_count"),
+        "compiled_tokens": compiled_tokens,
+        "context_window": context_window,
+        "remaining_tokens": remaining_tokens,
+        "selected_tokens": selected_tokens,
+        "sections": sections,
+        "event_groups": event_groups,
+        "focus_rows": focus_rows,
+    }
+
+
+def _auto_section(
+    section_id: str,
+    label: str,
+    state: str,
+    token_count: int,
+    summary: str,
+    placement: str,
+) -> JsonDict:
+    return {
+        "row_key": f"section:{section_id}",
+        "row_type": "section",
+        "section_id": section_id,
+        "label": label,
+        "state": state,
+        "tokens": max(0, int(token_count)),
+        "summary": summary,
+        "placement": placement,
+    }
+
+
+def _auto_memory_event_groups(items: list[JsonDict], memory: JsonDict) -> list[JsonDict]:
+    events = {
+        str(event.get("event_id") or ""): as_dict(event)
+        for event in as_list(memory.get("events"))
+        if str(as_dict(event).get("event_id") or "")
+    }
+    groups: dict[str, JsonDict] = {}
+    order: list[str] = []
+    for item in items:
+        event_id = _auto_item_event_id(item)
+        if event_id not in groups:
+            event = events.get(event_id, {})
+            groups[event_id] = {
+                "row_key": f"event:{event_id}",
+                "event_id": event_id,
+                "status": event.get("status") or "unknown",
+                "summary": _auto_event_summary(event),
+                "turn_count": len(as_list(event.get("turn_ids"))),
+                "tokens": 0,
+                "cards": [],
+            }
+            order.append(event_id)
+        card = _auto_card_row(item, groups[event_id])
+        groups[event_id]["tokens"] = _safe_int(groups[event_id].get("tokens")) + _safe_int(
+            card.get("tokens")
+        )
+        as_list(groups[event_id].setdefault("cards", [])).append(card)
+    return [groups[event_id] for event_id in order]
+
+
+def _auto_card_row(item: JsonDict, group: JsonDict) -> JsonDict:
+    card_id = str(item.get("card_id") or "")
+    event_id = str(group.get("event_id") or "")
+    backing_turn_ids = [str(turn_id) for turn_id in as_list(item.get("backing_turn_ids"))]
+    source_refs = [str(ref) for ref in as_list(item.get("source_refs"))]
+    preview = str(item.get("preview_text") or item.get("title") or item.get("reason") or "")
+    return {
+        "row_key": f"card:{card_id}",
+        "row_type": "card",
+        "card_id": card_id,
+        "event_id": event_id,
+        "event_summary": group.get("summary"),
+        "card_kind": item.get("card_kind") or "card",
+        "depth": item.get("depth") or "summary",
+        "placement": item.get("placement") or "manifest",
+        "tokens": _safe_int(item.get("token_cost")),
+        "title": item.get("title") or card_id,
+        "preview": preview,
+        "reason": _friendly_auto_reason(str(item.get("reason") or "")),
+        "source_refs": source_refs,
+        "backing_turn_ids": backing_turn_ids,
+        "path": _auto_card_path(event_id, backing_turn_ids, source_refs),
+    }
+
+
+def _auto_item_event_id(item: JsonDict) -> str:
+    event_id = str(item.get("origin_event_id") or "")
+    if event_id:
+        return event_id
+    card_id = str(item.get("card_id") or "")
+    if card_id.startswith("event:"):
+        return card_id.removeprefix("event:")
+    return "unknown"
+
+
+def _auto_event_summary(event: JsonDict) -> str:
+    summary = as_dict(event.get("summary"))
+    text = str(summary.get("text_preview") or summary.get("text") or "")
+    if text:
+        return _short(text, 96)
+    return _short(str(event.get("event_id") or "MemoryEvent"), 96)
+
+
+def _auto_memory_summary(event_groups: list[JsonDict]) -> str:
+    card_count = sum(len(as_list(group.get("cards"))) for group in event_groups)
+    event_count = len(event_groups)
+    if not card_count:
+        return "no memory cards selected"
+    return f"{card_count} cards from {event_count} MemoryEvents"
+
+
+def _auto_card_path(event_id: str, turn_ids: list[str], source_refs: list[str]) -> str:
+    parts = [f"MemoryEvent {event_id}" if event_id and event_id != "unknown" else "MemoryEvent"]
+    if turn_ids:
+        parts.append("turn " + ", ".join(turn_ids[:2]))
+    elif source_refs:
+        parts.append("source " + ", ".join(source_refs[:1]))
+    return " -> ".join(parts)
+
+
+def _friendly_auto_reason(reason: str) -> str:
+    lowered = reason.lower()
+    if "downgrad" in lowered or "budget" in lowered:
+        return "kept in the richest form that fits the token budget"
+    if "protected" in lowered:
+        return "already covered by protected recent context"
+    if "selected" in lowered:
+        return "selected as relevant memory for this request"
+    return reason or "selected by auto assembly"
+
+
+def _sum_tokens(rows) -> int:
+    return sum(
+        _safe_int(as_dict(row).get("tokens") or as_dict(row).get("token_cost")) for row in rows
+    )
+
+
+def _safe_int(value: object) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 def _event_node_detail(event: JsonDict) -> str:
     turn_count = len(as_list(event.get("turn_ids")))
     status = str(event.get("status") or "unknown")
@@ -2108,7 +2449,9 @@ def _raw_context_node_detail(raw_context: JsonDict, fallback_turn_ids: list[str]
         return f"turns={len(fallback_turn_ids)} raw ref missing"
     turn_count = len(as_list(raw_context.get("canonical_turn_ids")) or fallback_turn_ids)
     ref_count = len(as_list(raw_context.get("source_refs")))
-    return f"turns={turn_count} refs={ref_count} {raw_context.get('raw_context_ref_id') or ''}".strip()
+    return (
+        f"turns={turn_count} refs={ref_count} {raw_context.get('raw_context_ref_id') or ''}".strip()
+    )
 
 
 def _fact_node_detail(fact: JsonDict) -> str:
@@ -2363,14 +2706,19 @@ def _boundary_detail_rows(anchor: JsonDict) -> list[tuple[str, str]]:
     )
 
 
-def _raw_context_detail_rows(raw_context: JsonDict, fallback_turn_ids: list[str]) -> list[tuple[str, str]]:
+def _raw_context_detail_rows(
+    raw_context: JsonDict, fallback_turn_ids: list[str]
+) -> list[tuple[str, str]]:
     if not raw_context and not fallback_turn_ids:
         return []
     turn_ids = as_list(raw_context.get("canonical_turn_ids")) or fallback_turn_ids
     return _compact_detail_rows(
         [
             ("turns", ", ".join(str(item) for item in turn_ids)),
-            ("source refs", ", ".join(str(item) for item in as_list(raw_context.get("source_refs")))),
+            (
+                "source refs",
+                ", ".join(str(item) for item in as_list(raw_context.get("source_refs"))),
+            ),
             ("atoms", ", ".join(str(item) for item in as_list(raw_context.get("atom_ids")))),
             ("payloads", ", ".join(str(item) for item in as_list(raw_context.get("payload_refs")))),
         ]

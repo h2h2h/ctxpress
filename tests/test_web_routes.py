@@ -781,6 +781,8 @@ def test_turn_context_inspector_pipeline_trace_from_materialized_payload():
     assert trace["retrieval"]["trace"]["fusion_alpha"] == 0.7
     assert trace["assembly"]["selected_item_count"] == 1
     assert trace["assembly"]["items"][0]["depth"] == "summary"
+    assert trace["assembly"]["items"][0]["origin_event_id"] == "event-pipeline"
+    assert trace["assembly"]["items"][0]["backing_turn_ids"] == ["turn-1"]
     assert trace["materialization"]["manifest_plan"]["wrapper"] == "ctxpress_memory_context"
     assert trace["materialization"]["materialization_strategy"] == "replacement"
     assert trace["materialization"]["replacement"]["strategy"] == "replacement"

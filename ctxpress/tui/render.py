@@ -104,6 +104,11 @@ def _footer(state: TuiState) -> Text:
             "z/n collection  j/k card  e detail  s summary  f full  o remove  "
             "P compile  Enter release  ? help  q quit"
         )
+    elif state.screen == "hitl" and state.has_read_only_auto_assembly():
+        shortcuts = (
+            "1 overview  2 inspector  3 hitl  / filter  h hold  "
+            "j/k section-card  Enter detail  p payload  l logs  ? help  q quit"
+        )
     elif state.screen == "inspector" and state.inspector_view == "payload":
         shortcuts = (
             "w wire  b blocks  r rewrite  f forwarded  o original  d diff view  "
@@ -111,8 +116,7 @@ def _footer(state: TuiState) -> Text:
         )
     elif state.screen == "inspector" and state.inspector_view == "payload_diff":
         shortcuts = (
-            "w wire  f payload  d diff  j/k row  e expand  Enter expand  "
-            "p pipeline  ? help  q quit"
+            "w wire  f payload  d diff  j/k row  e expand  Enter expand  p pipeline  ? help  q quit"
         )
     elif state.screen == "inspector" and state.inspector_view == "pipeline":
         shortcuts = (
@@ -213,6 +217,8 @@ def _overlay_size(state: TuiState) -> int:
         return 18
     if state.overlay == "context_card_detail":
         return 18
+    if state.overlay == "auto_assembly_detail":
+        return 20
     return 5
 
 
@@ -1648,145 +1654,175 @@ def _read_only_assembly_panel(
     *,
     available_height: int | None = None,
 ) -> Panel | None:
-    inspector = as_dict(state.snapshot_data.get("inspector"))
-    trace = as_dict(inspector.get("pipeline_trace"))
-    if not trace:
+    view = state.auto_assembly_view()
+    sections = [as_dict(row) for row in as_list(view.get("sections"))]
+    if not sections:
         return None
-    assembly = as_dict(trace.get("assembly"))
-    if not assembly:
-        return None
-    retrieval = as_dict(trace.get("retrieval"))
-    materialization = as_dict(trace.get("materialization"))
-    budget = as_dict(assembly.get("budget"))
-    items = [as_dict(item) for item in as_list(assembly.get("items"))]
-    selected_items = [item for item in items if str(item.get("depth") or "") != "omit"]
-    available_tokens = integer(budget.get("available_tokens"))
-    selected_tokens = integer(assembly.get("selected_tokens"))
-    ratio = selected_tokens / available_tokens if available_tokens > 0 else 0.0
-    reason = assembly.get("reason") or retrieval.get("fallback_reason") or retrieval.get("reason")
-    auto_state = as_dict(assembly.get("auto_context_state")) or as_dict(
-        materialization.get("auto_context_state")
-    )
-    projection = as_dict(retrieval.get("card_projection"))
+    selected_row = state.selected_auto_assembly_row()
+    selected_key = str(selected_row.get("row_key") or "")
+    context_window = integer(view.get("context_window"))
+    compiled_tokens = integer(view.get("compiled_tokens"))
+    ratio = compiled_tokens / context_window if context_window > 0 else 0.0
+    event_groups = [as_dict(group) for group in as_list(view.get("event_groups"))]
 
     header = Group(
         Text.assemble(
-            _label("read-only"),
-            _value(clip(inspector.get("request_id") or trace.get("request_id"), 18), THEME.main_fg),
-            _muted("  plan "),
-            _value(clip(assembly.get("plan_id") or "none", 24), THEME.assembly_box),
+            _label("auto assembly"),
+            _value(clip(view.get("request_id") or "n/a", 18), THEME.main_fg),
             _muted("  status "),
-            badge(assembly.get("status")),
-            _muted("  locked "),
-            _value("no HITL hold", THEME.graph_text),
+            badge(view.get("status")),
+            _muted("  strategy "),
+            _value(str(view.get("materialization_strategy") or "unknown"), THEME.context_box),
+            _muted("  plan "),
+            _value("read-only", THEME.graph_text),
         ),
         Text.assemble(
-            _label("auto"),
-            _value(str(auto_state.get("state") or assembly.get("mode") or "unknown"), THEME.context_box),
-            _muted("  reason "),
-            _value(clip(auto_state.get("reason") or "none", 24), THEME.graph_text),
-            _muted("  index "),
-            _value(clip(auto_state.get("index_state") or "unknown", 16), THEME.graph_text),
-        ),
-        Text.assemble(
-            _label("retrieval"),
-            _value(str(integer(retrieval.get("retrieved_event_count"))), THEME.proc_misc),
-            _muted(" events  "),
-            _value(str(integer(retrieval.get("retrieved_turn_count"))), THEME.proc_misc),
-            _muted(" turns  "),
-            _value(str(integer(retrieval.get("candidate_card_count"))), THEME.proc_misc),
-            _muted(" cards  model "),
-            _value(clip(retrieval.get("query_embedding_model") or "unknown", 20), THEME.graph_text),
-        ),
-        Text.assemble(
-            _label("projection"),
-            _value(str(projection.get("projection") or "unknown"), THEME.context_box),
-            _muted("  turn-scoped "),
-            _value(str(integer(projection.get("turn_scoped_card_count"))), THEME.proc_misc),
-            _muted("  event-scoped "),
-            _value(str(integer(projection.get("event_scoped_card_count"))), THEME.proc_misc),
-        ),
-        Text.assemble(
-            _label("assembly"),
-            _value(f"{len(selected_items)}/{len(items)} cards", THEME.proc_misc),
-            _muted("  selected "),
-            _value(tokens(selected_tokens), THEME.proc_misc),
-            _muted(" / budget "),
-            _value(tokens(available_tokens), THEME.graph_text),
+            _label("context window"),
+            _value(tokens(compiled_tokens), THEME.main_fg),
+            _muted(" / "),
+            _value(tokens(context_window), THEME.graph_text),
+            _muted("  free "),
+            _value(tokens(view.get("remaining_tokens")), THEME.proc_misc),
+            _muted("  memory "),
+            _value(tokens(view.get("selected_tokens")), THEME.context_box),
             _muted("  "),
             meter(ratio, 14),
         ),
         Text.assemble(
-            _label("materialized"),
-            _value(str(materialization.get("status") or "none"), THEME.context_box),
-            _muted("  payload "),
-            _value(clip(materialization.get("materialized_payload_id") or "none", 24), THEME.graph_text),
-            _muted("  tokens "),
-            _value(tokens(materialization.get("token_estimate")), THEME.graph_text),
+            _label("retrieved"),
+            _value(str(integer(view.get("retrieved_event_count"))), THEME.proc_misc),
+            _muted(" events  "),
+            _value(str(integer(view.get("retrieved_turn_count"))), THEME.proc_misc),
+            _muted(" turns  "),
+            _value(str(integer(view.get("candidate_card_count"))), THEME.proc_misc),
+            _muted(" candidate cards"),
         ),
     )
 
-    table = Table(box=box.SIMPLE, expand=True)
-    table.add_column("", width=1)
-    table.add_column("card", ratio=3, min_width=12, overflow="ellipsis", no_wrap=True)
-    table.add_column("kind", width=12, overflow="ellipsis", no_wrap=True)
-    table.add_column("depth", width=8, overflow="ellipsis", no_wrap=True)
-    table.add_column("place", width=10, overflow="ellipsis", no_wrap=True)
+    table = Table(box=box.SIMPLE_HEAVY, expand=True)
+    table.add_column("", width=1, no_wrap=True)
+    table.add_column("#", width=3, justify="right", no_wrap=True)
+    table.add_column("section", ratio=2, min_width=24, overflow="ellipsis", no_wrap=True)
     table.add_column("tokens", width=8, justify="right", no_wrap=True)
-    table.add_column("reason", ratio=4, min_width=14, overflow="ellipsis")
-    for item in items[:12]:
-        omitted = str(item.get("depth") or "") == "omit"
-        style = THEME.graph_text if omitted else ""
+    table.add_column("state", width=10, overflow="ellipsis", no_wrap=True)
+    table.add_column("summary", ratio=3, min_width=18, overflow="ellipsis")
+    for index, section in enumerate(sections, start=1):
+        row_key = str(section.get("row_key") or "")
+        is_selected = row_key == selected_key
+        style = f"{THEME.selected_fg} on {THEME.selected_bg}" if is_selected else ""
         table.add_row(
-            "-" if omitted else "+",
-            str(item.get("card_id") or ""),
-            str(item.get("card_kind") or ""),
-            str(item.get("depth") or ""),
-            str(item.get("placement") or ""),
-            tokens(item.get("token_cost")),
-            clip(item.get("reason") or "", 72),
+            ">" if is_selected else "",
+            f"{index:02d}",
+            str(section.get("label") or ""),
+            tokens(section.get("tokens")),
+            str(section.get("state") or ""),
+            clip(section.get("summary") or "", 76),
             style=style,
         )
-    if not items:
-        table.add_row(
-            "",
-            "no assembly plan",
-            str(assembly.get("status") or "unavailable"),
-            "",
-            "",
-            "0",
-            str(reason or assembly.get("reason") or "assembly_plan_missing"),
-        )
-    table.caption = "read-only view: auto assembly result only; enable HITL hold to edit before release"
-
-    decision_trace = [as_dict(row) for row in as_list(assembly.get("decision_trace"))][:5]
-    trace_lines: list[RenderableType] = []
-    if decision_trace:
-        trace_lines.append(_rule(24))
-        trace_lines.append(_muted("decision trace"))
-        for row in decision_trace:
-            trace_lines.append(
-                Text.assemble(
-                    _value(clip(row.get("card_id") or "", 28), THEME.main_fg),
-                    _muted(" rank "),
-                    _value(str(row.get("retrieval_rank") or "?"), THEME.graph_text),
-                    _muted(" depth "),
-                    _value(str(row.get("selected_depth") or ""), THEME.context_box),
-                    _muted(" remaining "),
-                    _value(tokens(row.get("remaining_after")), THEME.graph_text),
-                )
-            )
-    retrieval_trace_lines = _pipeline_retrieval_trace_lines(retrieval)
-    if retrieval_trace_lines:
-        trace_lines.append(_rule(24))
-        trace_lines.extend(retrieval_trace_lines)
 
     return _panel(
-        Group(header, table, *trace_lines),
-        title="read-only assembly view",
+        Group(
+            header,
+            Text("Context Window", style=f"bold {THEME.context_box}"),
+            table,
+            _auto_token_mix_line(sections, integer(view.get("remaining_tokens"))),
+            _rule(32),
+            _auto_selected_memory_cards(state, event_groups, selected_key),
+            Text(
+                "j/k move  Enter open detail  p payload preview  l logs  h hold for manual HITL",
+                style=THEME.graph_text,
+            ),
+        ),
+        title="auto assembly context window",
         border_style=THEME.assembly_box,
         height=available_height,
     )
+
+
+def _auto_token_mix_line(sections: list[dict[str, Any]], free_tokens: int) -> Text:
+    line = Text.assemble(_label("Token mix"))
+    colors = {
+        "system": THEME.proc_misc,
+        "tools": THEME.context_box,
+        "recent": THEME.main_fg,
+        "memory": THEME.warning_fg,
+        "current": THEME.assembly_box,
+        "safety": THEME.graph_text,
+    }
+    for section in sections:
+        section_id = str(section.get("section_id") or "")
+        label = str(section.get("label") or section_id)
+        short_label = {
+            "Provider / System": "system",
+            "Recent Conversation": "recent",
+            "CtxPress Memory Context": "memory",
+            "Current User Turn": "current",
+            "Safety Margin": "safety",
+        }.get(label, label.lower())
+        line.append(
+            f"[{short_label} {tokens(section.get('tokens'))}] ",
+            style=colors.get(section_id, THEME.graph_text),
+        )
+    line.append(f"[free {tokens(free_tokens)}]", style=THEME.proc_misc)
+    return line
+
+
+def _auto_selected_memory_cards(
+    state: TuiState,
+    event_groups: list[dict[str, Any]],
+    selected_key: str,
+) -> RenderableType:
+    lines: list[RenderableType] = [Text("Selected Memory Cards", style=f"bold {THEME.context_box}")]
+    if not event_groups:
+        lines.append(Text("  no memory cards selected", style=THEME.graph_text))
+        return Group(*lines)
+    for group in event_groups:
+        cards = [as_dict(card) for card in as_list(group.get("cards"))]
+        lines.append(
+            Text.assemble(
+                _value(clip(group.get("event_id") or "unknown", 34), THEME.main_fg),
+                _muted("  "),
+                _value(f"{len(cards)} cards", THEME.proc_misc),
+                _muted(" · "),
+                _value(tokens(group.get("tokens")), THEME.graph_text),
+                _muted(" · "),
+                _value(str(group.get("status") or "unknown"), THEME.graph_text),
+                _muted("  "),
+                _value(clip(group.get("summary") or "", 78), THEME.graph_text),
+            )
+        )
+        for card in cards:
+            row_key = str(card.get("row_key") or "")
+            is_selected = row_key == selected_key
+            prefix = ">" if is_selected else " "
+            style = f"{THEME.selected_fg} on {THEME.selected_bg}" if is_selected else THEME.main_fg
+            lines.append(
+                Text.assemble(
+                    _value(f"  {prefix} ", THEME.proc_misc if is_selected else THEME.graph_text),
+                    _value(clip(card.get("card_kind") or "card", 12), style),
+                    _muted(" "),
+                    _value(clip(card.get("depth") or "summary", 8), THEME.context_box),
+                    _muted(" "),
+                    _value(tokens(card.get("tokens")), THEME.graph_text),
+                    _muted("  "),
+                    _value(clip(card.get("title") or card.get("card_id") or "", 64), style),
+                )
+            )
+            lines.append(
+                Text.assemble(
+                    _muted("      path "),
+                    _value(clip(card.get("path") or "", 92), THEME.graph_text),
+                )
+            )
+            reason = str(card.get("reason") or "")
+            if reason:
+                lines.append(
+                    Text.assemble(
+                        _muted("      why  "),
+                        _value(clip(reason, 92), THEME.graph_text),
+                    )
+                )
+    return Group(*lines)
 
 
 def _hitl_context_workspace_panel(
@@ -1894,7 +1930,7 @@ def _hitl_available_context_panel(
             _value(tokens(total_tokens), THEME.graph_text),
             _muted("  issues "),
             _value(str(issue_cards), THEME.warning_fg if issue_cards else THEME.graph_text),
-        )
+        ),
     ]
     collection_table = Table.grid(expand=True)
     collection_table.add_column(width=1, no_wrap=True)
@@ -2762,6 +2798,8 @@ def _overlay(state: TuiState) -> Panel | None:
         return _hitl_diff_overlay(state)
     if state.overlay == "context_card_detail" and state.context_card_overlay is not None:
         return _context_card_detail_overlay(state)
+    if state.overlay == "auto_assembly_detail" and state.auto_assembly_detail_overlay is not None:
+        return _auto_assembly_detail_overlay(state)
     if state.overlay == "filter":
         return _panel(
             Text(f"filter: {state.filter_text}"),
@@ -2975,6 +3013,99 @@ def _context_card_detail_overlay(state: TuiState) -> Panel:
         title=f"full {kind_label} {clip(card_id, 36)} {start + 1}-{end}/{max(1, len(detail_lines))}",
         border_style=THEME.context_box,
     )
+
+
+def _auto_assembly_detail_overlay(state: TuiState) -> Panel:
+    overlay = state.auto_assembly_detail_overlay
+    row_key = overlay.row_key if overlay is not None else ""
+    row = _auto_assembly_row_for_overlay(state, row_key)
+    row_type = str(row.get("row_type") or "section")
+    title = str(row.get("label") or row.get("title") or row.get("card_id") or row_key)
+    lines = _auto_assembly_detail_lines(row)
+    visible_lines = 13
+    body, start, end = _scrollable_overlay_text(
+        lines,
+        overlay.scroll if overlay is not None else 0,
+        visible_lines=visible_lines,
+    )
+    if overlay is not None:
+        overlay.scroll = start
+    body.append("j/k scroll  PgUp/PgDn page  Esc close", style=THEME.graph_text)
+    header = Text.assemble(
+        _label(row_type),
+        _value(clip(title, 56), THEME.main_fg),
+        _muted("  tokens "),
+        _value(tokens(row.get("tokens")), THEME.graph_text),
+        _muted("  state "),
+        _value(str(row.get("state") or row.get("depth") or "selected"), THEME.context_box),
+    )
+    return _panel(
+        Group(header, body),
+        title=f"auto assembly detail {start + 1}-{end}/{max(1, len(lines))}",
+        border_style=THEME.context_box,
+    )
+
+
+def _auto_assembly_row_for_overlay(state: TuiState, row_key: str) -> dict[str, Any]:
+    for row in state.auto_assembly_rows():
+        data = as_dict(row)
+        if str(data.get("row_key") or "") == row_key:
+            return data
+    return state.selected_auto_assembly_row()
+
+
+def _auto_assembly_detail_lines(row: dict[str, Any]) -> list[tuple[str, str]]:
+    row_type = str(row.get("row_type") or "")
+    if row_type == "card":
+        lines: list[tuple[str, str]] = [
+            ("· content preview", f"bold {THEME.proc_misc}"),
+            *(
+                (line, THEME.main_fg)
+                for line in _wrapped_detail_lines(
+                    row.get("preview") or row.get("title") or "", width=96
+                )
+            ),
+            ("", THEME.main_fg),
+            ("· trace", f"bold {THEME.proc_misc}"),
+            (f"Current request -> {row.get('path') or 'MemoryEvent'}", THEME.graph_text),
+            (f"MemoryEvent: {row.get('event_id') or 'unknown'}", THEME.graph_text),
+        ]
+        turn_ids = [str(turn_id) for turn_id in as_list(row.get("backing_turn_ids"))]
+        if turn_ids:
+            lines.append(("Source turns: " + ", ".join(turn_ids), THEME.graph_text))
+        source_refs = [str(ref) for ref in as_list(row.get("source_refs"))]
+        if source_refs:
+            lines.append(("Source refs: " + ", ".join(source_refs[:4]), THEME.graph_text))
+        lines.extend(
+            [
+                ("", THEME.main_fg),
+                ("· why selected", f"bold {THEME.proc_misc}"),
+                (str(row.get("reason") or "selected by auto assembly"), THEME.main_fg),
+                (
+                    "Debug details such as retrieval score, hashes, and decision trace are in logs.",
+                    THEME.graph_text,
+                ),
+            ]
+        )
+        return lines
+    return [
+        ("· section", f"bold {THEME.proc_misc}"),
+        (str(row.get("label") or ""), THEME.main_fg),
+        ("", THEME.main_fg),
+        ("· placement", f"bold {THEME.proc_misc}"),
+        (str(row.get("placement") or "payload"), THEME.graph_text),
+        ("", THEME.main_fg),
+        ("· summary", f"bold {THEME.proc_misc}"),
+        *(
+            (line, THEME.main_fg)
+            for line in _wrapped_detail_lines(row.get("summary") or "", width=96)
+        ),
+        ("", THEME.main_fg),
+        (
+            "This section is summarized here; open payload preview for raw payload text.",
+            THEME.graph_text,
+        ),
+    ]
 
 
 def _context_card_for_overlay(state: TuiState, card_id: str) -> dict[str, Any]:
