@@ -134,6 +134,14 @@ class TestAutoConfigValidation:
         assert cfg.internal_detail_tools_enabled is False
         assert cfg.detail_tool_turn_list_threshold == 80
         assert cfg.memory_recent_full_turns == 6
+        assert cfg.compression_path_enabled is True
+        assert cfg.managed_context_window_tokens == 0
+        assert cfg.compression_soft_threshold is None
+        assert cfg.compression_hard_threshold == 0.95
+        assert cfg.compression_cache_defer_enabled is False
+        assert cfg.compression_cache_ttl_s == 300
+        assert cfg.replacement_no_savings_policy == "allow_within_managed_window"
+        assert cfg.memory_card_min_score == 0.0
 
     def test_l2_timeout_must_be_positive(self) -> None:
         with pytest.raises(ValidationError):
@@ -156,16 +164,34 @@ class TestAutoConfigValidation:
             AutoConfig(memory_assembly_safety_margin_tokens=-1)
         with pytest.raises(ValidationError):
             AutoConfig(memory_recent_full_turns=-1)
+        with pytest.raises(ValidationError):
+            AutoConfig(managed_context_window_tokens=-1)
+        with pytest.raises(ValidationError):
+            AutoConfig(compression_soft_threshold=0.0)
+        with pytest.raises(ValidationError):
+            AutoConfig(compression_hard_threshold=0.0)
+        with pytest.raises(ValidationError):
+            AutoConfig(compression_cache_ttl_s=-1)
+        with pytest.raises(ValidationError):
+            AutoConfig(memory_card_min_score=-0.1)
         cfg = AutoConfig(
             memory_retrieval_enabled=True,
             memory_retrieval_timeout_s=0.5,
             memory_assembly_max_tokens=4096,
             memory_assembly_safety_margin_tokens=128,
             memory_recent_full_turns=4,
+            managed_context_window_tokens=100_000,
+            compression_soft_threshold=0.8,
+            compression_hard_threshold=0.95,
+            memory_card_min_score=0.4,
         )
         assert cfg.memory_retrieval_enabled is True
         assert cfg.memory_retrieval_timeout_s == 0.5
         assert cfg.memory_recent_full_turns == 4
+        assert cfg.managed_context_window_tokens == 100_000
+        assert cfg.compression_soft_threshold == 0.8
+        assert cfg.compression_hard_threshold == 0.95
+        assert cfg.memory_card_min_score == 0.4
 
 
 class TestSummaryConfigValidation:
@@ -460,6 +486,13 @@ class TestConfigFromYaml:
             "  legacy_manifest_assembly_enabled: true\n"
             "  internal_detail_tools_enabled: true\n"
             "  detail_tool_turn_list_threshold: 40\n"
+            "  managed_context_window_tokens: 100000\n"
+            "  compression_soft_threshold: 0.8\n"
+            "  compression_hard_threshold: 0.95\n"
+            "  compression_cache_defer_enabled: true\n"
+            "  compression_cache_ttl_s: 120\n"
+            "  replacement_no_savings_policy: allow_within_managed_window\n"
+            "  memory_card_min_score: 0.42\n"
         )
         cfg = load_config(p)
         assert cfg.auto.allow_l2_summary is True
@@ -472,6 +505,13 @@ class TestConfigFromYaml:
         assert cfg.auto.legacy_manifest_assembly_enabled is True
         assert cfg.auto.internal_detail_tools_enabled is True
         assert cfg.auto.detail_tool_turn_list_threshold == 40
+        assert cfg.auto.managed_context_window_tokens == 100000
+        assert cfg.auto.compression_soft_threshold == 0.8
+        assert cfg.auto.compression_hard_threshold == 0.95
+        assert cfg.auto.compression_cache_defer_enabled is True
+        assert cfg.auto.compression_cache_ttl_s == 120
+        assert cfg.auto.replacement_no_savings_policy == "allow_within_managed_window"
+        assert cfg.auto.memory_card_min_score == 0.42
 
     def test_load_logging_yaml(self, tmp_path) -> None:
         from ctxpress.config import load_config

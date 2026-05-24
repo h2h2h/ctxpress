@@ -309,6 +309,18 @@ class AutoConfig(BaseModel):
     memory_assembly_max_tokens: int = 8192
     memory_assembly_safety_margin_tokens: int = 1024
     memory_recent_full_turns: int = 6
+    compression_path_enabled: bool = True
+    managed_context_window_tokens: int = 0
+    compression_soft_threshold: float | None = None
+    compression_hard_threshold: float = 0.95
+    compression_cache_defer_enabled: bool = False
+    compression_cache_ttl_s: int = 300
+    compression_allow_fallback_summaries: bool = False
+    replacement_no_savings_policy: Literal["fallback", "allow_within_managed_window"] = (
+        "allow_within_managed_window"
+    )
+    memory_card_min_score: float = 0.0
+    max_memory_growth_tokens: int = 4096
     replacement_assembly_enabled: bool = True
     legacy_manifest_assembly_enabled: bool = False
     internal_detail_tools_enabled: bool = False
@@ -358,6 +370,36 @@ class AutoConfig(BaseModel):
     def _non_negative_memory_recent_turns(cls, v: int) -> int:
         if v < 0:
             raise ValueError(f"memory_recent_full_turns must be non-negative, got {v}")
+        return v
+
+    @field_validator("managed_context_window_tokens", "compression_cache_ttl_s", "max_memory_growth_tokens")
+    @classmethod
+    def _non_negative_auto_integer(cls, v: int) -> int:
+        if v < 0:
+            raise ValueError(f"value must be non-negative, got {v}")
+        return v
+
+    @field_validator("compression_soft_threshold")
+    @classmethod
+    def _optional_threshold_range(cls, v: float | None) -> float | None:
+        if v is None:
+            return None
+        if not (0.0 < v <= 1.0):
+            raise ValueError(f"threshold must be in (0, 1], got {v}")
+        return v
+
+    @field_validator("compression_hard_threshold")
+    @classmethod
+    def _compression_hard_threshold_range(cls, v: float) -> float:
+        if not (0.0 < v <= 1.0):
+            raise ValueError(f"threshold must be in (0, 1], got {v}")
+        return v
+
+    @field_validator("memory_card_min_score")
+    @classmethod
+    def _non_negative_memory_card_min_score(cls, v: float) -> float:
+        if v < 0.0:
+            raise ValueError(f"memory_card_min_score must be non-negative, got {v}")
         return v
 
     @field_validator("detail_tool_turn_list_threshold")

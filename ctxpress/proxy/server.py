@@ -66,6 +66,7 @@ def create_app(config: Config, bus: EventBus, store=None) -> FastAPI:
     memory_scheduler = None
     memory_retrieval = None
     summary_provider = None
+    auto_memory_compression_state: dict[str, dict[str, object]] = {}
     from ctxpress.blocks.summarizer import build_summary_provider
 
     summary_provider = build_summary_provider(config.blocks.summarizer)
@@ -216,6 +217,7 @@ def create_app(config: Config, bus: EventBus, store=None) -> FastAPI:
             summary_scheduler=summary_scheduler,
             memory_scheduler=memory_scheduler,
             memory_retrieval=memory_retrieval,
+            auto_memory_compression_state=auto_memory_compression_state,
         )
 
     return app
@@ -241,6 +243,7 @@ async def _dispatch(
     summary_scheduler: object | None = None,
     memory_scheduler: object | None = None,
     memory_retrieval: object | None = None,
+    auto_memory_compression_state: dict[str, dict[str, object]] | None = None,
 ) -> Response:
     request_id = uuid.uuid4().hex[:12]
     start_time = time.monotonic()
@@ -439,6 +442,7 @@ async def _dispatch(
             store=store,
             memory_scheduler=memory_scheduler,
             memory_retrieval=memory_retrieval,
+            compression_state=auto_memory_compression_state,
             context_window=auto_context_window,
             analysis=analysis,
             visible_history_turn_ids=visible_history_turn_ids,
@@ -713,6 +717,7 @@ async def _auto_memory_assemble_and_forward(
     context_window: int,
     analysis: PayloadAnalysis,
     visible_history_turn_ids: tuple[str, ...] = (),
+    compression_state: dict[str, dict[str, object]] | None = None,
 ) -> Response | None:
     from ctxpress.proxy.auto_policy import choose_auto_context_state
 
@@ -988,8 +993,45 @@ async def _auto_memory_assemble_and_forward(
         started_at=wait_started,
     )
 
+    from ctxpress.assembly.compression import (
+        build_compression_plan,
+        compression_manifest_sections,
+        update_compression_state,
+    )
+
+    compression_plan = build_compression_plan(
+        request_id=request_id,
+        session_id=session_id,
+        config=config,
+        store=store,
+        counter=counter,
+        raw_payload_tokens=raw_payload_tokens,
+        context_window=context_window,
+        index_state=index_status.state,
+        visible_history_turn_ids=visible_history_turn_ids,
+        recent_full_turn_ids=recent_full_turn_ids,
+        protected_turn_ids=protected_turn_ids,
+        state_store=compression_state,
+    )
+    trace["compression"] = compression_plan.as_dict()
+    log_stage(
+        pipeline="auto_memory",
+        stage="compression",
+        status=compression_plan.state,
+        request_id=request_id,
+        session_id=session_id,
+        reason=compression_plan.reason,
+        compressed_events=len(compression_plan.compressed_events),
+        deferred_events=len(compression_plan.deferred_events),
+        managed_window_tokens=compression_plan.managed_window_tokens,
+        soft_threshold_tokens=compression_plan.soft_threshold_tokens,
+        hard_threshold_tokens=compression_plan.hard_threshold_tokens,
+    )
+
+    candidate_set = None
     query_text = _current_user_query_text(parsed, request_id, session_id, fmt_name)
     if not query_text:
+        trace["retrieval"] = {"status": "skipped", "reason": "current_user_query_empty"}
         log_stage(
             pipeline="auto_memory",
             stage="retrieval",
@@ -998,117 +1040,126 @@ async def _auto_memory_assemble_and_forward(
             session_id=session_id,
             reason="current_user_query_empty",
         )
-        return await _auto_memory_fallback_and_forward(
-            request_id=request_id,
-            session_id=session_id,
-            parsed=parsed,
-            fmt_name=fmt_name,
-            body_bytes=body_bytes,
-            method=method,
-            url=url,
-            headers=headers,
-            params=params,
-            is_streaming=is_streaming,
-            upstream=upstream,
-            bus=bus,
-            start_time=start_time,
-            counter=counter,
-            store=store,
-            reason="current_user_query_empty",
-            trace=trace,
-        )
-
-    retrieval_started = stage_started_at()
-    log_stage(
-        pipeline="auto_memory",
-        stage="retrieval",
-        status="start",
-        request_id=request_id,
-        session_id=session_id,
-        query_chars=len(query_text),
-    )
-    try:
-        candidate_set = await memory_retrieval.retrieve(
-            request_id=request_id,
-            session_id=session_id,
-            query_text=query_text,
-            protected_turn_ids=protected_turn_ids,
-        )
-    except Exception:
-        _log.exception("auto memory retrieval failed for %s", request_id)
+        if not compression_plan.has_compression:
+            return await _auto_memory_fallback_and_forward(
+                request_id=request_id,
+                session_id=session_id,
+                parsed=parsed,
+                fmt_name=fmt_name,
+                body_bytes=body_bytes,
+                method=method,
+                url=url,
+                headers=headers,
+                params=params,
+                is_streaming=is_streaming,
+                upstream=upstream,
+                bus=bus,
+                start_time=start_time,
+                counter=counter,
+                store=store,
+                reason="current_user_query_empty",
+                trace=trace,
+            )
+    else:
+        retrieval_started = stage_started_at()
         log_stage(
             pipeline="auto_memory",
             stage="retrieval",
-            status="error",
+            status="start",
             request_id=request_id,
             session_id=session_id,
-            started_at=retrieval_started,
-            reason="memory_retrieval_error",
+            query_chars=len(query_text),
         )
-        return await _auto_memory_fallback_and_forward(
-            request_id=request_id,
-            session_id=session_id,
-            parsed=parsed,
-            fmt_name=fmt_name,
-            body_bytes=body_bytes,
-            method=method,
-            url=url,
-            headers=headers,
-            params=params,
-            is_streaming=is_streaming,
-            upstream=upstream,
-            bus=bus,
-            start_time=start_time,
-            counter=counter,
-            store=store,
-            reason="memory_retrieval_error",
-            trace=trace,
-        )
-    trace["retrieval"] = candidate_set.retrieval_trace.as_dict() if candidate_set.retrieval_trace else {}
-    trace["candidate_card_count"] = len(candidate_set.candidate_cards)
-    trace_detail = candidate_set.retrieval_trace
-    log_stage(
-        pipeline="auto_memory",
-        stage="retrieval",
-        status="fallback" if trace_detail and trace_detail.fallback_reason else "ok",
-        request_id=request_id,
-        session_id=session_id,
-        started_at=retrieval_started,
-        retrieved_events=len(candidate_set.retrieved_events),
-        anchor_hits=len(trace_detail.anchor_hits) if trace_detail else 0,
-        fallback_reason=trace_detail.fallback_reason if trace_detail else None,
-    )
-    log_stage(
-        pipeline="auto_memory",
-        stage="card_projection",
-        status="ok" if candidate_set.candidate_cards else "empty",
-        request_id=request_id,
-        session_id=session_id,
-        candidate_cards=len(candidate_set.candidate_cards),
-    )
-    if not candidate_set.candidate_cards:
-        return await _auto_memory_fallback_and_forward(
-            request_id=request_id,
-            session_id=session_id,
-            parsed=parsed,
-            fmt_name=fmt_name,
-            body_bytes=body_bytes,
-            method=method,
-            url=url,
-            headers=headers,
-            params=params,
-            is_streaming=is_streaming,
-            upstream=upstream,
-            bus=bus,
-            start_time=start_time,
-            counter=counter,
-            store=store,
-            reason="memory_retrieval_empty",
-            trace=trace,
-        )
+        try:
+            candidate_set = await memory_retrieval.retrieve(
+                request_id=request_id,
+                session_id=session_id,
+                query_text=query_text,
+                protected_turn_ids=protected_turn_ids,
+            )
+        except Exception:
+            _log.exception("auto memory retrieval failed for %s", request_id)
+            trace["retrieval"] = {"status": "error", "reason": "memory_retrieval_error"}
+            log_stage(
+                pipeline="auto_memory",
+                stage="retrieval",
+                status="error",
+                request_id=request_id,
+                session_id=session_id,
+                started_at=retrieval_started,
+                reason="memory_retrieval_error",
+            )
+            if not compression_plan.has_compression:
+                return await _auto_memory_fallback_and_forward(
+                    request_id=request_id,
+                    session_id=session_id,
+                    parsed=parsed,
+                    fmt_name=fmt_name,
+                    body_bytes=body_bytes,
+                    method=method,
+                    url=url,
+                    headers=headers,
+                    params=params,
+                    is_streaming=is_streaming,
+                    upstream=upstream,
+                    bus=bus,
+                    start_time=start_time,
+                    counter=counter,
+                    store=store,
+                    reason="memory_retrieval_error",
+                    trace=trace,
+                )
+        if candidate_set is not None:
+            trace["retrieval"] = (
+                candidate_set.retrieval_trace.as_dict()
+                if candidate_set.retrieval_trace
+                else {}
+            )
+            trace["candidate_card_count"] = len(candidate_set.candidate_cards)
+            trace_detail = candidate_set.retrieval_trace
+            log_stage(
+                pipeline="auto_memory",
+                stage="retrieval",
+                status="fallback" if trace_detail and trace_detail.fallback_reason else "ok",
+                request_id=request_id,
+                session_id=session_id,
+                started_at=retrieval_started,
+                retrieved_events=len(candidate_set.retrieved_events),
+                anchor_hits=len(trace_detail.anchor_hits) if trace_detail else 0,
+                fallback_reason=trace_detail.fallback_reason if trace_detail else None,
+            )
+            log_stage(
+                pipeline="auto_memory",
+                stage="card_projection",
+                status="ok" if candidate_set.candidate_cards else "empty",
+                request_id=request_id,
+                session_id=session_id,
+                candidate_cards=len(candidate_set.candidate_cards),
+            )
+            if not candidate_set.candidate_cards and not compression_plan.has_compression:
+                return await _auto_memory_fallback_and_forward(
+                    request_id=request_id,
+                    session_id=session_id,
+                    parsed=parsed,
+                    fmt_name=fmt_name,
+                    body_bytes=body_bytes,
+                    method=method,
+                    url=url,
+                    headers=headers,
+                    params=params,
+                    is_streaming=is_streaming,
+                    upstream=upstream,
+                    bus=bus,
+                    start_time=start_time,
+                    counter=counter,
+                    store=store,
+                    reason="memory_retrieval_empty",
+                    trace=trace,
+                )
 
     from ctxpress.assembly.greedy import GreedyAssemblyPlanner, projected_cards_from_dicts
     from ctxpress.assembly.materializer import materialize_memory_assembly_plan
+    from ctxpress.assembly.models import AssemblyPlan
     from ctxpress.assembly.replacement import (
         ReplacementMaterializationError,
         materialize_replacement_assembly_plan,
@@ -1133,14 +1184,48 @@ async def _auto_memory_assemble_and_forward(
         context_window=budget.context_window,
         materialization_strategy=materialization_strategy,
     )
-    plan = GreedyAssemblyPlanner().plan_candidate_set(
-        candidate_set,
-        budget=budget,
-        protected_turn_ids=protected_turn_ids,
+    candidate_cards = tuple(candidate_set.candidate_cards) if candidate_set is not None else ()
+    candidate_cards, rejected_low_relevance = _filter_memory_candidate_cards(
+        candidate_cards,
+        min_score=config.auto.memory_card_min_score,
     )
-    cards = projected_cards_from_dicts(candidate_set.candidate_cards)
+    trace["add_memory"] = {
+        "candidate_card_count": len(candidate_set.candidate_cards) if candidate_set is not None else 0,
+        "accepted_card_count": len(candidate_cards),
+        "rejected_low_relevance_count": len(rejected_low_relevance),
+        "memory_card_min_score": config.auto.memory_card_min_score,
+        "rejected_low_relevance": rejected_low_relevance,
+    }
+    if candidate_set is not None:
+        candidate_set = dataclasses.replace(
+            candidate_set,
+            candidate_cards=candidate_cards,
+            metadata={
+                **candidate_set.metadata,
+                "memory_card_min_score": config.auto.memory_card_min_score,
+                "rejected_low_relevance_count": len(rejected_low_relevance),
+            },
+        )
+    if candidate_set is not None and candidate_cards:
+        plan = GreedyAssemblyPlanner().plan_candidate_set(
+            candidate_set,
+            budget=budget,
+            protected_turn_ids=protected_turn_ids,
+        )
+    else:
+        plan = AssemblyPlan(
+            plan_id=f"assembly:{request_id}",
+            request_id=request_id,
+            mode="auto",
+            budget=budget,
+            materialization_policy={
+                "strategy": "compression_only" if compression_plan.has_compression else "no_memory_cards",
+                "protected_turn_ids": list(protected_turn_ids),
+            },
+        )
+    cards = projected_cards_from_dicts(candidate_cards)
     selected_items = [item for item in plan.items if item.depth != "omit"]
-    if not selected_items and materialization_strategy != "replacement":
+    if not selected_items and not compression_plan.has_compression and materialization_strategy != "replacement":
         trace["assembly_plan"] = plan.as_dict()
         log_stage(
             pipeline="auto_memory",
@@ -1181,10 +1266,11 @@ async def _auto_memory_assemble_and_forward(
             request_id=request_id,
             session_id=session_id,
             started_at=assembly_started,
-            reason="replacement_mandatory_only",
+            reason="compression_only" if compression_plan.has_compression else "replacement_mandatory_only",
             item_count=len(plan.items),
             selected_items=0,
             selected_tokens=0,
+            compressed_events=len(compression_plan.compressed_events),
         )
     else:
         log_stage(
@@ -1200,6 +1286,14 @@ async def _auto_memory_assemble_and_forward(
             selected_tokens=sum(item.token_cost for item in selected_items),
         )
 
+    compression_sections = tuple(compression_manifest_sections(compression_plan, counter))
+    add_memory_only = bool(selected_items) and not compression_sections
+    effective_materialization_strategy = (
+        "late_manifest"
+        if materialization_strategy == "replacement" and add_memory_only
+        else materialization_strategy
+    )
+    trace["effective_materialization_strategy"] = effective_materialization_strategy
     materialization_started = stage_started_at()
     log_stage(
         pipeline="auto_memory",
@@ -1208,10 +1302,11 @@ async def _auto_memory_assemble_and_forward(
         request_id=request_id,
         session_id=session_id,
         plan_id=plan.plan_id,
+        effective_materialization_strategy=effective_materialization_strategy,
     )
     try:
         atoms = group_atoms(parsed, fmt_name, request_id, session_id, counter)
-        if materialization_strategy == "replacement":
+        if materialization_strategy == "replacement" and not add_memory_only:
             materialized = materialize_replacement_assembly_plan(
                 raw_payload=parsed,
                 provider_format=fmt_name,
@@ -1222,6 +1317,11 @@ async def _auto_memory_assemble_and_forward(
                 counter=counter,
                 store=store,
                 mandatory_policy={"recent_complete_turns": recent_full_turn_count},
+                extra_sections=compression_sections,
+                allow_no_token_savings=(
+                    config.auto.replacement_no_savings_policy == "allow_within_managed_window"
+                ),
+                max_token_growth=config.auto.max_memory_growth_tokens,
             )
         else:
             materialized = materialize_memory_assembly_plan(
@@ -1315,7 +1415,12 @@ async def _auto_memory_assemble_and_forward(
         selected_cards=len(materialized.selected_card_ids),
         token_estimate=materialized.materialized_payload.token_estimate,
         changed_paths=len(materialized.materialized_payload.changed_paths),
-        materialization_strategy=materialization_strategy,
+        materialization_strategy=effective_materialization_strategy,
+    )
+    update_compression_state(
+        compression_state,
+        session_id=session_id,
+        plan=compression_plan,
     )
 
     detail_scope = None
@@ -1349,7 +1454,9 @@ async def _auto_memory_assemble_and_forward(
         materialized.materialized_payload,
         metadata={
             **materialized.materialized_payload.metadata,
-            "candidate_set": candidate_set.as_dict(),
+            "effective_materialization_strategy": effective_materialization_strategy,
+            "candidate_set": candidate_set.as_dict() if candidate_set is not None else None,
+            "compression_plan": compression_plan.as_dict(),
             "trace": trace,
         },
     )
@@ -1364,10 +1471,11 @@ async def _auto_memory_assemble_and_forward(
     )
     effective_body = json.dumps(materialized.payload, ensure_ascii=False).encode("utf-8")
     _log.info(
-        "auto memory assembly for %s: cards=%d selected=%d",
+        "auto memory assembly for %s: cards=%d selected=%d compressed=%d",
         request_id,
-        len(candidate_set.candidate_cards),
+        len(candidate_set.candidate_cards) if candidate_set is not None else 0,
         len(materialized.selected_card_ids),
+        len(compression_plan.compressed_events),
     )
     try:
         if is_streaming:
@@ -1700,7 +1808,13 @@ def _memory_assembly_budget(
 
     safety = config.auto.memory_assembly_safety_margin_tokens
     max_memory = config.auto.memory_assembly_max_tokens
-    base_window = context_window if context_window > 0 else analysis.total_tokens + safety + max_memory
+    managed_window = int(config.auto.managed_context_window_tokens or 0)
+    base_context_window = managed_window if managed_window > 0 else context_window
+    base_window = (
+        base_context_window
+        if base_context_window > 0
+        else analysis.total_tokens + safety + max_memory
+    )
     reserved_provider = analysis.system_tokens + analysis.tool_definitions_tokens
     reserved_current = analysis.current_message_tokens
     reserved_recent = max(0, int(reserved_recent_tokens)) if replacement_enabled else analysis.history_messages_tokens
@@ -1714,6 +1828,39 @@ def _memory_assembly_budget(
         reserved_recent_context_tokens=reserved_recent,
         safety_margin_tokens=safety,
     )
+
+
+def _filter_memory_candidate_cards(
+    candidate_cards: tuple[dict[str, object], ...],
+    *,
+    min_score: float,
+) -> tuple[tuple[dict[str, object], ...], list[dict[str, object]]]:
+    if min_score <= 0.0 or not candidate_cards:
+        return candidate_cards, []
+    accepted: list[dict[str, object]] = []
+    rejected: list[dict[str, object]] = []
+    for card in candidate_cards:
+        score = _float_value(card.get("retrieval_score"))
+        if score >= min_score:
+            accepted.append(card)
+            continue
+        rejected.append(
+            {
+                "card_id": str(card.get("card_id") or ""),
+                "origin_event_id": str(card.get("origin_event_id") or ""),
+                "retrieval_score": score,
+                "threshold": min_score,
+                "decision": "rejected_low_relevance",
+            }
+        )
+    return tuple(accepted), rejected
+
+
+def _float_value(value: object) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 async def _auto_memory_fallback_and_forward(

@@ -13,6 +13,7 @@ from ctxpress.assembly.materializer import AssemblyMaterialization, memory_manif
 from ctxpress.assembly.models import AssemblyPlan, ProjectedCard
 from ctxpress.blocks.model import Atom
 from ctxpress.hitl.manifest import build_manifest_plan, render_manifest_text
+from ctxpress.hitl.model import ManifestSection
 from ctxpress.hitl.provider_graph import ProviderGraph, build_provider_graph
 from ctxpress.observe.tokens import TokenCounter
 from ctxpress.proxy.formats import get_format
@@ -34,9 +35,12 @@ def materialize_replacement_assembly_plan(
     counter: TokenCounter,
     store,
     mandatory_policy: Mapping[str, object] | None = None,
+    extra_sections: tuple[ManifestSection, ...] = (),
+    allow_no_token_savings: bool = False,
+    max_token_growth: int = 0,
 ) -> AssemblyMaterialization:
     card_by_id = {card.card_id: card for card in cards}
-    sections = memory_manifest_sections(plan, card_by_id, counter, store)
+    sections = [*extra_sections, *memory_manifest_sections(plan, card_by_id, counter, store)]
     graph = build_provider_graph(raw_payload, provider_format, atoms, model)
     manifest_plan = build_manifest_plan(sections, graph)
     manifest_plan = dataclasses.replace(manifest_plan, wrapper="ctxpress_memory_context")
@@ -74,8 +78,14 @@ def materialize_replacement_assembly_plan(
         raise ReplacementMaterializationError("mandatory_context_exceeds_target")
     if target_tokens > 0 and materialized_tokens > target_tokens:
         raise ReplacementMaterializationError("replacement_target_context_exceeded")
-    if materialized_tokens >= original_tokens:
+    token_growth = materialized_tokens - original_tokens
+    no_token_savings_allowed = False
+    if materialized_tokens >= original_tokens and not allow_no_token_savings:
         raise ReplacementMaterializationError("replacement_no_token_savings")
+    if materialized_tokens >= original_tokens and allow_no_token_savings:
+        if max_token_growth > 0 and token_growth > max_token_growth:
+            raise ReplacementMaterializationError("replacement_token_growth_exceeded")
+        no_token_savings_allowed = True
 
     raw_hash = _sha(raw_payload)
     payload_hash = _sha(payload)
@@ -106,6 +116,7 @@ def materialize_replacement_assembly_plan(
             "materialized_tokens": materialized_tokens,
             "target_context_tokens": target_tokens,
             "estimated_tokens_saved": original_tokens - materialized_tokens,
+            "estimated_token_growth": max(0, token_growth),
         },
         validation={"status": "ok", "errors": []},
         fallback={"state": "none", "reason": None, "fallback_payload_hash": None},
@@ -116,6 +127,8 @@ def materialize_replacement_assembly_plan(
             "manifest_plan": manifest_plan.as_dict(),
             "assembly_plan": plan.as_dict(),
             "selected_card_ids": list(selected_card_ids),
+            "extra_section_count": len(extra_sections),
+            "no_token_savings_allowed": no_token_savings_allowed,
             "mandatory_policy": dict(policy),
             "mandatory_message_indices": list(mandatory_indices),
             "materialized_message_indices": list(materialized_indices),

@@ -1990,6 +1990,84 @@ def test_auto_memory_replacement_omits_closed_history(upstream_recorder, tmp_pat
         was.close()
 
 
+def test_auto_memory_compresses_when_retrieval_returns_no_cards(upstream_recorder, tmp_path):
+    from ctxpress.proxy.formats import detect_format
+    from ctxpress.proxy.session import identify_session
+    from ctxpress.store.memory import MemoryStore
+    from ctxpress.store.sqlite import SqliteStore, WriteAheadStore
+
+    rec, upstream_url = upstream_recorder
+    raw = {
+        "model": "claude-sonnet-4",
+        "system": "you are testing",
+        "messages": [
+            {"role": "user", "content": "old topic"},
+            {"role": "assistant", "content": "old detailed answer " + ("legacy payload noise " * 700)},
+            {"role": "user", "content": "second old topic"},
+            {"role": "assistant", "content": "second old detailed answer " + ("more legacy noise " * 300)},
+            {"role": "user", "content": "current unrelated question"},
+        ],
+        "max_tokens": 16,
+    }
+    fmt = detect_format(raw, "/v1/messages")
+    assert fmt is not None
+    sqlite = SqliteStore(tmp_path / "auto_memory_compression_only.db")
+    _write_visible_auto_memory_compression_only_fixture(
+        sqlite,
+        raw=raw,
+        session_id=identify_session(raw, fmt),
+        provider_format=fmt.name,
+    )
+    was = WriteAheadStore(mem=MemoryStore(), sqlite=sqlite, warmup_events=100)
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=_free_port()),
+        upstream=UpstreamConfig(url=upstream_url),
+        context_window=ContextWindowConfig(default=20_000),
+        auto={
+            "enabled": True,
+            "assembly_threshold": 0.01,
+            "memory_retrieval_timeout_s": 0.5,
+            "memory_assembly_max_tokens": 1024,
+            "memory_assembly_safety_margin_tokens": 0,
+            "memory_recent_full_turns": 0,
+        },
+        memory=MemoryConfig(enabled=True, run_after_turns=2),
+    )
+    app = create_app(cfg, EventBus(), store=was)
+    server = _ServerThread(app, cfg.listen.host, cfg.listen.port)
+    server.start()
+    _wait_for_port(cfg.listen.host, cfg.listen.port)
+
+    try:
+        r = httpx.post(
+            f"http://{cfg.listen.host}:{cfg.listen.port}/v1/messages",
+            content=json.dumps(raw).encode("utf-8"),
+            headers={"content-type": "application/json"},
+            timeout=10.0,
+        )
+
+        assert r.status_code == 200
+        upstream_payload = json.loads(rec.bodies[-1])
+        upstream_text = json.dumps(upstream_payload, ensure_ascii=False)
+        assert "ctxpress_memory_context" in upstream_text
+        assert "Compressed Conversation History" in upstream_text
+        assert "Old unrelated topic was compressed." in upstream_text
+        assert "legacy payload noise" not in upstream_text
+
+        metadata = json.loads(
+            sqlite._conn.execute("SELECT metadata_json FROM materialized_payloads").fetchone()[0]
+        )
+        trace = metadata["metadata"]["trace"]
+        assert trace["retrieval"]["fallback_reason"] == "retrieval_index_missing"
+        assert trace["compression"]["compressed_events"]
+        assert metadata["metadata"]["candidate_set"]["candidate_cards"] == []
+        assert metadata["metadata"]["compression_plan"]["compressed_events"]
+    finally:
+        server.stop()
+        server.join(timeout=5.0)
+        was.close()
+
+
 def test_auto_memory_replacement_keeps_configured_recent_full_turns(upstream_recorder, tmp_path):
     from ctxpress.proxy.formats import detect_format
     from ctxpress.proxy.session import identify_session
@@ -2562,6 +2640,76 @@ def _write_visible_auto_memory_fixture(
             summary_id="summary-auto-memory-visible",
             boundary_anchor_id="anchor-auto-memory-visible",
             raw_context_ref_id="rawctx-auto-memory-visible",
+        ),
+        turn_ids=tuple(turn.turn_id for turn in turns),
+    )
+
+
+def _write_visible_auto_memory_compression_only_fixture(
+    sqlite,
+    *,
+    raw: dict,
+    session_id: str,
+    provider_format: str,
+) -> None:
+    from ctxpress.memory.canonical_turns import canonical_turns_from_visible_history
+    from ctxpress.memory.models import (
+        BoundaryAnchor,
+        EventSummary,
+        MemoryEvent,
+        RawEventContextRef,
+    )
+
+    turns = canonical_turns_from_visible_history(
+        session_id=session_id,
+        provider_format=provider_format,
+        raw_body=raw,
+        current_request_id="req-visible-compression-only",
+        timestamp=1.0,
+    )
+    assert turns
+    for turn in turns:
+        sqlite.write_canonical_turn(turn)
+    source_refs = tuple(
+        dict.fromkeys(source_ref for turn in turns for source_ref in turn.source_refs)
+    )
+    raw_ref = RawEventContextRef(
+        raw_context_ref_id="rawctx-compression-only",
+        event_id="event-compression-only",
+        canonical_turn_ids=tuple(turn.turn_id for turn in turns),
+        source_refs=source_refs,
+        payload_refs=tuple(f"payload:{turn.request_id}" for turn in turns),
+    )
+    sqlite.write_event_summary(
+        EventSummary(
+            summary_id="summary-compression-only",
+            event_id="event-compression-only",
+            text="Old unrelated topic was compressed.",
+        )
+    )
+    sqlite.write_boundary_anchor(
+        BoundaryAnchor(
+            boundary_anchor_id="anchor-compression-only",
+            from_event_id=None,
+            to_event_id="event-compression-only",
+            text="old unrelated topic",
+        )
+    )
+    sqlite.write_raw_event_context_ref(raw_ref)
+    sqlite.write_memory_event(
+        MemoryEvent(
+            event_id="event-compression-only",
+            session_id=session_id,
+            conversation_id=None,
+            event_index=0,
+            start_turn_id=turns[0].turn_id,
+            end_turn_id=turns[-1].turn_id,
+            start_ts=turns[0].timestamp,
+            end_ts=turns[-1].timestamp,
+            status="closed",
+            summary_id="summary-compression-only",
+            boundary_anchor_id="anchor-compression-only",
+            raw_context_ref_id="rawctx-compression-only",
         ),
         turn_ids=tuple(turn.turn_id for turn in turns),
     )

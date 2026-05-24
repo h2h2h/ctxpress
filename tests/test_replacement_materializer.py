@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from ctxpress.assembly.greedy import GreedyAssemblyPlanner
 from ctxpress.assembly.models import AssemblyBudget, ProjectedCard
 from ctxpress.assembly.replacement import materialize_replacement_assembly_plan
@@ -103,6 +105,65 @@ def test_replacement_materializer_can_keep_recent_complete_turn() -> None:
     assert "Remembered design decision." in payload_text
     assert "old transcript noise" not in payload_text
     assert result.materialized_payload.metadata["mandatory_message_indices"] == [2, 3, 4]
+
+
+def test_replacement_materializer_allows_no_savings_when_policy_allows() -> None:
+    raw = {
+        "model": "gpt-4o",
+        "messages": [
+            {"role": "system", "content": "System."},
+            {"role": "user", "content": "Current request."},
+        ],
+        "max_tokens": 32,
+    }
+    counter = EstimateCounter()
+    atoms = group_atoms(raw, "openai-chat", "req-growth", "sess", counter)
+    cards = (
+        ProjectedCard(
+            card_id="event:growth",
+            card_kind="event",
+            origin_event_id="event-growth",
+            title="Large memory",
+            preview_text="Large relevant memory. " * 100,
+            available_depths=("summary", "omit"),
+            token_cost_by_depth={"summary": 500, "omit": 0},
+            retrieval_score=0.9,
+            score_breakdown={"retrieval_rank": 1},
+        ),
+    )
+    plan = GreedyAssemblyPlanner().plan_cards(
+        request_id="req-growth",
+        cards=cards,
+        budget=AssemblyBudget(context_window=2000),
+    )
+
+    with pytest.raises(ValueError, match="replacement_no_token_savings"):
+        materialize_replacement_assembly_plan(
+            raw_payload=raw,
+            provider_format="openai-chat",
+            model="gpt-4o",
+            atoms=atoms,
+            plan=plan,
+            cards=cards,
+            counter=counter,
+            store=object(),
+        )
+
+    result = materialize_replacement_assembly_plan(
+        raw_payload=raw,
+        provider_format="openai-chat",
+        model="gpt-4o",
+        atoms=atoms,
+        plan=plan,
+        cards=cards,
+        counter=counter,
+        store=object(),
+        allow_no_token_savings=True,
+        max_token_growth=2000,
+    )
+
+    assert result.materialized_payload.diff_summary["estimated_tokens_saved"] <= 0
+    assert result.materialized_payload.metadata["no_token_savings_allowed"] is True
 
 
 def _memory_card() -> ProjectedCard:
