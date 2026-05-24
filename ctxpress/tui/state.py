@@ -2158,6 +2158,7 @@ def _auto_assembly_view(snapshot: Snapshot) -> JsonDict:
     if not assembly:
         return {}
     retrieval = as_dict(trace.get("retrieval"))
+    add_memory = as_dict(trace.get("add_memory"))
     memory = as_dict(trace.get("memory"))
     materialization = as_dict(trace.get("materialization"))
     composition = as_dict(inspector.get("composition"))
@@ -2223,7 +2224,7 @@ def _auto_assembly_view(snapshot: Snapshot) -> JsonDict:
             "CtxPress Memory Context",
             "selected" if selected_items else "empty",
             selected_tokens,
-            _auto_memory_summary(event_groups),
+            _auto_memory_summary(event_groups, add_memory),
             "ctxpress_memory_context",
         ),
         _auto_section(
@@ -2268,6 +2269,7 @@ def _auto_assembly_view(snapshot: Snapshot) -> JsonDict:
         "retrieved_event_count": retrieval.get("retrieved_event_count"),
         "retrieved_turn_count": retrieval.get("retrieved_turn_count"),
         "candidate_card_count": retrieval.get("candidate_card_count"),
+        "add_memory": add_memory,
         "compiled_tokens": compiled_tokens,
         "context_window": context_window,
         "remaining_tokens": remaining_tokens,
@@ -2371,10 +2373,20 @@ def _auto_event_summary(event: JsonDict) -> str:
     return _short(str(event.get("event_id") or "MemoryEvent"), 96)
 
 
-def _auto_memory_summary(event_groups: list[JsonDict]) -> str:
+def _auto_memory_summary(event_groups: list[JsonDict], add_memory: JsonDict | None = None) -> str:
     card_count = sum(len(as_list(group.get("cards"))) for group in event_groups)
     event_count = len(event_groups)
     if not card_count:
+        add_memory = as_dict(add_memory)
+        already_visible = _safe_int(add_memory.get("rejected_already_visible_count"))
+        coverage_rejected = _safe_int(add_memory.get("rejected_context_coverage_count"))
+        low_relevance = _safe_int(add_memory.get("rejected_low_relevance_count"))
+        if already_visible:
+            return f"{already_visible} related cards already visible"
+        if coverage_rejected:
+            return f"{coverage_rejected} related cards skipped by coverage"
+        if low_relevance:
+            return f"{low_relevance} cards below relevance threshold"
         return "no memory cards selected"
     return f"{card_count} cards from {event_count} MemoryEvents"
 

@@ -2146,9 +2146,12 @@ def test_auto_memory_no_selected_cards_forwards_original(upstream_recorder, tmp_
         assert trace["recent_full_turns"]["count"] == 1
         assert trace["recent_full_turns"]["turn_ids"]
         assert trace["fallback_reason"] == "memory_assembly_no_selected_cards"
-        decisions = trace["assembly_plan"]["decision_trace"]
-        assert decisions
-        assert all(row["decision"] == "omitted_protected_recent_full_turns" for row in decisions)
+        assert trace["add_memory"]["rejected_already_visible_count"] > 0
+        assert trace["add_memory"]["accepted_card_count"] == 0
+        assert trace["add_memory"]["rejected_context_coverage"][0]["reason"] == (
+            "already_visible_in_context"
+        )
+        assert trace["assembly_plan"]["decision_trace"] == []
         forwarded = sqlite._conn.execute(
             "SELECT source, payload_json FROM forwarded_payloads"
         ).fetchone()

@@ -240,6 +240,63 @@ def test_hitl_screen_shows_read_only_assembly_without_pending_review() -> None:
     assert "Debug details such as retrieval score" in detail
 
 
+def test_hitl_auto_assembly_explains_already_visible_related_cards() -> None:
+    state = TuiState(screen="hitl")
+    state.snapshot_data = {
+        "inspector": {
+            "request_id": "req_visible",
+            "composition": {
+                "total_tokens": 8000,
+                "system_tokens": 1000,
+                "tool_definitions_tokens": 1000,
+                "history_messages_tokens": 2500,
+                "current_message_tokens": 500,
+            },
+            "pipeline_trace": {
+                "request_id": "req_visible",
+                "memory": {"events": []},
+                "retrieval": {
+                    "status": "available",
+                    "retrieved_event_count": 1,
+                    "retrieved_turn_count": 1,
+                    "candidate_card_count": 3,
+                },
+                "add_memory": {
+                    "candidate_card_count": 3,
+                    "accepted_card_count": 0,
+                    "rejected_context_coverage_count": 3,
+                    "rejected_already_visible_count": 3,
+                    "rejected_low_relevance_count": 0,
+                },
+                "assembly": {
+                    "status": "available",
+                    "mode": "auto",
+                    "budget": {
+                        "context_window": 8000,
+                        "reserved_provider_tokens": 2000,
+                        "reserved_recent_context_tokens": 2500,
+                        "reserved_current_user_tokens": 500,
+                        "available_tokens": 3000,
+                    },
+                    "items": [],
+                    "selected_tokens": 0,
+                },
+                "materialization": {
+                    "status": "ok",
+                    "token_estimate": 4000,
+                    "materialization_strategy": "transparent",
+                },
+            },
+        }
+    }
+
+    rendered = _render_text(state, 140, 32)
+
+    assert "CtxPress Memory Context" in rendered
+    assert "3 related cards already visible" in rendered
+    assert "no memory cards selected" not in rendered
+
+
 def test_conversation_panel_separates_turn_selection() -> None:
     source = DemoDataSource()
     state = TuiState(demo=True)

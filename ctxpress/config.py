@@ -320,6 +320,7 @@ class AutoConfig(BaseModel):
         "allow_within_managed_window"
     )
     memory_card_min_score: float = 0.0
+    memory_context_coverage_filter_enabled: bool = True
     max_memory_growth_tokens: int = 4096
     replacement_assembly_enabled: bool = True
     legacy_manifest_assembly_enabled: bool = False

@@ -1157,6 +1157,10 @@ async def _auto_memory_assemble_and_forward(
                     trace=trace,
                 )
 
+    from ctxpress.assembly.coverage import (
+        build_context_coverage,
+        filter_memory_cards_by_context_coverage,
+    )
     from ctxpress.assembly.greedy import GreedyAssemblyPlanner, projected_cards_from_dicts
     from ctxpress.assembly.materializer import materialize_memory_assembly_plan
     from ctxpress.assembly.models import AssemblyPlan
@@ -1189,13 +1193,57 @@ async def _auto_memory_assemble_and_forward(
         candidate_cards,
         min_score=config.auto.memory_card_min_score,
     )
+    coverage = build_context_coverage(
+        store=store,
+        visible_history_turn_ids=visible_history_turn_ids,
+        current_turn_id=request_id,
+        recent_full_turn_ids=recent_full_turn_ids,
+        protected_turn_ids=protected_turn_ids,
+        compression_plan=compression_plan,
+    )
+    (
+        candidate_cards,
+        rejected_context_coverage,
+        context_coverage_decisions,
+    ) = filter_memory_cards_by_context_coverage(
+        candidate_cards,
+        coverage=coverage,
+        enabled=config.auto.memory_context_coverage_filter_enabled,
+    )
+    rejected_already_visible = [
+        row
+        for row in rejected_context_coverage
+        if row.get("reason") == "already_visible_in_context"
+    ]
+    rejected_current_turn = [
+        row for row in rejected_context_coverage if row.get("reason") == "current_turn_overlap"
+    ]
     trace["add_memory"] = {
         "candidate_card_count": len(candidate_set.candidate_cards) if candidate_set is not None else 0,
         "accepted_card_count": len(candidate_cards),
         "rejected_low_relevance_count": len(rejected_low_relevance),
+        "rejected_context_coverage_count": len(rejected_context_coverage),
+        "rejected_already_visible_count": len(rejected_already_visible),
+        "rejected_current_turn_overlap_count": len(rejected_current_turn),
         "memory_card_min_score": config.auto.memory_card_min_score,
+        "context_coverage_filter_enabled": config.auto.memory_context_coverage_filter_enabled,
+        "context_coverage": coverage.as_dict(),
         "rejected_low_relevance": rejected_low_relevance,
+        "rejected_context_coverage": rejected_context_coverage,
+        "context_coverage_decisions": context_coverage_decisions,
     }
+    log_stage(
+        pipeline="auto_memory",
+        stage="context_coverage",
+        status="ok" if config.auto.memory_context_coverage_filter_enabled else "skipped",
+        request_id=request_id,
+        session_id=session_id,
+        candidate_cards=len(candidate_set.candidate_cards) if candidate_set is not None else 0,
+        accepted_cards=len(candidate_cards),
+        rejected_context_coverage=len(rejected_context_coverage),
+        rejected_already_visible=len(rejected_already_visible),
+        rejected_current_turn_overlap=len(rejected_current_turn),
+    )
     if candidate_set is not None:
         candidate_set = dataclasses.replace(
             candidate_set,
@@ -1204,6 +1252,12 @@ async def _auto_memory_assemble_and_forward(
                 **candidate_set.metadata,
                 "memory_card_min_score": config.auto.memory_card_min_score,
                 "rejected_low_relevance_count": len(rejected_low_relevance),
+                "memory_context_coverage_filter_enabled": (
+                    config.auto.memory_context_coverage_filter_enabled
+                ),
+                "rejected_context_coverage_count": len(rejected_context_coverage),
+                "rejected_already_visible_count": len(rejected_already_visible),
+                "rejected_current_turn_overlap_count": len(rejected_current_turn),
             },
         )
     if candidate_set is not None and candidate_cards:

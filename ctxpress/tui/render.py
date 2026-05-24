@@ -1664,6 +1664,7 @@ def _read_only_assembly_panel(
     compiled_tokens = integer(view.get("compiled_tokens"))
     ratio = compiled_tokens / context_window if context_window > 0 else 0.0
     event_groups = [as_dict(group) for group in as_list(view.get("event_groups"))]
+    add_memory = as_dict(view.get("add_memory"))
 
     header = Group(
         Text.assemble(
@@ -1727,7 +1728,7 @@ def _read_only_assembly_panel(
             table,
             _auto_token_mix_line(sections, integer(view.get("remaining_tokens"))),
             _rule(32),
-            _auto_selected_memory_cards(state, event_groups, selected_key),
+            _auto_selected_memory_cards(state, event_groups, selected_key, add_memory),
             Text(
                 "j/k move  Enter open detail  p payload preview  l logs  h hold for manual HITL",
                 style=THEME.graph_text,
@@ -1771,10 +1772,29 @@ def _auto_selected_memory_cards(
     state: TuiState,
     event_groups: list[dict[str, Any]],
     selected_key: str,
+    add_memory: dict[str, Any] | None = None,
 ) -> RenderableType:
     lines: list[RenderableType] = [Text("Selected Memory Cards", style=f"bold {THEME.context_box}")]
     if not event_groups:
-        lines.append(Text("  no memory cards selected", style=THEME.graph_text))
+        add_memory = as_dict(add_memory)
+        already_visible = integer(add_memory.get("rejected_already_visible_count"))
+        coverage_rejected = integer(add_memory.get("rejected_context_coverage_count"))
+        if already_visible:
+            lines.append(
+                Text(
+                    f"  {already_visible} related cards already visible in context",
+                    style=THEME.graph_text,
+                )
+            )
+        elif coverage_rejected:
+            lines.append(
+                Text(
+                    f"  {coverage_rejected} related cards skipped by coverage",
+                    style=THEME.graph_text,
+                )
+            )
+        else:
+            lines.append(Text("  no memory cards selected", style=THEME.graph_text))
         return Group(*lines)
     for group in event_groups:
         cards = [as_dict(card) for card in as_list(group.get("cards"))]

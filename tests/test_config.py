@@ -142,6 +142,7 @@ class TestAutoConfigValidation:
         assert cfg.compression_cache_ttl_s == 300
         assert cfg.replacement_no_savings_policy == "allow_within_managed_window"
         assert cfg.memory_card_min_score == 0.0
+        assert cfg.memory_context_coverage_filter_enabled is True
 
     def test_l2_timeout_must_be_positive(self) -> None:
         with pytest.raises(ValidationError):
@@ -184,6 +185,7 @@ class TestAutoConfigValidation:
             compression_soft_threshold=0.8,
             compression_hard_threshold=0.95,
             memory_card_min_score=0.4,
+            memory_context_coverage_filter_enabled=False,
         )
         assert cfg.memory_retrieval_enabled is True
         assert cfg.memory_retrieval_timeout_s == 0.5
@@ -192,6 +194,7 @@ class TestAutoConfigValidation:
         assert cfg.compression_soft_threshold == 0.8
         assert cfg.compression_hard_threshold == 0.95
         assert cfg.memory_card_min_score == 0.4
+        assert cfg.memory_context_coverage_filter_enabled is False
 
 
 class TestSummaryConfigValidation:
@@ -493,6 +496,7 @@ class TestConfigFromYaml:
             "  compression_cache_ttl_s: 120\n"
             "  replacement_no_savings_policy: allow_within_managed_window\n"
             "  memory_card_min_score: 0.42\n"
+            "  memory_context_coverage_filter_enabled: false\n"
         )
         cfg = load_config(p)
         assert cfg.auto.allow_l2_summary is True
@@ -512,6 +516,7 @@ class TestConfigFromYaml:
         assert cfg.auto.compression_cache_ttl_s == 120
         assert cfg.auto.replacement_no_savings_policy == "allow_within_managed_window"
         assert cfg.auto.memory_card_min_score == 0.42
+        assert cfg.auto.memory_context_coverage_filter_enabled is False
 
     def test_load_logging_yaml(self, tmp_path) -> None:
         from ctxpress.config import load_config

@@ -25,12 +25,14 @@ def build_pipeline_trace_for_turn(
     canonical = _canonicalization_trace(turn, raw, store, session_id)
     memory = _memory_pipeline_trace(store, config, session_id, turn.request_id)
     retrieval = _retrieval_pipeline_trace(materialized)
+    add_memory = _add_memory_pipeline_trace(materialized)
     assembly = _assembly_pipeline_trace(materialized, assembly_record)
     materialization = _materialization_pipeline_trace(materialized, recipe, turn)
     stages = [
         _stage_summary("canonicalization", canonical),
         _stage_summary("memory", memory),
         _stage_summary("retrieval", retrieval),
+        _stage_summary("add_memory", add_memory),
         _stage_summary("assembly", assembly),
         _stage_summary("materialization", materialization),
     ]
@@ -42,6 +44,7 @@ def build_pipeline_trace_for_turn(
         "canonicalization": canonical,
         "memory": memory,
         "retrieval": retrieval,
+        "add_memory": add_memory,
         "assembly": assembly,
         "materialization": materialization,
     }
@@ -201,6 +204,40 @@ def _retrieval_pipeline_trace(materialized: dict | None) -> dict:
         "card_projection": _card_projection_trace(candidate_cards, candidate_metadata, trace),
         "trace": trace,
         "top_cards": _top_candidate_cards(candidate_cards),
+    }
+
+
+def _add_memory_pipeline_trace(materialized: dict | None) -> dict:
+    metadata = _materialized_metadata(materialized)
+    trace = _as_dict(metadata.get("trace"))
+    add_memory = _as_dict(trace.get("add_memory"))
+    if not add_memory:
+        return {"status": "unavailable", "reason": "add_memory_trace_missing"}
+    accepted = int(add_memory.get("accepted_card_count") or 0)
+    rejected_coverage = int(add_memory.get("rejected_context_coverage_count") or 0)
+    rejected_relevance = int(add_memory.get("rejected_low_relevance_count") or 0)
+    return {
+        "status": "available",
+        "candidate_card_count": int(add_memory.get("candidate_card_count") or 0),
+        "accepted_card_count": accepted,
+        "rejected_low_relevance_count": rejected_relevance,
+        "rejected_context_coverage_count": rejected_coverage,
+        "rejected_already_visible_count": int(
+            add_memory.get("rejected_already_visible_count") or 0
+        ),
+        "rejected_current_turn_overlap_count": int(
+            add_memory.get("rejected_current_turn_overlap_count") or 0
+        ),
+        "memory_card_min_score": add_memory.get("memory_card_min_score"),
+        "context_coverage_filter_enabled": bool(
+            add_memory.get("context_coverage_filter_enabled")
+        ),
+        "context_coverage": _as_dict(add_memory.get("context_coverage")),
+        "rejected_context_coverage": [
+            dict(row)
+            for row in (add_memory.get("rejected_context_coverage") or [])
+            if isinstance(row, dict)
+        ][:12],
     }
 
 

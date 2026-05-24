@@ -755,6 +755,7 @@ def test_turn_context_inspector_pipeline_trace_from_materialized_payload():
         "canonicalization",
         "memory",
         "retrieval",
+        "add_memory",
         "assembly",
         "materialization",
     ]
@@ -779,6 +780,8 @@ def test_turn_context_inspector_pipeline_trace_from_materialized_payload():
     assert trace["retrieval"]["turn_rerank"][0]["turn_id"] == "turn-1"
     assert trace["retrieval"]["card_projection"]["projection"] == "memory_turn_assets_v1"
     assert trace["retrieval"]["trace"]["fusion_alpha"] == 0.7
+    assert trace["add_memory"]["status"] == "unavailable"
+    assert trace["add_memory"]["reason"] == "add_memory_trace_missing"
     assert trace["assembly"]["selected_item_count"] == 1
     assert trace["assembly"]["items"][0]["depth"] == "summary"
     assert trace["assembly"]["items"][0]["origin_event_id"] == "event-pipeline"
