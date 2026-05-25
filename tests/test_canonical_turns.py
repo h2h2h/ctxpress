@@ -81,6 +81,44 @@ def test_openai_request_extracts_last_user_text_blocks() -> None:
     assert turn.source_refs
 
 
+def test_openai_request_extracts_tool_call_outline_and_skips_tool_result_user() -> None:
+    body = {
+        "model": "gpt-4o",
+        "messages": [
+            {"role": "user", "content": "Investigate the failing test."},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {"name": "pytest", "arguments": "{}"},
+                    }
+                ],
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "call_1",
+                "content": "FAILED tests/test_user.py::test_flow",
+            },
+        ],
+    }
+
+    turn = canonical_turn_from_request(
+        turn_id="req-openai-tool",
+        session_id="sess-1",
+        turn_index=2,
+        timestamp=3.0,
+        provider_format="openai-chat",
+        raw_body=body,
+    )
+
+    assert turn.user_text == "Investigate the failing test."
+    assert "tool_use pytest (call_1)" in turn.tool_outline
+    assert "tool_result FAILED tests/test_user.py::test_flow (call_1)" in turn.tool_outline
+
+
 def test_canonical_hash_updates_when_response_is_attached() -> None:
     turn = canonical_turn_from_request(
         turn_id="req-3",

@@ -129,6 +129,8 @@ class RequestEnd(Event):
     response_text: str = ""
     response_text_truncated: bool = False
     response_preview: str = ""  # first ~500 chars of assistant text, for inspector
+    response_tool_call_count: int = 0
+    response_tool_names: tuple[str, ...] = ()
     error: str | None = None
 
 

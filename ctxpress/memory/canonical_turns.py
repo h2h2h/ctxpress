@@ -30,7 +30,7 @@ def canonical_turn_from_request(
     body = raw_body if isinstance(raw_body, dict) else {}
     messages = body.get("messages")
     message_list = messages if isinstance(messages, list) else []
-    user_text, user_paths = _current_user_text(message_list)
+    user_text, user_paths, user_turn_meta = _current_user_text(message_list)
     tool_outline, tool_paths = _tool_outline(message_list)
     source_refs = tuple(
         source_ref_id_for_path(turn_id, path)
@@ -39,6 +39,7 @@ def canonical_turn_from_request(
     metadata = {
         "provider_format": provider_format,
         "message_count": len(message_list),
+        **user_turn_meta,
     }
     turn = CanonicalTurn(
         turn_id=turn_id,
@@ -161,16 +162,25 @@ def canonical_turn_semantic_hash(turn: CanonicalTurn) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def _current_user_text(messages: list[object]) -> tuple[str, tuple[str, ...]]:
+def _current_user_text(messages: list[object]) -> tuple[str, tuple[str, ...], dict[str, object]]:
     for index in range(len(messages) - 1, -1, -1):
         message = messages[index]
         if not isinstance(message, dict) or message.get("role") != "user":
             continue
-        text = _content_text(message.get("content"))
+        text = _user_intent_text(message.get("content"))
         if not text:
             continue
-        return text, (f"/messages/{index}",)
-    return "", ()
+        digest = hashlib.sha256(text.encode("utf-8", "ignore")).hexdigest()[:16]
+        return (
+            text,
+            (f"/messages/{index}",),
+            {
+                "user_turn_index": index,
+                "user_turn_key": f"{index}:{digest}",
+                "logical_turn_key": f"{index}:{digest}",
+            },
+        )
+    return "", (), {}
 
 
 def _closed_history_turn_groups(messages: list[object]) -> tuple[dict[str, object], ...]:
@@ -212,7 +222,7 @@ def _closed_history_turn_groups(messages: list[object]) -> tuple[dict[str, objec
 def _is_closed_history_group(group: dict[str, object] | None) -> bool:
     if group is None:
         return False
-    return bool(group.get("assistant_parts") or group.get("tool_rows"))
+    return bool(group.get("assistant_parts"))
 
 
 def _finalize_history_group(group: dict[str, object]) -> dict[str, object]:
@@ -318,28 +328,9 @@ def _tool_outline(messages: list[object]) -> tuple[str, tuple[str, ...]]:
     for message_index, message in enumerate(messages):
         if not isinstance(message, dict):
             continue
-        content = message.get("content")
-        if isinstance(content, list):
-            for block_index, block in enumerate(content):
-                if not isinstance(block, dict):
-                    continue
-                block_type = str(block.get("type") or "")
-                if block_type == "tool_use":
-                    name = str(block.get("name") or "tool")
-                    tool_id = str(block.get("id") or "")
-                    rows.append(_join_tool_bits("tool_use", name, tool_id))
-                    paths.append(f"/messages/{message_index}/content/{block_index}")
-                elif block_type == "tool_result":
-                    tool_id = str(block.get("tool_use_id") or "")
-                    preview = _clip(_content_text(block.get("content")), 160)
-                    rows.append(_join_tool_bits("tool_result", preview, tool_id))
-                    paths.append(f"/messages/{message_index}/content/{block_index}")
-        elif isinstance(content, dict):
-            block_type = str(content.get("type") or "")
-            if block_type in {"tool_use", "tool_result"}:
-                label = str(content.get("name") or content.get("tool_use_id") or block_type)
-                rows.append(_join_tool_bits(block_type, label, ""))
-                paths.append(f"/messages/{message_index}/content")
+        for row, path in _message_tool_outline(message, message_index):
+            rows.append(row)
+            paths.append(path)
     return "\n".join(row for row in rows if row), tuple(paths)
 
 

@@ -2754,6 +2754,8 @@ async def _hold_and_forward_streaming(
                     response_text=accum.response_text,
                     response_text_truncated=accum.response_text_truncated,
                     response_preview=accum.preview,
+                    response_tool_call_count=accum.tool_call_count,
+                    response_tool_names=accum.tool_names,
                     error=(None if 200 <= resp.status_code < 400 else f"http_{resp.status_code}"),
                 )
             )
@@ -2957,6 +2959,8 @@ def _final_buffered_response(
             response_text=accum.response_text,
             response_text_truncated=accum.response_text_truncated,
             response_preview=accum.preview,
+            response_tool_call_count=accum.tool_call_count,
+            response_tool_names=accum.tool_names,
             error=None if 200 <= response.status_code < 400 else f"http_{response.status_code}",
         )
     )
@@ -3088,6 +3092,8 @@ async def _forward_buffered(
             response_text=accum.response_text,
             response_text_truncated=accum.response_text_truncated,
             response_preview=accum.preview,
+            response_tool_call_count=accum.tool_call_count,
+            response_tool_names=accum.tool_names,
             error=None if 200 <= resp.status_code < 400 else f"http_{resp.status_code}",
         )
     )
@@ -3191,6 +3197,8 @@ async def _forward_streaming(
                     response_text=accum.response_text,
                     response_text_truncated=accum.response_text_truncated,
                     response_preview=accum.preview,
+                    response_tool_call_count=accum.tool_call_count,
+                    response_tool_names=accum.tool_names,
                     error=(None if 200 <= resp.status_code < 400 else f"http_{resp.status_code}"),
                 )
             )

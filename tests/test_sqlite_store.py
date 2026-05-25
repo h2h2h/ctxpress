@@ -1575,6 +1575,75 @@ def test_end_updates_canonical_turn(store: SqliteStore) -> None:
     assert "response_text" not in json.loads(payload)
 
 
+def test_tool_call_provider_request_becomes_logical_turn_only_on_final_answer(
+    store: SqliteStore,
+) -> None:
+    first_body = {
+        "model": "claude-x",
+        "messages": [{"role": "user", "content": "定位 pytest 失败原因"}],
+    }
+    store.write_event(
+        _start("r_tool", sid="s_tool", format="anthropic", model="claude-x"),
+        body=first_body,
+    )
+    store.write_event(
+        _end(
+            "r_tool",
+            response_tool_call_count=1,
+            response_tool_names=("Read",),
+        )
+    )
+
+    tool_turn = store.get_canonical_turn("r_tool")
+    assert tool_turn is not None
+    assert tool_turn.metadata["memory_kind"] == "provider_request"
+    assert tool_turn.metadata["logical_turn_status"] == "open_tool_call"
+    assert tool_turn.metadata["response_tool_call_count"] == 1
+
+    final_body = {
+        "model": "claude-x",
+        "messages": [
+            {"role": "user", "content": "定位 pytest 失败原因"},
+            {
+                "role": "assistant",
+                "content": [{"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {}}],
+            },
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "toolu_1",
+                        "content": "FAILED tests/test_user.py",
+                    }
+                ],
+            },
+        ],
+    }
+    store.write_event(
+        _start("r_final", sid="s_tool", format="anthropic", model="claude-x"),
+        body=final_body,
+    )
+    store.write_event(
+        _end(
+            "r_final",
+            response_text="fixture 初始化顺序导致测试失败。",
+            response_preview="fixture 初始化顺序导致测试失败。",
+            response_text_chars=len("fixture 初始化顺序导致测试失败。"),
+        )
+    )
+
+    final_turn = store.get_canonical_turn("r_final")
+    assert final_turn is not None
+    assert final_turn.user_text == "定位 pytest 失败原因"
+    assert "tool_use Read (toolu_1)" in final_turn.tool_outline
+    assert "tool_result FAILED tests/test_user.py (toolu_1)" in final_turn.tool_outline
+    assert final_turn.assistant_text == "fixture 初始化顺序导致测试失败。"
+    assert final_turn.metadata["memory_kind"] == "logical_turn"
+    assert final_turn.metadata["logical_turn_status"] == "closed"
+    assert final_turn.metadata["logical_final_request_id"] == "r_final"
+
+
 def test_end_falls_back_to_preview_for_legacy_response_events(store: SqliteStore) -> None:
     store.write_event(_start("r_preview", sid="s1"))
 

@@ -118,6 +118,110 @@ def store(tmp_path: Path):
 
 
 @pytest.mark.asyncio
+async def test_memory_event_builder_skips_open_tool_call_provider_requests(
+    store: SqliteStore,
+) -> None:
+    store.write_canonical_turn(
+        CanonicalTurn(
+            turn_id="req-tool-call",
+            session_id="sess-tool-loop",
+            turn_index=0,
+            timestamp=1.0,
+            request_id="req-tool-call",
+            user_text="帮我定位 pytest 失败原因",
+            tool_outline="tool_use pytest (call_1)",
+            metadata={
+                "memory_kind": "provider_request",
+                "logical_turn_status": "open_tool_call",
+                "response_tool_call_count": 1,
+            },
+        )
+    )
+    store.write_canonical_turn(
+        CanonicalTurn(
+            turn_id="req-final",
+            session_id="sess-tool-loop",
+            turn_index=1,
+            timestamp=2.0,
+            request_id="req-final",
+            user_text="帮我定位 pytest 失败原因",
+            assistant_text="失败来自 fixture 初始化顺序。",
+            tool_outline="tool_use pytest (call_1)\ntool_result FAILED tests/test_user.py (call_1)",
+            metadata={
+                "memory_kind": "logical_turn",
+                "logical_turn_status": "closed",
+                "logical_turn_key": "0:pytest",
+            },
+        )
+    )
+
+    llm = FakeMemoryLLM()
+    builder = MemoryEventBuilder(
+        store=store,
+        embedding_provider=HashingEmbeddingProvider(dim=8),
+        llm_provider=llm,
+    )
+
+    processed = await builder.process_session("sess-tool-loop")
+
+    assert [signal.turn_id for signal in processed.signals] == ["req-final"]
+    topic_calls = [
+        call for call in llm.calls if "compact retrieval topic" in str(call.get("prompt") or "")
+    ]
+    assert len(topic_calls) == 1
+    event = processed.events[0]
+    assert store.list_memory_event_turn_ids(event.event_id) == ("req-final",)
+
+
+@pytest.mark.asyncio
+async def test_memory_event_builder_skips_legacy_tool_only_history_turns(
+    store: SqliteStore,
+) -> None:
+    legacy_hist = CanonicalTurn(
+        turn_id="hist-tool-only",
+        session_id="sess-tool-history",
+        turn_index=0,
+        timestamp=1.0,
+        request_id="hist-tool-only",
+        user_text="Search Kog'Maw lore.",
+        tool_outline="tool_use webfetch (call_1)\ntool_result Kog'Maw biography (call_1)",
+        metadata={"history_sync": True},
+    )
+    final_turn = CanonicalTurn(
+        turn_id="req-final-history",
+        session_id="sess-tool-history",
+        turn_index=1,
+        timestamp=2.0,
+        request_id="req-final-history",
+        user_text="Search Kog'Maw lore.",
+        assistant_text="Kog'Maw is a Void creature from Icathia.",
+        tool_outline=legacy_hist.tool_outline,
+        metadata={
+            "memory_kind": "logical_turn",
+            "logical_turn_status": "closed",
+            "logical_turn_key": "0:kogmaw",
+        },
+    )
+    store.write_canonical_turn(replace(legacy_hist, content_hash=canonical_turn_content_hash(legacy_hist)))
+    store.write_canonical_turn(replace(final_turn, content_hash=canonical_turn_content_hash(final_turn)))
+
+    llm = FakeMemoryLLM()
+    builder = MemoryEventBuilder(
+        store=store,
+        embedding_provider=HashingEmbeddingProvider(dim=8),
+        llm_provider=llm,
+    )
+
+    processed = await builder.process_session("sess-tool-history")
+
+    assert [signal.turn_id for signal in processed.signals] == ["req-final-history"]
+    assert len(processed.events) == 1
+    assert store.list_memory_event_turn_ids(processed.events[0].event_id) == (
+        "req-final-history",
+    )
+
+
+@pytest.mark.asyncio
 async def test_memory_event_builder_creates_signals_boundaries_and_events(store: SqliteStore) -> None:
     turn1 = CanonicalTurn(
         turn_id="turn-1",

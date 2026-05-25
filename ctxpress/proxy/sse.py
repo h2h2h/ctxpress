@@ -110,6 +110,8 @@ class UsageAccumulator:
         self._response_buf: list[str] = []
         self._response_len = 0
         self._response_truncated = False
+        self._tool_call_keys: set[str] = set()
+        self._tool_names: set[str] = set()
         # OpenAI-compatible raw fields — deferred until snapshot().
         self._oai_prompt_total = 0
         self._oai_cache_hit = 0
@@ -136,11 +138,16 @@ class UsageAccumulator:
             self._merge_anthropic_usage(body.get("usage"))
             content = body.get("content")
             if isinstance(content, list):
-                for blk in content:
+                for index, blk in enumerate(content):
                     if isinstance(blk, dict) and blk.get("type") == "text":
                         text = blk.get("text", "") or ""
                         self._text_chars += len(text)
                         self._capture_text(text)
+                    elif isinstance(blk, dict) and blk.get("type") == "tool_use":
+                        self._capture_tool_call(
+                            str(blk.get("id") or index),
+                            str(blk.get("name") or ""),
+                        )
         elif self._fmt == "openai-chat":
             self._merge_openai_usage(body.get("usage"))
             choices = body.get("choices")
@@ -153,6 +160,7 @@ class UsageAccumulator:
                     if isinstance(content, str):
                         self._text_chars += len(content)
                         self._capture_text(content)
+                    self._capture_openai_tool_calls(msg.get("tool_calls"))
 
     # ----------------------------------------------------------- anthropic
 
@@ -161,6 +169,12 @@ class UsageAccumulator:
         if isinstance(msg, dict):
             self._merge_anthropic_usage(msg.get("usage"))
         self._merge_anthropic_usage(obj.get("usage"))
+        content_block = obj.get("content_block")
+        if isinstance(content_block, dict) and content_block.get("type") == "tool_use":
+            self._capture_tool_call(
+                str(content_block.get("id") or ""),
+                str(content_block.get("name") or ""),
+            )
         delta = obj.get("delta")
         if isinstance(delta, dict):
             t = delta.get("text")
@@ -193,6 +207,7 @@ class UsageAccumulator:
                 if isinstance(content, str):
                     self._text_chars += len(content)
                     self._capture_text(content)
+                self._capture_openai_tool_calls(delta.get("tool_calls"))
         self._merge_openai_usage(obj.get("usage"))
 
     def _merge_openai_usage(self, usage) -> None:
@@ -255,6 +270,30 @@ class UsageAccumulator:
     @property
     def response_text_truncated(self) -> bool:
         return self._response_truncated
+
+    @property
+    def tool_call_count(self) -> int:
+        return len(self._tool_call_keys)
+
+    @property
+    def tool_names(self) -> tuple[str, ...]:
+        return tuple(sorted(self._tool_names))
+
+    def _capture_tool_call(self, key: str, name: str = "") -> None:
+        key = key.strip() or f"tool:{len(self._tool_call_keys)}"
+        self._tool_call_keys.add(key)
+        if name.strip():
+            self._tool_names.add(name.strip())
+
+    def _capture_openai_tool_calls(self, tool_calls: object) -> None:
+        if not isinstance(tool_calls, list):
+            return
+        for index, call in enumerate(tool_calls):
+            if not isinstance(call, dict):
+                continue
+            function = call.get("function")
+            name = str(function.get("name") or "") if isinstance(function, dict) else ""
+            self._capture_tool_call(str(call.get("id") or index), name)
 
     def _capture_text(self, fragment: str) -> None:
         self._capture_preview(fragment)

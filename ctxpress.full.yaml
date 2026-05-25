@@ -47,6 +47,7 @@ memory:
     expansion_window: 3
     fusion_alpha: 0.70
     event_top_k: 10
+    turn_rerank_enabled: true
 
 blocks:
   summarizer:
@@ -76,7 +77,7 @@ auto:
   memory_retrieval_timeout_s: 30
   memory_assembly_max_tokens: 8192
   memory_assembly_safety_margin_tokens: 1024
-  memory_recent_full_turns: 6
+  memory_recent_full_turns: 4
 
 hitl:
   enabled: true

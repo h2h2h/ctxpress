@@ -111,6 +111,39 @@ def test_visible_history_keeps_tool_outline_with_owning_turn() -> None:
     assert "tool_result sqlite store source (toolu_read)" in turn.tool_outline
 
 
+def test_visible_history_skips_in_progress_tool_loop_without_final_assistant() -> None:
+    body = {
+        "messages": [
+            {"role": "user", "content": "Search Kog'Maw lore."},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "call_search",
+                        "type": "function",
+                        "function": {"name": "webfetch", "arguments": "{}"},
+                    }
+                ],
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "call_search",
+                "content": "Kog'Maw biography page",
+            },
+        ],
+    }
+
+    turns = canonical_turns_from_visible_history(
+        session_id="sess-tool-loop",
+        provider_format="openai-chat",
+        raw_body=body,
+        current_request_id="req-current",
+    )
+
+    assert turns == ()
+
+
 def test_sync_visible_history_is_idempotent(store: SqliteStore) -> None:
     body = {
         "messages": [

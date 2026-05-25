@@ -2788,6 +2788,14 @@ class SqliteStore:
             request_id=ev.request_id,
             created_at=ev.timestamp,
         )
+        turn = dataclasses.replace(
+            turn,
+            metadata={
+                **dict(turn.metadata),
+                "memory_kind": "provider_request",
+                "logical_turn_status": "pending_response",
+            },
+        )
         self._conn.execute(
             "INSERT INTO canonical_turns "
             "(turn_id, session_id, turn_index, timestamp, raw_request_json, request_id, "
@@ -2851,6 +2859,30 @@ class SqliteStore:
                 response_text_chars=getattr(ev, "response_text_chars", None),
                 response_text_truncated=response_truncated,
             )
+            response_tool_call_count = max(
+                0,
+                int(getattr(ev, "response_tool_call_count", 0) or 0),
+            )
+            response_tool_names = tuple(
+                str(name)
+                for name in (getattr(ev, "response_tool_names", ()) or ())
+                if str(name)
+            )
+            updated_metadata = dict(updated_turn.metadata)
+            updated_metadata["response_tool_call_count"] = response_tool_call_count
+            if response_tool_names:
+                updated_metadata["response_tool_names"] = list(response_tool_names)
+            if response_tool_call_count > 0:
+                updated_metadata["memory_kind"] = "provider_request"
+                updated_metadata["logical_turn_status"] = "open_tool_call"
+            elif response_text.strip() and updated_metadata.get("logical_turn_key"):
+                updated_metadata["memory_kind"] = "logical_turn"
+                updated_metadata["logical_turn_status"] = "closed"
+                updated_metadata["logical_final_request_id"] = ev.request_id
+            else:
+                updated_metadata["memory_kind"] = "provider_request"
+                updated_metadata["logical_turn_status"] = "empty_response"
+            updated_turn = dataclasses.replace(updated_turn, metadata=updated_metadata)
             content_hash = updated_turn.content_hash
             metadata_json = json.dumps(dict(updated_turn.metadata), ensure_ascii=False, default=str)
         self._conn.execute(
