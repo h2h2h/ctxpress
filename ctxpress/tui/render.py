@@ -98,12 +98,19 @@ def _footer(state: TuiState) -> Text:
     if hold_status:
         style = THEME.warning_fg if hold_status == "armed" else THEME.graph_text
         text_line.append(f"h hold:{hold_status}  ", style=style)
-    if state.screen == "hitl" and state.has_context_ide():
-        shortcuts = (
-            "1 overview  2 inspector  3 hitl  / filter  h hold  "
-            "z/n collection  j/k card  e detail  s summary  f full  o remove  "
-            "P compile  Enter release  ? help  q quit"
-        )
+    if state.screen == "hitl" and state.has_usable_context_ide():
+        focus = state.active_hitl_focus()
+        if focus == "events":
+            shortcuts = (
+                "1 overview  2 inspector  3 hitl  / filter  h hold  "
+                "j/k event  l/e load  z/n collection  P compile  Enter release  ? help  q quit"
+            )
+        else:
+            shortcuts = (
+                "1 overview  2 inspector  3 hitl  / filter  h hold  "
+                "z/n collection  j/k card  e detail  s summary  f full  o remove  "
+                "P compile  Enter release  ? help  q quit"
+            )
     elif state.screen == "hitl" and state.has_read_only_auto_assembly():
         shortcuts = (
             "1 overview  2 inspector  3 hitl  / filter  h hold  "
@@ -1854,6 +1861,8 @@ def _hitl_context_workspace_panel(
     context = as_dict(state.snapshot_data.get("hitl_context"))
     if not context:
         return None
+    if not state.has_usable_context_ide():
+        return None
     compile_result = as_dict(context.get("compile_result"))
     budget = as_dict(compile_result.get("budget_estimate"))
     cache = as_dict(compile_result.get("cache_impact"))
@@ -1872,6 +1881,8 @@ def _hitl_context_workspace_panel(
             _value(
                 str(as_dict(context.get("draft")).get("mode") or "cache_safe"), THEME.assembly_box
             ),
+            _muted("  focus "),
+            _value(state.active_hitl_focus(), THEME.context_box),
             _muted("  cache "),
             _value(str(cache.get("risk") or "safe"), THEME.proc_misc),
         ),
@@ -1914,11 +1925,23 @@ def _hitl_context_workspace_panel(
         _hitl_context_draft_panel(context, panel_height=inner_panel_height),
         _hitl_compile_preview_panel(context, panel_height=inner_panel_height),
     )
-    footer = Text(
-        "J/K event  l load event  z/n collection  j/k card  e detail  s summary  f full  "
-        "o remove  P compile  Enter release  u auto  x original",
-        style=THEME.graph_text,
-    )
+    focus = state.active_hitl_focus()
+    if focus == "events":
+        footer_text = (
+            "j/k event  l/e load event  J/K quick event  z/n collection  "
+            "P compile  Enter release  u auto  x original"
+        )
+    elif focus == "cards":
+        footer_text = (
+            "j/k card  e detail  s summary  f full  o remove  z/n collection  "
+            "J/K event  l load event  P compile  Enter release"
+        )
+    else:
+        footer_text = (
+            "memory unavailable  j/k legacy block  P compile  Enter release  "
+            "u auto  x original"
+        )
+    footer = Text(footer_text, style=THEME.graph_text)
     return _panel(
         Group(header, _global_context_map_line(context), columns, footer),
         title="hitl context ide",
@@ -2010,12 +2033,20 @@ def _hitl_available_context_panel(
         if events:
             lines.append(
                 Text(
-                    "No cards in selected collection. Move to a MemoryEvent with J/K, then press l to lazy-load its cards.",
+                    "No cards loaded in this collection. Use j/k on MemoryEvents, then press l to load cards.",
                     style=THEME.warning_fg,
                 )
             )
         else:
-            lines.append(Text("No cards in selected collection.", style=THEME.warning_fg))
+            lines.append(
+                Text(
+                    _hitl_memory_empty_message(
+                        as_dict(context.get("memory_events_index_state"))
+                        or as_dict(context.get("memory_index"))
+                    ),
+                    style=THEME.warning_fg,
+                )
+            )
     return _panel(
         Group(*lines),
         title="1 Available Context",
@@ -2036,15 +2067,16 @@ def _hitl_memory_event_browser(state: TuiState, context: dict[str, Any]) -> Rend
         _value(f"{len(events)} events", THEME.proc_misc if events else THEME.graph_text),
     )
     if not events:
-        reason = str(index_state.get("reason") or "memory browser unavailable")
-        return Group(header, Text(f"  {reason}", style=THEME.graph_text))
+        return Group(header, Text(f"  {_hitl_memory_empty_message(index_state)}", style=THEME.graph_text))
 
     selected_index = clamp_index(state.selected_memory_event_index, len(events))
+    start, end, selected_index = _page_for_selection(len(events), selected_index, 4)
+    position = _page_position_hint(start, end, len(events), 4)
     table = Table.grid(expand=True)
     table.add_column(width=1, no_wrap=True)
     table.add_column(ratio=3, min_width=12, overflow="ellipsis", no_wrap=True)
     table.add_column(width=7, overflow="ellipsis", no_wrap=True)
-    for idx, row in enumerate(events[:3]):
+    for idx, row in enumerate(events[start:end], start=start):
         selected = idx == selected_index
         style = f"bold {THEME.selected_fg} on {THEME.selected_bg}" if selected else ""
         loaded_count = integer(row.get("loaded_card_count"))
@@ -2055,9 +2087,37 @@ def _hitl_memory_event_browser(state: TuiState, context: dict[str, Any]) -> Rend
             loaded,
             style=style,
         )
-    if len(events) > 3:
-        table.add_row("", f"... +{len(events) - 3}", "", style=THEME.graph_text)
-    return Group(header, table)
+    return Group(header, _muted(f"  {position}  l load cards"), table)
+
+
+def _hitl_memory_empty_message(index_state: dict[str, Any]) -> str:
+    reason = str(index_state.get("reason") or "")
+    state = str(index_state.get("state") or "")
+    visible_count = len(as_list(index_state.get("visible_turn_ids")))
+    ready_count = len(as_list(index_state.get("ready_event_ids")))
+    pending_count = len(as_list(index_state.get("missing_event_turn_ids"))) + len(
+        as_list(index_state.get("not_ready_event_ids"))
+    )
+    messages = {
+        "no_visible_history_turns": "No completed prior turns are visible yet; the held request is still open.",
+        "run_after_turns_not_met": "Memory starts after enough completed turns are available.",
+        "memory_events_missing": "No ready MemoryEvents exist for this session yet.",
+        "memory_events_missing_or_not_ready": "MemoryEvents are still being built for visible history.",
+        "canonical_turns_missing": "Visible history was detected but has not been written to memory yet.",
+        "memory_index_wait_timeout": "Memory indexing did not finish before the HITL timeout.",
+        "memory_disabled": "Memory is disabled in the current config.",
+        "raw_body_missing": "The original provider payload is unavailable.",
+    }
+    if reason.startswith("store_missing"):
+        return "Memory browsing is unavailable because the store lacks required memory methods."
+    message = messages.get(reason) or messages.get(state)
+    if message is None:
+        message = reason or state or "Memory browser unavailable."
+    if visible_count or ready_count or pending_count:
+        return (
+            f"{message} visible={visible_count} ready={ready_count} pending={pending_count}"
+        )
+    return message
 
 
 def _hitl_context_draft_panel(

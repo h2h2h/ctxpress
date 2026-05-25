@@ -407,6 +407,7 @@ class TuiState:
     selected_auto_assembly_index: int = 0
     selected_pipeline_node_index: int = 0
     selected_payload_diff_index: int = 0
+    hitl_focus: str = "auto"
     snapshot_data: Snapshot = field(default_factory=dict)
     hitl_drafts: dict[str, HitlDraftState] = field(default_factory=dict)
     expanded_hitl_blocks: set[str] = field(default_factory=set)
@@ -554,6 +555,37 @@ class TuiState:
 
     def has_context_ide(self) -> bool:
         return bool(as_dict(self.snapshot_data.get("hitl_context")))
+
+    def has_context_cards(self) -> bool:
+        return bool(self.context_cards())
+
+    def has_memory_events(self) -> bool:
+        return bool(self.memory_events())
+
+    def has_usable_context_ide(self) -> bool:
+        if not self.has_context_ide():
+            return False
+        if self.has_context_cards() or self.has_memory_events():
+            return True
+        return not bool(self.hitl_blocks())
+
+    def active_hitl_focus(self) -> str:
+        if not self.has_usable_context_ide():
+            return "legacy" if self.hitl_blocks() else "empty"
+        if self.hitl_focus != "auto":
+            if self.hitl_focus == "events" and self.has_memory_events():
+                return "events"
+            if self.hitl_focus == "cards" and self.visible_context_cards():
+                return "cards"
+            if self.hitl_focus == "legacy" and self.hitl_blocks():
+                return "legacy"
+        if self.visible_context_cards():
+            return "cards"
+        if self.has_memory_events():
+            return "events"
+        if self.hitl_blocks():
+            return "legacy"
+        return "empty"
 
     def context_collections(self) -> list[JsonDict]:
         context = as_dict(self.snapshot_data.get("hitl_context"))
@@ -1000,6 +1032,7 @@ class TuiState:
         )
         self._mark_memory_event_loaded(event_id, as_list(as_dict(payload).get("cards")))
         self._clamp_selection()
+        self.hitl_focus = "cards" if self.visible_context_cards() else "events"
         self.status = f"loaded {len(as_list(as_dict(payload).get('cards')))} cards from {event_id}"
         self.last_error = ""
         return True
@@ -1033,36 +1066,63 @@ class TuiState:
         elif key == "/":
             self.filter_active = True
             self.overlay = "filter"
-        elif self.screen == "hitl" and self.has_context_ide() and key in {"s", " ", "space"}:
+        elif (
+            self.screen == "hitl"
+            and self.has_usable_context_ide()
+            and key in {"s", " ", "space"}
+        ):
             self.add_selected_context_card("summary", source)
-        elif self.screen == "hitl" and self.has_context_ide() and key == "f":
+        elif self.screen == "hitl" and self.has_usable_context_ide() and key == "f":
             self.add_selected_context_card("full", source)
-        elif self.screen == "hitl" and self.has_context_ide() and key in {"o", "r"}:
+        elif self.screen == "hitl" and self.has_usable_context_ide() and key in {"o", "r"}:
             self.remove_selected_context_card(source)
-        elif self.screen == "hitl" and self.has_context_ide() and key == "P":
+        elif self.screen == "hitl" and self.has_usable_context_ide() and key == "P":
             self.compile_context_draft(source)
-        elif self.screen == "hitl" and self.has_context_ide() and key == "l":
+        elif self.screen == "hitl" and self.has_usable_context_ide() and key == "l":
             self.load_selected_memory_event_cards(source)
-        elif self.screen == "hitl" and self.has_context_ide() and key == "enter":
+        elif self.screen == "hitl" and self.has_usable_context_ide() and key == "enter":
             self.request_action("release_context")
-        elif self.screen == "hitl" and self.has_context_ide() and key in {"n", "]", "right"}:
+        elif (
+            self.screen == "hitl"
+            and self.has_usable_context_ide()
+            and key in {"n", "]", "right"}
+        ):
             self._move_context_collection(1)
-        elif self.screen == "hitl" and self.has_context_ide() and key in {"z", "[", "left"}:
+        elif (
+            self.screen == "hitl"
+            and self.has_usable_context_ide()
+            and key in {"z", "[", "left"}
+        ):
             self._move_context_collection(-1)
-        elif self.screen == "hitl" and self.has_context_ide() and key in {"j", "down"}:
-            self._move_context_card(1)
-        elif self.screen == "hitl" and self.has_context_ide() and key in {"k", "up"}:
-            self._move_context_card(-1)
-        elif self.screen == "hitl" and self.has_context_ide() and key in {"pagedown", "ctrl-f"}:
-            self._move_context_card(HITL_BLOCK_PAGE_SIZE)
-        elif self.screen == "hitl" and self.has_context_ide() and key in {"pageup", "ctrl-b"}:
-            self._move_context_card(-HITL_BLOCK_PAGE_SIZE)
-        elif self.screen == "hitl" and self.has_context_ide() and key == "J":
+        elif (
+            self.screen == "hitl"
+            and self.has_usable_context_ide()
+            and key in {"j", "down"}
+        ):
+            self._move_hitl_primary(1)
+        elif self.screen == "hitl" and self.has_usable_context_ide() and key in {"k", "up"}:
+            self._move_hitl_primary(-1)
+        elif (
+            self.screen == "hitl"
+            and self.has_usable_context_ide()
+            and key in {"pagedown", "ctrl-f"}
+        ):
+            self._move_hitl_primary(HITL_BLOCK_PAGE_SIZE)
+        elif (
+            self.screen == "hitl"
+            and self.has_usable_context_ide()
+            and key in {"pageup", "ctrl-b"}
+        ):
+            self._move_hitl_primary(-HITL_BLOCK_PAGE_SIZE)
+        elif self.screen == "hitl" and self.has_usable_context_ide() and key == "J":
             self._move_memory_event(1)
-        elif self.screen == "hitl" and self.has_context_ide() and key == "K":
+        elif self.screen == "hitl" and self.has_usable_context_ide() and key == "K":
             self._move_memory_event(-1)
-        elif self.screen == "hitl" and self.has_context_ide() and key == "e":
-            self.open_context_card_detail_overlay()
+        elif self.screen == "hitl" and self.has_usable_context_ide() and key == "e":
+            if self.active_hitl_focus() == "events":
+                self.load_selected_memory_event_cards(source)
+            else:
+                self.open_context_card_detail_overlay()
         elif self.screen == "hitl" and self.has_read_only_auto_assembly() and key in {"j", "down"}:
             self._move_auto_assembly_row(1)
         elif self.screen == "hitl" and self.has_read_only_auto_assembly() and key in {"k", "up"}:
@@ -1881,6 +1941,9 @@ class TuiState:
         )
 
     def _move_context_card(self, delta: int) -> None:
+        if not self.visible_context_cards():
+            self.status = self._hitl_no_primary_target_status()
+            return
         self.selected_block_index = clamp_index(
             self.selected_block_index + delta,
             len(self.visible_context_cards()),
@@ -1892,12 +1955,30 @@ class TuiState:
             len(self.context_collections()),
         )
         self.selected_block_index = 0
+        self.hitl_focus = "cards" if self.visible_context_cards() else "auto"
 
     def _move_memory_event(self, delta: int) -> None:
+        if not self.memory_events():
+            self.status = self._hitl_no_primary_target_status()
+            return
         self.selected_memory_event_index = clamp_index(
             self.selected_memory_event_index + delta,
             len(self.memory_events()),
         )
+        self.hitl_focus = "events"
+
+    def _move_hitl_primary(self, delta: int) -> None:
+        focus = self.active_hitl_focus()
+        if focus == "cards":
+            self._move_context_card(delta)
+            return
+        if focus == "events":
+            self._move_memory_event(delta)
+            return
+        if focus == "legacy":
+            self._move_block(delta)
+            return
+        self.status = self._hitl_no_primary_target_status()
 
     def _move_auto_assembly_row(self, delta: int) -> None:
         self.selected_auto_assembly_index = clamp_index(
@@ -1935,6 +2016,7 @@ class TuiState:
             self.selected_context_collection_index,
             len(self.context_collections()),
         )
+        self._select_first_non_empty_context_collection()
         self.selected_memory_event_index = clamp_index(
             self.selected_memory_event_index,
             len(self.memory_events()),
@@ -1943,7 +2025,9 @@ class TuiState:
             self.selected_auto_assembly_index,
             len(self.auto_assembly_rows()),
         )
-        hitl_rows = self.visible_context_cards() if self.has_context_ide() else self.hitl_blocks()
+        hitl_rows = (
+            self.visible_context_cards() if self.has_usable_context_ide() else self.hitl_blocks()
+        )
         self.selected_block_index = clamp_index(self.selected_block_index, len(hitl_rows))
         self.selected_inspector_block_index = clamp_index(
             self.selected_inspector_block_index, len(self.inspector_blocks())
@@ -1951,6 +2035,32 @@ class TuiState:
         self.selected_pipeline_node_index = clamp_index(
             self.selected_pipeline_node_index, len(self.pipeline_tree_nodes())
         )
+
+    def _select_first_non_empty_context_collection(self) -> None:
+        if not self.has_context_ide() or self.visible_context_cards():
+            return
+        cards = self.context_cards()
+        if not cards:
+            return
+        collections = self.context_collections()
+        for index, collection in enumerate(collections):
+            collection_id = str(collection.get("collection_id") or "")
+            if any(str(card.get("collection_id") or "") == collection_id for card in cards):
+                self.selected_context_collection_index = index
+                self.selected_block_index = 0
+                return
+
+    def _hitl_no_primary_target_status(self) -> str:
+        context = as_dict(self.snapshot_data.get("hitl_context"))
+        index_state = as_dict(context.get("memory_events_index_state")) or as_dict(
+            context.get("memory_index")
+        )
+        reason = str(index_state.get("reason") or index_state.get("state") or "")
+        if reason:
+            return f"HITL memory unavailable: {reason}"
+        if self.has_context_ide():
+            return "no HITL context item available"
+        return "no HITL block available"
 
     def _apply_context_draft(
         self,

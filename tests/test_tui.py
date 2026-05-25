@@ -1580,6 +1580,7 @@ def test_hitl_context_lazy_loads_selected_memory_event_cards() -> None:
 
     context = state.snapshot_data["hitl_context"]
     assert state.status == "loaded 3 cards from event-demo-tests"
+    assert state.active_hitl_focus() == "cards"
     assert any(
         card.get("card_id") == "fact:demo-replacement-tests" for card in context["available_cards"]
     )
@@ -1605,6 +1606,105 @@ def test_hitl_context_collection_navigation_uses_letter_keys() -> None:
 
     state.dispatch_key("z", source)
     assert state.selected_context_collection()["collection_id"] == "facts"
+
+
+def test_hitl_context_empty_cards_jk_moves_memory_events() -> None:
+    source = DemoDataSource()
+    state = TuiState(demo=True, screen="hitl")
+    state.refresh(source)
+    context = state.snapshot_data["hitl_context"]
+    context["available_cards"] = []
+    context["card_collections"] = [
+        {**collection, "count": 0, "loaded_count": 0, "total_tokens": 0}
+        for collection in context["card_collections"]
+    ]
+    state.selected_context_collection_index = 0
+    state.selected_memory_event_index = 0
+    state._clamp_selection()
+
+    assert state.active_hitl_focus() == "events"
+
+    state.dispatch_key("j", source)
+
+    assert state.selected_memory_event_index == 1
+    assert state.selected_block_index == 0
+
+
+def test_hitl_context_defaults_to_first_non_empty_collection() -> None:
+    state = TuiState(demo=True, screen="hitl")
+    state.refresh(DemoDataSource())
+    context = state.snapshot_data["hitl_context"]
+    summary_cards = [
+        card for card in context["available_cards"] if card.get("collection_id") == "summaries"
+    ]
+    context["available_cards"] = summary_cards
+    for collection in context["card_collections"]:
+        collection["count"] = 1 if collection.get("collection_id") == "summaries" else 0
+        collection["loaded_count"] = 0
+        collection["total_tokens"] = 96 if collection.get("collection_id") == "summaries" else 0
+    state.selected_context_collection_index = 0
+    state.selected_block_index = 0
+
+    state._clamp_selection()
+
+    assert state.selected_context_collection()["collection_id"] == "summaries"
+    assert state.active_hitl_focus() == "cards"
+
+
+def test_hitl_context_without_memory_or_cards_falls_back_to_legacy() -> None:
+    source = DemoDataSource()
+    state = TuiState(demo=True, screen="hitl")
+    state.refresh(source)
+    state.snapshot_data["hitl_review"]["blocks"] = [
+        {"block_id": "block-0", "title": "First legacy block"},
+        {"block_id": "block-1", "title": "Second legacy block"},
+    ]
+    context = state.snapshot_data["hitl_context"]
+    context["available_cards"] = []
+    context["card_collections"] = []
+    context["memory_events"] = []
+    context["memory_events_index_state"] = {
+        "state": "indexing",
+        "reason": "memory_events_missing",
+    }
+    state._clamp_selection()
+
+    rendered = _render_text(state, 140, 40)
+
+    assert state.has_usable_context_ide() is False
+    assert "hitl assembly editor" in rendered
+    state.dispatch_key("j", source)
+    assert state.selected_block_index == 1
+
+
+def test_hitl_memory_event_browser_pages_selected_event() -> None:
+    state = TuiState(demo=True, screen="hitl")
+    state.refresh(DemoDataSource())
+    context = state.snapshot_data["hitl_context"]
+    context["available_cards"] = []
+    context["card_collections"] = []
+    context["memory_events"] = [
+        {
+            "event_id": f"event-page-{index:02d}",
+            "summary": f"Paged event {index}",
+            "turn_count": 1,
+            "fact_count": 0,
+            "tool_count": 0,
+            "source_span_count": 0,
+            "index_state": "ready",
+            "cards_loaded": False,
+            "loaded_card_count": 0,
+        }
+        for index in range(7)
+    ]
+    state.selected_memory_event_index = 5
+    state._clamp_selection()
+
+    rendered = _render_text(state, 140, 44)
+
+    assert "page 2/2" in rendered
+    assert "event-page-05" in rendered
+    assert "event-page-00" not in rendered
 
 
 def test_hitl_fact_cards_page_by_five_and_show_full_detail() -> None:
