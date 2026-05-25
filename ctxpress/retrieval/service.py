@@ -3,21 +3,31 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 from ctxpress.assembly.projection import CardProjectionService
-from ctxpress.config import MemoryRetrievalConfig
+from ctxpress.config import MemoryRelationConfig, MemoryRetrievalConfig
 from ctxpress.memory.embeddings import (
     EmbeddingProvider,
     cosine_similarity,
     make_embedding_record,
     text_sha256,
 )
-from ctxpress.memory.models import BoundaryAnchor, EmbeddingRecord, EventSummary, MemoryEvent
+from ctxpress.memory.models import (
+    BoundaryAnchor,
+    EmbeddingRecord,
+    EventSummary,
+    FactRevision,
+    MemoryEvent,
+    MemoryEventRelation,
+)
 from ctxpress.retrieval.models import (
     AnchorHit,
     CandidateSet,
+    FactResolutionHit,
+    RelationExpansionHit,
     RetrievalTrace,
     RetrievedMemoryEvent,
 )
@@ -41,11 +51,13 @@ class MemoryRetrievalService:
         store,
         embedding_provider: EmbeddingProvider,
         config: MemoryRetrievalConfig | None = None,
+        relation_config: MemoryRelationConfig | None = None,
         clock=None,
     ) -> None:
         self.store = store
         self.embedding_provider = embedding_provider
         self.config = config or MemoryRetrievalConfig()
+        self.relation_config = relation_config or MemoryRelationConfig()
         self.card_projector = CardProjectionService(store)
         self._clock = clock
 
@@ -93,7 +105,12 @@ class MemoryRetrievalService:
             scores = self._summary_scan(query_record.vector, events)
             fallback_reason = "anchor_index_missing_summary_scan" if scores else "retrieval_index_missing"
 
-        retrieved = self._rank_scores(scores)
+        direct_retrieved = self._rank_scores(scores)
+        retrieved, relation_expansions = self._expand_related_events(
+            direct_retrieved,
+            events,
+        )
+        fact_resolutions = self._fact_resolution_trace(retrieved)
         retrieved_turns = ()
         if self.config.turn_rerank_enabled or open_turn_seeds:
             from ctxpress.retrieval.turn_rerank import rerank_turns
@@ -116,6 +133,8 @@ class MemoryRetrievalService:
             anchor_hits=tuple(anchor_hits),
             event_scores=tuple(retrieved),
             turn_scores=tuple(retrieved_turns),
+            relation_expansions=tuple(relation_expansions),
+            fact_resolutions=tuple(fact_resolutions),
             fallback_reason=fallback_reason,
         )
         candidate_set = CandidateSet(
@@ -132,6 +151,9 @@ class MemoryRetrievalService:
                 "conversation_id": conversation_id,
                 "turn_rerank_enabled": self.config.turn_rerank_enabled,
                 "closed_event_retrieval": True,
+                "relation_expansion_enabled": self.relation_config.enabled,
+                "relation_expansion_count": len(relation_expansions),
+                "fact_resolution_count": len(fact_resolutions),
                 "open_event_turn_candidates": len(open_turn_seeds),
                 "protected_turn_ids": list(str(turn_id) for turn_id in protected_turn_ids),
             },
@@ -278,6 +300,150 @@ class MemoryRetrievalService:
                 )
             )
         return retrieved
+
+    def _expand_related_events(
+        self,
+        direct_events: Sequence[RetrievedMemoryEvent],
+        eligible_events: Sequence[MemoryEvent],
+    ) -> tuple[list[RetrievedMemoryEvent], list[RelationExpansionHit]]:
+        if (
+            not self.relation_config.enabled
+            or not direct_events
+            or self.relation_config.max_total_related_events <= 0
+            or not hasattr(self.store, "list_memory_event_relations")
+        ):
+            return list(direct_events), []
+        event_by_id = {event.event_id: event for event in eligible_events}
+        rows: dict[str, RetrievedMemoryEvent] = {event.event_id: event for event in direct_events}
+        expansions: list[RelationExpansionHit] = []
+        related_count = 0
+        for seed in direct_events:
+            if related_count >= self.relation_config.max_total_related_events:
+                break
+            relations = self._relations_for_seed(seed.event_id)
+            per_seed = 0
+            for relation in relations:
+                if per_seed >= self.relation_config.max_related_events_per_seed:
+                    break
+                if related_count >= self.relation_config.max_total_related_events:
+                    break
+                related_event_id = (
+                    relation.target_event_id
+                    if relation.source_event_id == seed.event_id
+                    else relation.source_event_id
+                )
+                if related_event_id not in event_by_id or related_event_id == seed.event_id:
+                    continue
+                weight = _relation_type_weight(relation.relation_type)
+                if weight <= 0.0:
+                    continue
+                propagated = max(
+                    0.0,
+                    seed.event_score
+                    * max(0.0, relation.confidence)
+                    * weight,
+                )
+                if propagated <= 0.0:
+                    continue
+                expansions.append(
+                    RelationExpansionHit(
+                        relation_id=relation.relation_id,
+                        seed_event_id=seed.event_id,
+                        related_event_id=related_event_id,
+                        relation_type=relation.relation_type,
+                        relation_confidence=relation.confidence,
+                        propagated_score=propagated,
+                    )
+                )
+                existing = rows.get(related_event_id)
+                if existing is None or propagated > existing.event_score:
+                    rows[related_event_id] = RetrievedMemoryEvent(
+                        event_id=related_event_id,
+                        rank=0,
+                        event_score=propagated,
+                        score_boundary=0.0,
+                        score_summary=0.0,
+                        generating_anchor_ids=(),
+                        expansion_distance=seed.expansion_distance,
+                        retrieval_origin="relation_expansion",
+                        relation_id=relation.relation_id,
+                        related_from_event_id=seed.event_id,
+                        relation_type=relation.relation_type,
+                        relation_confidence=relation.confidence,
+                    )
+                per_seed += 1
+                related_count += 1
+        ranked = sorted(
+            rows.values(),
+            key=lambda event: (
+                -event.event_score,
+                0 if event.retrieval_origin == "direct" else 1,
+                event.expansion_distance,
+                event_by_id.get(event.event_id).event_index if event.event_id in event_by_id else 0,
+                event.event_id,
+            ),
+        )
+        limit = self.config.event_top_k + self.relation_config.max_total_related_events
+        ranked = [
+            dataclasses.replace(event, rank=rank)
+            for rank, event in enumerate(ranked[:limit], start=1)
+        ]
+        return ranked, expansions
+
+    def _relations_for_seed(self, event_id: str) -> list[MemoryEventRelation]:
+        relations = []
+        for relation in (
+            self.store.list_memory_event_relations(source_event_id=event_id, status="verified")
+            or []
+        ):
+            if isinstance(relation, MemoryEventRelation) and relation.relation_type != "unrelated":
+                relations.append(relation)
+        for relation in (
+            self.store.list_memory_event_relations(target_event_id=event_id, status="verified")
+            or []
+        ):
+            if isinstance(relation, MemoryEventRelation) and relation.relation_type != "unrelated":
+                relations.append(relation)
+        relations.sort(
+            key=lambda relation: (
+                -relation.confidence,
+                -relation.relation_score,
+                relation.relation_id,
+            )
+        )
+        return relations
+
+    def _fact_resolution_trace(
+        self,
+        retrieved_events: Sequence[RetrievedMemoryEvent],
+    ) -> list[FactResolutionHit]:
+        if not hasattr(self.store, "list_fact_revisions"):
+            return []
+        relation_ids = {
+            event.relation_id
+            for event in retrieved_events
+            if getattr(event, "relation_id", None)
+        }
+        hits: dict[str, FactResolutionHit] = {}
+        for relation_id in relation_ids:
+            if relation_id is None:
+                continue
+            for revision in self.store.list_fact_revisions(
+                relation_id=relation_id,
+                status="active",
+            ) or ():
+                if not isinstance(revision, FactRevision):
+                    continue
+                hits[revision.revision_id] = FactResolutionHit(
+                    revision_id=revision.revision_id,
+                    relation_id=revision.relation_id,
+                    old_fact_id=revision.old_fact_id,
+                    new_fact_id=revision.new_fact_id,
+                    operation=revision.operation,
+                    status=revision.status,
+                    confidence=revision.confidence,
+                )
+        return sorted(hits.values(), key=lambda hit: hit.revision_id)
 
     def _summary_score(self, query_vector: Sequence[float], event: MemoryEvent) -> float:
         summary = self._summary_for_event(event)
@@ -443,6 +609,19 @@ def _turn_is_closed(turn) -> bool:
 
 def _similarity(left: Sequence[float], right: Sequence[float]) -> float:
     return max(0.0, cosine_similarity(left, right))
+
+
+def _relation_type_weight(relation_type: str) -> float:
+    return {
+        "preference_update": 1.00,
+        "fact_correction": 1.00,
+        "fact_refinement": 0.95,
+        "conflict": 0.90,
+        "same_topic_continuation": 0.85,
+        "background_context": 0.65,
+        "duplicate": 0.30,
+        "unrelated": 0.0,
+    }.get(str(relation_type), 0.50)
 
 
 def query_text_hash(text: str) -> str:

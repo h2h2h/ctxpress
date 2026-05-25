@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from ctxpress.config import MemorySegmentationConfig
+from ctxpress.config import MemoryRelationConfig, MemorySegmentationConfig
 from ctxpress.memory.canonical_turns import canonical_turn_content_hash
 from ctxpress.memory.embeddings import HashingEmbeddingProvider
 from ctxpress.memory.llm import MemoryLLMProviderResponseError
@@ -754,6 +754,127 @@ async def test_open_event_closure_forces_final_summary_and_boundary_anchor(
     assert _summary_call_count(llm) == 3
     assert events[0].boundary_anchor_id is not None
     assert store.get_boundary_anchor(events[0].boundary_anchor_id) is not None
+
+
+@pytest.mark.asyncio
+async def test_stable_closed_event_is_preserved_when_tail_changes(
+    store: SqliteStore,
+) -> None:
+    llm = FakeMemoryLLM()
+    turn1 = CanonicalTurn(
+        turn_id="turn-1",
+        session_id="sess-stable",
+        turn_index=0,
+        timestamp=1.0,
+        request_id="req-1",
+        user_text="先熟悉 ctxpress 项目，之后我们讨论重构计划",
+        assistant_text="我阅读了项目结构和关键模块。",
+        content_hash="hash-turn-1",
+    )
+    turn2 = CanonicalTurn(
+        turn_id="turn-2",
+        session_id="sess-stable",
+        turn_index=1,
+        timestamp=2.0,
+        request_id="req-2",
+        user_text="without HITL 时 Assembly 怎么决定放什么？",
+        assistant_text="讨论了 retrieval 后按预算贪心组装上下文。",
+        content_hash="hash-turn-2",
+    )
+    store.write_canonical_turn(turn1)
+    store.write_canonical_turn(turn2)
+    builder = MemoryEventBuilder(
+        store=store,
+        embedding_provider=HashingEmbeddingProvider(dim=32),
+        llm_provider=llm,
+        segmentation=MemorySegmentationConfig(boundary_threshold=0.75),
+        relations=MemoryRelationConfig(enabled=False),
+        clock=lambda: 10.0,
+    )
+
+    await builder.process_session("sess-stable")
+    first_event = store.list_memory_events("sess-stable")[0]
+    assert first_event.status == "closed"
+    assert store.list_memory_event_turn_ids(first_event.event_id) == ("turn-1",)
+
+    store.write_canonical_turn(
+        CanonicalTurn(
+            turn_id="turn-3",
+            session_id="sess-stable",
+            turn_index=2,
+            timestamp=3.0,
+            request_id="req-3",
+            user_text="继续讨论 Assembly 细节",
+            assistant_text="继续保留在 tail event 中。",
+            content_hash="hash-turn-3",
+        )
+    )
+    stable_builder = MemoryEventBuilder(
+        store=store,
+        embedding_provider=HashingEmbeddingProvider(dim=32),
+        llm_provider=llm,
+        segmentation=MemorySegmentationConfig(boundary_threshold=1.0),
+        relations=MemoryRelationConfig(enabled=False),
+        clock=lambda: 11.0,
+    )
+
+    result = await stable_builder.process_session("sess-stable")
+
+    events = store.list_memory_events("sess-stable")
+    assert events[0].event_id == first_event.event_id
+    assert events[0].created_at == first_event.created_at
+    assert events[0].status == "closed"
+    assert store.list_memory_event_turn_ids(events[0].event_id) == ("turn-1",)
+    assert store.list_memory_event_turn_ids(events[1].event_id) == ("turn-2", "turn-3")
+    assert [event.event_id for event in result.events] == [event.event_id for event in events]
+
+
+@pytest.mark.asyncio
+async def test_closed_event_relation_is_written_when_later_event_closes(
+    store: SqliteStore,
+) -> None:
+    llm = FakeMemoryLLM()
+    for index, user_text in enumerate(
+        (
+            "先熟悉 ctxpress 项目，之后我们讨论重构计划",
+            "without HITL 时 Assembly 怎么决定放什么、放多深、放哪里？",
+            "再切到另一个 MemoryEvent 话题",
+        ),
+        start=1,
+    ):
+        store.write_canonical_turn(
+            CanonicalTurn(
+                turn_id=f"turn-{index}",
+                session_id="sess-relation",
+                turn_index=index - 1,
+                timestamp=float(index),
+                request_id=f"req-{index}",
+                user_text=user_text,
+                assistant_text=f"answer {index}",
+                content_hash=f"hash-turn-{index}",
+            )
+        )
+    builder = MemoryEventBuilder(
+        store=store,
+        embedding_provider=HashingEmbeddingProvider(dim=32),
+        llm_provider=llm,
+        segmentation=MemorySegmentationConfig(mi_quantile=1.0, boundary_threshold=0.75),
+        relations=MemoryRelationConfig(
+            enabled=True,
+            weak_threshold=0.0,
+            llm_threshold=0.0,
+            auto_apply_threshold=1.0,
+        ),
+        clock=lambda: 10.0,
+    )
+
+    await builder.process_session("sess-relation")
+
+    relations = store.list_memory_event_relations(session_id="sess-relation")
+    assert len(relations) == 1
+    assert relations[0].status == "verified"
+    assert relations[0].source_event_id == store.list_memory_events("sess-relation")[1].event_id
+    assert relations[0].target_event_id == store.list_memory_events("sess-relation")[0].event_id
 
 
 @pytest.mark.asyncio

@@ -99,8 +99,8 @@ def store(db_path: Path) -> SqliteStore:
     s.close()
 
 
-def test_fresh_db_creates_v9_schema(store: SqliteStore, db_path: Path) -> None:
-    assert store.user_version() == 9
+def test_fresh_db_creates_v10_schema(store: SqliteStore, db_path: Path) -> None:
+    assert store.user_version() == 10
     assert store.journal_mode().lower() == "wal"
     count = store._conn.execute(
         "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN "
@@ -111,10 +111,10 @@ def test_fresh_db_creates_v9_schema(store: SqliteStore, db_path: Path) -> None:
         "'semantic_candidates','semantic_blocks','saved_recipes','staged_plans','semantic_units',"
         "'turn_topic_signals','memory_events','memory_event_turns','boundary_candidates',"
         "'boundary_decisions','boundary_anchors','event_summaries','raw_event_context_refs',"
-        "'embedding_records','forwarded_payloads')"
+        "'embedding_records','forwarded_payloads','memory_event_relations','fact_revisions')"
     ).fetchone()[0]
-    assert count == 34
-    vrow = store._conn.execute("SELECT version FROM _schema_version WHERE version = 9").fetchone()
+    assert count == 36
+    vrow = store._conn.execute("SELECT version FROM _schema_version WHERE version = 10").fetchone()
     assert vrow is not None
 
 
@@ -225,7 +225,7 @@ def test_fresh_db_segment_tables_exist(store: SqliteStore) -> None:
     assert pk_cols == ["segment_id", "atom_id"]
 
 
-def test_v1_db_migrates_to_v9(db_path: Path) -> None:
+def test_v1_db_migrates_to_v10(db_path: Path) -> None:
     import sqlite3
 
     conn = sqlite3.connect(str(db_path))
@@ -255,7 +255,7 @@ def test_v1_db_migrates_to_v9(db_path: Path) -> None:
     conn.close()
 
     s = SqliteStore(db_path)
-    assert s.user_version() == 9
+    assert s.user_version() == 10
 
     event_count = s._conn.execute("SELECT count(*) FROM events").fetchone()[0]
     assert event_count == 1
@@ -272,12 +272,12 @@ def test_v1_db_migrates_to_v9(db_path: Path) -> None:
     feedback_cols = s._conn.execute("PRAGMA table_info(feedback_events)").fetchall()
     assert len(feedback_cols) > 0, "feedback_events table not created during migration"
 
-    vrow = s._conn.execute("SELECT version FROM _schema_version WHERE version = 9").fetchone()
+    vrow = s._conn.execute("SELECT version FROM _schema_version WHERE version = 10").fetchone()
     assert vrow is not None
     s.close()
 
 
-def test_v2_db_migrates_to_v9_preserves_recipes(db_path: Path) -> None:
+def test_v2_db_migrates_to_v10_preserves_recipes(db_path: Path) -> None:
     import sqlite3
 
     conn = sqlite3.connect(str(db_path))
@@ -315,7 +315,7 @@ def test_v2_db_migrates_to_v9_preserves_recipes(db_path: Path) -> None:
     conn.close()
 
     s = SqliteStore(db_path)
-    assert s.user_version() == 9
+    assert s.user_version() == 10
     recipe_count = s._conn.execute("SELECT count(*) FROM recipes").fetchone()[0]
     assert recipe_count == 1
     summary_cols = s._conn.execute("PRAGMA table_info(summary_cache)").fetchall()
@@ -366,7 +366,7 @@ def test_existing_v3_db_backfills_architecture_contract_tables(db_path: Path) ->
     conn.close()
 
     s = SqliteStore(db_path)
-    assert s.user_version() == 9
+    assert s.user_version() == 10
     assert s._conn.execute("PRAGMA table_info(segments)").fetchall()
     assert s._conn.execute("PRAGMA table_info(segment_atoms)").fetchall()
     assert s._conn.execute("PRAGMA table_info(source_refs)").fetchall()
@@ -390,7 +390,7 @@ def test_existing_v4_db_backfills_m6_feedback_tables(db_path: Path) -> None:
     conn.close()
 
     s = SqliteStore(db_path)
-    assert s.user_version() == 9
+    assert s.user_version() == 10
     assert s._conn.execute("PRAGMA table_info(feedback_events)").fetchall()
     assert s._conn.execute("PRAGMA table_info(summary_artifacts)").fetchall()
     assert s._conn.execute("PRAGMA table_info(semantic_candidates)").fetchall()
@@ -428,7 +428,7 @@ def test_existing_v6_db_backfills_memory_event_tables(db_path: Path) -> None:
     conn.close()
 
     s = SqliteStore(db_path)
-    assert s.user_version() == 9
+    assert s.user_version() == 10
     assert s._conn.execute("PRAGMA table_info(memory_events)").fetchall()
     canonical_cols = {row[1] for row in s._conn.execute("PRAGMA table_info(canonical_turns)")}
     assert "request_id" in canonical_cols

@@ -36,7 +36,7 @@ from ctxpress.store.memory import MemoryStore
 
 _log = logging.getLogger(__name__)
 
-_CURRENT_VERSION = 9
+_CURRENT_VERSION = 10
 _JSON_RECORD_COLUMNS = {
     "assembly_plans": "plan_json",
     "materialized_payloads": "metadata_json",
@@ -646,6 +646,59 @@ CREATE INDEX IF NOT EXISTS idx_forwarded_payloads_created_at
     ON forwarded_payloads(created_at);
 """
 
+_SCHEMA_V10_MIGRATION = """\
+CREATE TABLE IF NOT EXISTS memory_event_relations (
+    relation_id              TEXT PRIMARY KEY,
+    source_event_id          TEXT NOT NULL,
+    target_event_id          TEXT NOT NULL,
+    session_id               TEXT NOT NULL,
+    conversation_id          TEXT,
+    relation_type            TEXT NOT NULL,
+    direction                TEXT NOT NULL,
+    relation_score           REAL NOT NULL,
+    summary_similarity       REAL NOT NULL,
+    tag_overlap_score        REAL NOT NULL,
+    structured_overlap_score REAL NOT NULL,
+    confidence               REAL NOT NULL,
+    status                   TEXT NOT NULL,
+    rationale                TEXT NOT NULL,
+    model                    TEXT NOT NULL,
+    prompt_version           TEXT NOT NULL,
+    created_at               REAL NOT NULL,
+    updated_at               REAL NOT NULL,
+    FOREIGN KEY (source_event_id) REFERENCES memory_events(event_id),
+    FOREIGN KEY (target_event_id) REFERENCES memory_events(event_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_memory_event_relations_source
+    ON memory_event_relations(source_event_id, status);
+CREATE INDEX IF NOT EXISTS idx_memory_event_relations_target
+    ON memory_event_relations(target_event_id, status);
+CREATE INDEX IF NOT EXISTS idx_memory_event_relations_session
+    ON memory_event_relations(session_id, status, updated_at);
+
+CREATE TABLE IF NOT EXISTS fact_revisions (
+    revision_id  TEXT PRIMARY KEY,
+    relation_id  TEXT NOT NULL,
+    old_fact_id  TEXT,
+    new_fact_id  TEXT,
+    operation    TEXT NOT NULL,
+    confidence   REAL NOT NULL,
+    status       TEXT NOT NULL,
+    rationale    TEXT NOT NULL,
+    created_at   REAL NOT NULL,
+    updated_at   REAL NOT NULL,
+    FOREIGN KEY (relation_id) REFERENCES memory_event_relations(relation_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_fact_revisions_relation
+    ON fact_revisions(relation_id, status);
+CREATE INDEX IF NOT EXISTS idx_fact_revisions_old
+    ON fact_revisions(old_fact_id, status);
+CREATE INDEX IF NOT EXISTS idx_fact_revisions_new
+    ON fact_revisions(new_fact_id, status);
+"""
+
 _SECRET_HEADERS = frozenset({"authorization", "x-api-key", "anthropic-api-key", "api-key"})
 
 _KEY_PATTERNS = (
@@ -734,6 +787,12 @@ def _ensure_forwarded_payload_schema_v9(conn: sqlite3.Connection) -> None:
     conn.executescript(_SCHEMA_V9_MIGRATION)
 
 
+def _ensure_relation_schema_v10(conn: sqlite3.Connection) -> None:
+    """Create relation-aware memory evolution tables."""
+
+    conn.executescript(_SCHEMA_V10_MIGRATION)
+
+
 class SqliteStore:
     def __init__(
         self,
@@ -819,6 +878,16 @@ class SqliteStore:
             )
             self._conn.execute(
                 f"DELETE FROM boundary_candidates WHERE session_id IN ({placeholders})",
+                session_ids,
+            )
+            self._conn.execute(
+                "DELETE FROM fact_revisions WHERE relation_id IN ("
+                f"SELECT relation_id FROM memory_event_relations WHERE session_id IN ({placeholders})"
+                ")",
+                session_ids,
+            )
+            self._conn.execute(
+                f"DELETE FROM memory_event_relations WHERE session_id IN ({placeholders})",
                 session_ids,
             )
             self._conn.execute(
@@ -2604,6 +2673,148 @@ class SqliteStore:
             ).fetchone()
         return _raw_event_context_ref_from_row(row) if row else None
 
+    def write_memory_event_relation(self, relation) -> None:
+        from ctxpress.memory.models import MemoryEventRelation
+
+        if not isinstance(relation, MemoryEventRelation):
+            return
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO memory_event_relations "
+                "(relation_id, source_event_id, target_event_id, session_id, conversation_id, "
+                "relation_type, direction, relation_score, summary_similarity, "
+                "tag_overlap_score, structured_overlap_score, confidence, status, rationale, "
+                "model, prompt_version, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    relation.relation_id,
+                    relation.source_event_id,
+                    relation.target_event_id,
+                    relation.session_id,
+                    relation.conversation_id,
+                    relation.relation_type,
+                    relation.direction,
+                    relation.relation_score,
+                    relation.summary_similarity,
+                    relation.tag_overlap_score,
+                    relation.structured_overlap_score,
+                    relation.confidence,
+                    relation.status,
+                    relation.rationale,
+                    relation.model,
+                    relation.prompt_version,
+                    relation.created_at,
+                    relation.updated_at,
+                ),
+            )
+            self._conn.commit()
+
+    def get_memory_event_relation(self, relation_id: str):
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT relation_id, source_event_id, target_event_id, session_id, "
+                "conversation_id, relation_type, direction, relation_score, "
+                "summary_similarity, tag_overlap_score, structured_overlap_score, "
+                "confidence, status, rationale, model, prompt_version, created_at, updated_at "
+                "FROM memory_event_relations WHERE relation_id = ?",
+                (relation_id,),
+            ).fetchone()
+        return _memory_event_relation_from_row(row) if row else None
+
+    def list_memory_event_relations(
+        self,
+        *,
+        session_id: str | None = None,
+        source_event_id: str | None = None,
+        target_event_id: str | None = None,
+        status: str | None = None,
+    ) -> list:
+        query = (
+            "SELECT relation_id, source_event_id, target_event_id, session_id, "
+            "conversation_id, relation_type, direction, relation_score, summary_similarity, "
+            "tag_overlap_score, structured_overlap_score, confidence, status, rationale, "
+            "model, prompt_version, created_at, updated_at FROM memory_event_relations"
+        )
+        clauses = []
+        params: list[object] = []
+        if session_id is not None:
+            clauses.append("session_id = ?")
+            params.append(session_id)
+        if source_event_id is not None:
+            clauses.append("source_event_id = ?")
+            params.append(source_event_id)
+        if target_event_id is not None:
+            clauses.append("target_event_id = ?")
+            params.append(target_event_id)
+        if status is not None:
+            clauses.append("status = ?")
+            params.append(status)
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
+        query += " ORDER BY relation_score DESC, updated_at DESC, relation_id ASC"
+        with self._lock:
+            rows = self._conn.execute(query, params).fetchall()
+        return [_memory_event_relation_from_row(row) for row in rows]
+
+    def write_fact_revision(self, revision) -> None:
+        from ctxpress.memory.models import FactRevision
+
+        if not isinstance(revision, FactRevision):
+            return
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO fact_revisions "
+                "(revision_id, relation_id, old_fact_id, new_fact_id, operation, "
+                "confidence, status, rationale, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    revision.revision_id,
+                    revision.relation_id,
+                    revision.old_fact_id,
+                    revision.new_fact_id,
+                    revision.operation,
+                    revision.confidence,
+                    revision.status,
+                    revision.rationale,
+                    revision.created_at,
+                    revision.updated_at,
+                ),
+            )
+            self._conn.commit()
+
+    def list_fact_revisions(
+        self,
+        *,
+        relation_id: str | None = None,
+        old_fact_id: str | None = None,
+        new_fact_id: str | None = None,
+        status: str | None = None,
+    ) -> list:
+        query = (
+            "SELECT revision_id, relation_id, old_fact_id, new_fact_id, operation, "
+            "confidence, status, rationale, created_at, updated_at FROM fact_revisions"
+        )
+        clauses = []
+        params: list[object] = []
+        if relation_id is not None:
+            clauses.append("relation_id = ?")
+            params.append(relation_id)
+        if old_fact_id is not None:
+            clauses.append("old_fact_id = ?")
+            params.append(old_fact_id)
+        if new_fact_id is not None:
+            clauses.append("new_fact_id = ?")
+            params.append(new_fact_id)
+        if status is not None:
+            clauses.append("status = ?")
+            params.append(status)
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
+        query += " ORDER BY updated_at DESC, created_at DESC, revision_id ASC"
+        with self._lock:
+            rows = self._conn.execute(query, params).fetchall()
+        return [_fact_revision_from_row(row) for row in rows]
+
     def journal_mode(self) -> str:
         with self._lock:
             return self._conn.execute("PRAGMA journal_mode").fetchone()[0]
@@ -2633,10 +2844,12 @@ class SqliteStore:
             conn.executescript(_SCHEMA_V7_MIGRATION)
             conn.executescript(_SCHEMA_V8_MIGRATION)
             conn.executescript(_SCHEMA_V9_MIGRATION)
+            conn.executescript(_SCHEMA_V10_MIGRATION)
             _ensure_segment_schema_v6(conn)
             _ensure_memory_schema_v7(conn)
             _ensure_embedding_schema_v8(conn)
             _ensure_forwarded_payload_schema_v9(conn)
+            _ensure_relation_schema_v10(conn)
             conn.execute(
                 "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
                 (_CURRENT_VERSION, _now()),
@@ -2652,10 +2865,12 @@ class SqliteStore:
             conn.executescript(_SCHEMA_V7_MIGRATION)
             conn.executescript(_SCHEMA_V8_MIGRATION)
             conn.executescript(_SCHEMA_V9_MIGRATION)
+            conn.executescript(_SCHEMA_V10_MIGRATION)
             _ensure_segment_schema_v6(conn)
             _ensure_memory_schema_v7(conn)
             _ensure_embedding_schema_v8(conn)
             _ensure_forwarded_payload_schema_v9(conn)
+            _ensure_relation_schema_v10(conn)
             conn.execute(
                 "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
                 (_CURRENT_VERSION, _now()),
@@ -2670,10 +2885,12 @@ class SqliteStore:
             conn.executescript(_SCHEMA_V7_MIGRATION)
             conn.executescript(_SCHEMA_V8_MIGRATION)
             conn.executescript(_SCHEMA_V9_MIGRATION)
+            conn.executescript(_SCHEMA_V10_MIGRATION)
             _ensure_segment_schema_v6(conn)
             _ensure_memory_schema_v7(conn)
             _ensure_embedding_schema_v8(conn)
             _ensure_forwarded_payload_schema_v9(conn)
+            _ensure_relation_schema_v10(conn)
             conn.execute(
                 "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
                 (_CURRENT_VERSION, _now()),
@@ -2685,10 +2902,12 @@ class SqliteStore:
             conn.executescript(_SCHEMA_V7_MIGRATION)
             conn.executescript(_SCHEMA_V8_MIGRATION)
             conn.executescript(_SCHEMA_V9_MIGRATION)
+            conn.executescript(_SCHEMA_V10_MIGRATION)
             _ensure_segment_schema_v6(conn)
             _ensure_memory_schema_v7(conn)
             _ensure_embedding_schema_v8(conn)
             _ensure_forwarded_payload_schema_v9(conn)
+            _ensure_relation_schema_v10(conn)
             conn.execute(
                 "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
                 (_CURRENT_VERSION, _now()),
@@ -2699,10 +2918,12 @@ class SqliteStore:
             conn.executescript(_SCHEMA_V7_MIGRATION)
             conn.executescript(_SCHEMA_V8_MIGRATION)
             conn.executescript(_SCHEMA_V9_MIGRATION)
+            conn.executescript(_SCHEMA_V10_MIGRATION)
             _ensure_segment_schema_v6(conn)
             _ensure_memory_schema_v7(conn)
             _ensure_embedding_schema_v8(conn)
             _ensure_forwarded_payload_schema_v9(conn)
+            _ensure_relation_schema_v10(conn)
             conn.execute(
                 "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
                 (_CURRENT_VERSION, _now()),
@@ -2712,10 +2933,12 @@ class SqliteStore:
         elif version == 7:
             conn.executescript(_SCHEMA_V8_MIGRATION)
             conn.executescript(_SCHEMA_V9_MIGRATION)
+            conn.executescript(_SCHEMA_V10_MIGRATION)
             _ensure_segment_schema_v6(conn)
             _ensure_memory_schema_v7(conn)
             _ensure_embedding_schema_v8(conn)
             _ensure_forwarded_payload_schema_v9(conn)
+            _ensure_relation_schema_v10(conn)
             conn.execute(
                 "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
                 (_CURRENT_VERSION, _now()),
@@ -2724,10 +2947,25 @@ class SqliteStore:
             conn.commit()
         elif version == 8:
             conn.executescript(_SCHEMA_V9_MIGRATION)
+            conn.executescript(_SCHEMA_V10_MIGRATION)
             _ensure_segment_schema_v6(conn)
             _ensure_memory_schema_v7(conn)
             _ensure_embedding_schema_v8(conn)
             _ensure_forwarded_payload_schema_v9(conn)
+            _ensure_relation_schema_v10(conn)
+            conn.execute(
+                "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
+                (_CURRENT_VERSION, _now()),
+            )
+            conn.execute(f"PRAGMA user_version = {_CURRENT_VERSION}")
+            conn.commit()
+        elif version == 9:
+            conn.executescript(_SCHEMA_V10_MIGRATION)
+            _ensure_segment_schema_v6(conn)
+            _ensure_memory_schema_v7(conn)
+            _ensure_embedding_schema_v8(conn)
+            _ensure_forwarded_payload_schema_v9(conn)
+            _ensure_relation_schema_v10(conn)
             conn.execute(
                 "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
                 (_CURRENT_VERSION, _now()),
@@ -2742,10 +2980,12 @@ class SqliteStore:
             conn.executescript(_SCHEMA_V7_MIGRATION)
             conn.executescript(_SCHEMA_V8_MIGRATION)
             conn.executescript(_SCHEMA_V9_MIGRATION)
+            conn.executescript(_SCHEMA_V10_MIGRATION)
             _ensure_segment_schema_v6(conn)
             _ensure_memory_schema_v7(conn)
             _ensure_embedding_schema_v8(conn)
             _ensure_forwarded_payload_schema_v9(conn)
+            _ensure_relation_schema_v10(conn)
             conn.commit()
         elif version < _CURRENT_VERSION:
             raise RuntimeError(
@@ -3469,6 +3709,57 @@ class WriteAheadStore:
     def get_raw_event_context_ref(self, raw_context_ref_id: str):
         return self._sqlite.get_raw_event_context_ref(raw_context_ref_id)
 
+    def write_memory_event_relation(self, relation) -> None:
+        try:
+            self._sqlite.write_memory_event_relation(relation)
+        except Exception:
+            _log.exception(
+                "sqlite write_memory_event_relation failed for %s",
+                getattr(relation, "relation_id", "?"),
+            )
+
+    def get_memory_event_relation(self, relation_id: str):
+        return self._sqlite.get_memory_event_relation(relation_id)
+
+    def list_memory_event_relations(
+        self,
+        *,
+        session_id: str | None = None,
+        source_event_id: str | None = None,
+        target_event_id: str | None = None,
+        status: str | None = None,
+    ) -> list:
+        return self._sqlite.list_memory_event_relations(
+            session_id=session_id,
+            source_event_id=source_event_id,
+            target_event_id=target_event_id,
+            status=status,
+        )
+
+    def write_fact_revision(self, revision) -> None:
+        try:
+            self._sqlite.write_fact_revision(revision)
+        except Exception:
+            _log.exception(
+                "sqlite write_fact_revision failed for %s",
+                getattr(revision, "revision_id", "?"),
+            )
+
+    def list_fact_revisions(
+        self,
+        *,
+        relation_id: str | None = None,
+        old_fact_id: str | None = None,
+        new_fact_id: str | None = None,
+        status: str | None = None,
+    ) -> list:
+        return self._sqlite.list_fact_revisions(
+            relation_id=relation_id,
+            old_fact_id=old_fact_id,
+            new_fact_id=new_fact_id,
+            status=status,
+        )
+
     def clear(self) -> None:
         self._mem.clear()
 
@@ -3814,6 +4105,48 @@ def _raw_event_context_ref_from_row(row):
         atom_ids=_json_list(row[4]),
         payload_refs=_json_list(row[5]),
         created_at=row[6],
+    )
+
+
+def _memory_event_relation_from_row(row):
+    from ctxpress.memory.models import MemoryEventRelation
+
+    return MemoryEventRelation(
+        relation_id=row[0],
+        source_event_id=row[1],
+        target_event_id=row[2],
+        session_id=row[3],
+        conversation_id=row[4],
+        relation_type=row[5],
+        direction=row[6],
+        relation_score=float(row[7]),
+        summary_similarity=float(row[8]),
+        tag_overlap_score=float(row[9]),
+        structured_overlap_score=float(row[10]),
+        confidence=float(row[11]),
+        status=row[12],
+        rationale=row[13],
+        model=row[14],
+        prompt_version=row[15],
+        created_at=row[16],
+        updated_at=row[17],
+    )
+
+
+def _fact_revision_from_row(row):
+    from ctxpress.memory.models import FactRevision
+
+    return FactRevision(
+        revision_id=row[0],
+        relation_id=row[1],
+        old_fact_id=row[2],
+        new_fact_id=row[3],
+        operation=row[4],
+        confidence=float(row[5]),
+        status=row[6],
+        rationale=row[7],
+        created_at=row[8],
+        updated_at=row[9],
     )
 
 

@@ -1,9 +1,15 @@
 from __future__ import annotations
 
+import asyncio
+import sys
+import time
+import types
+
 import pytest
 
 from ctxpress.memory.embeddings import (
     HashingEmbeddingProvider,
+    SentenceTransformersEmbeddingProvider,
     cosine_similarity,
     gaussian_mutual_information,
     make_embedding_record,
@@ -49,3 +55,40 @@ def test_embedding_record_ref_is_stable_for_text_and_model() -> None:
 def test_quantile_interpolates_scores() -> None:
     assert quantile([1.0, 2.0, 3.0], 0.5) == 2.0
     assert quantile([1.0, 3.0], 0.5) == 2.0
+
+
+@pytest.mark.asyncio
+async def test_sentence_transformer_load_is_thread_safe(monkeypatch: pytest.MonkeyPatch) -> None:
+    load_calls: list[tuple[str, dict[str, str]]] = []
+
+    class FakeSentenceTransformer:
+        def __init__(self, model_path: str, **kwargs: str) -> None:
+            load_calls.append((model_path, kwargs))
+            time.sleep(0.02)
+
+        def encode(
+            self,
+            texts: list[str],
+            *,
+            normalize_embeddings: bool,
+            show_progress_bar: bool,
+        ) -> list[list[float]]:
+            assert normalize_embeddings is True
+            assert show_progress_bar is False
+            return [[float(len(text)), 1.0] for text in texts]
+
+    fake_module = types.SimpleNamespace(SentenceTransformer=FakeSentenceTransformer)
+    monkeypatch.setitem(sys.modules, "sentence_transformers", fake_module)
+
+    provider = SentenceTransformersEmbeddingProvider(
+        model_path="/tmp/fake-bge-m3",
+        device="cpu",
+        normalize=True,
+    )
+    results = await asyncio.gather(
+        *(provider.embed([f"ctxpress memory {idx}"]) for idx in range(12))
+    )
+
+    assert len(load_calls) == 1
+    assert load_calls[0] == ("/tmp/fake-bge-m3", {"device": "cpu"})
+    assert all(len(batch) == 1 for batch in results)

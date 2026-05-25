@@ -32,11 +32,43 @@ class RetrievedMemoryEvent:
     score_summary: float
     generating_anchor_ids: tuple[str, ...] = ()
     expansion_distance: int = 0
+    retrieval_origin: str = "direct"
+    relation_id: str | None = None
+    related_from_event_id: str | None = None
+    relation_type: str | None = None
+    relation_confidence: float = 0.0
 
     def as_dict(self) -> JsonDict:
         data = dataclasses.asdict(self)
         data["generating_anchor_ids"] = list(self.generating_anchor_ids)
         return data
+
+
+@dataclass(frozen=True)
+class RelationExpansionHit:
+    relation_id: str
+    seed_event_id: str
+    related_event_id: str
+    relation_type: str
+    relation_confidence: float
+    propagated_score: float
+
+    def as_dict(self) -> JsonDict:
+        return dataclasses.asdict(self)
+
+
+@dataclass(frozen=True)
+class FactResolutionHit:
+    revision_id: str
+    relation_id: str
+    old_fact_id: str | None
+    new_fact_id: str | None
+    operation: str
+    status: str
+    confidence: float
+
+    def as_dict(self) -> JsonDict:
+        return dataclasses.asdict(self)
 
 
 @dataclass(frozen=True)
@@ -67,6 +99,8 @@ class RetrievalTrace:
     anchor_hits: tuple[AnchorHit, ...] = ()
     event_scores: tuple[RetrievedMemoryEvent, ...] = ()
     turn_scores: tuple[RetrievedCanonicalTurn, ...] = ()
+    relation_expansions: tuple[RelationExpansionHit, ...] = ()
+    fact_resolutions: tuple[FactResolutionHit, ...] = ()
     fallback_reason: str | None = None
 
     def as_dict(self) -> JsonDict:
@@ -79,6 +113,8 @@ class RetrievalTrace:
             "anchor_hits": [hit.as_dict() for hit in self.anchor_hits],
             "event_scores": [event.as_dict() for event in self.event_scores],
             "turn_scores": [turn.as_dict() for turn in self.turn_scores],
+            "relation_expansions": [hit.as_dict() for hit in self.relation_expansions],
+            "fact_resolutions": [hit.as_dict() for hit in self.fact_resolutions],
             "fallback_reason": self.fallback_reason,
         }
 

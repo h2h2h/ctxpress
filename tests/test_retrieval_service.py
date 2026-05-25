@@ -12,7 +12,9 @@ from ctxpress.memory.models import (
     CanonicalTurn,
     EmbeddingRecord,
     EventSummary,
+    FactRevision,
     MemoryEvent,
+    MemoryEventRelation,
     RawEventContextRef,
 )
 from ctxpress.retrieval.service import MemoryRetrievalService
@@ -505,6 +507,157 @@ async def test_retrieval_uses_closed_events_and_unprotected_open_event_turns(
     assert by_turn["turn-open-old"].score_breakdown["candidate_source"] == "open_event_unprotected"
     assert candidates.metadata["open_event_turn_candidates"] == 1
     assert candidates.metadata["card_projection"] == "memory_turn_assets_v1"
+
+
+@pytest.mark.asyncio
+async def test_retrieval_expands_verified_relation_and_resolves_current_fact(
+    store: SqliteStore,
+) -> None:
+    _write_turn_event(
+        store,
+        index=0,
+        event_id="event-old",
+        summary_vec=(1.0, 0.0),
+        turns=(
+            CanonicalTurn(
+                turn_id="turn-old",
+                session_id="sess",
+                conversation_id="conv",
+                turn_index=0,
+                timestamp=1.0,
+                request_id="req-old",
+                user_text="Discuss run_after_turns as the memory trigger.",
+                assistant_text="run_after_turns controls full-session memory rebuilds.",
+                content_hash="hash-old",
+            ),
+        ),
+    )
+    _write_turn_event(
+        store,
+        index=1,
+        event_id="event-new",
+        summary_vec=(0.0, 1.0),
+        turns=(
+            CanonicalTurn(
+                turn_id="turn-new",
+                session_id="sess",
+                conversation_id="conv",
+                turn_index=1,
+                timestamp=2.0,
+                request_id="req-new",
+                user_text="Revise closed event handling.",
+                assistant_text="closed MemoryEvents stay stable; run_after_turns is compatibility metadata.",
+                content_hash="hash-new",
+            ),
+        ),
+    )
+    store.write_fact_record(
+        FactRecord(
+            fact_id="fact-old-trigger",
+            subject="ctxpress memory",
+            verb="uses",
+            object="run_after_turns",
+            what="run_after_turns is the primary memory rebuild trigger.",
+            fact_type="project_state",
+            status="superseded",
+            source="llm",
+            confidence=0.8,
+            importance=0.7,
+            source_segment_id=None,
+            source_turn_ids=("turn-old",),
+            source_refs=(),
+            content_hash="fact-old-hash",
+            superseded_by="fact-new-trigger",
+            created_at=1.0,
+            updated_at=3.0,
+            session_id="sess",
+            conversation_id="conv",
+        )
+    )
+    store.write_fact_record(
+        FactRecord(
+            fact_id="fact-new-trigger",
+            subject="ctxpress memory",
+            verb="treats",
+            object="run_after_turns",
+            what="run_after_turns is compatibility metadata; closed MemoryEvents remain stable.",
+            fact_type="project_state",
+            status="active",
+            source="llm",
+            confidence=0.9,
+            importance=0.8,
+            source_segment_id=None,
+            source_turn_ids=("turn-new",),
+            source_refs=(),
+            content_hash="fact-new-hash",
+            created_at=2.0,
+            updated_at=3.0,
+            session_id="sess",
+            conversation_id="conv",
+        )
+    )
+    store.write_memory_event_relation(
+        MemoryEventRelation(
+            relation_id="rel-new-updates-old",
+            source_event_id="event-new",
+            target_event_id="event-old",
+            session_id="sess",
+            conversation_id="conv",
+            relation_type="fact_refinement",
+            relation_score=0.9,
+            summary_similarity=0.8,
+            tag_overlap_score=0.7,
+            structured_overlap_score=0.0,
+            confidence=0.9,
+            status="verified",
+            created_at=3.0,
+            updated_at=3.0,
+        )
+    )
+    store.write_fact_revision(
+        FactRevision(
+            revision_id="frev-trigger",
+            relation_id="rel-new-updates-old",
+            old_fact_id="fact-old-trigger",
+            new_fact_id="fact-new-trigger",
+            operation="supersede",
+            confidence=0.9,
+            status="active",
+            created_at=3.0,
+            updated_at=3.0,
+        )
+    )
+    service = MemoryRetrievalService(
+        store=store,
+        embedding_provider=MapEmbeddingProvider({"run_after_turns trigger": (1.0, 0.0)}),
+        config=MemoryRetrievalConfig(anchor_top_k=10, expansion_window=1, event_top_k=2),
+    )
+
+    candidates = await service.retrieve(
+        request_id="req-relation",
+        session_id="sess",
+        conversation_id="conv",
+        query_text="run_after_turns trigger",
+    )
+
+    assert [event.event_id for event in candidates.retrieved_events] == [
+        "event-old",
+        "event-new",
+    ]
+    related = candidates.retrieved_events[1]
+    assert related.retrieval_origin == "relation_expansion"
+    assert related.relation_id == "rel-new-updates-old"
+    assert related.relation_type == "fact_refinement"
+    assert candidates.retrieval_trace is not None
+    assert [hit.related_event_id for hit in candidates.retrieval_trace.relation_expansions] == [
+        "event-new"
+    ]
+    assert [hit.revision_id for hit in candidates.retrieval_trace.fact_resolutions] == [
+        "frev-trigger"
+    ]
+    card_ids = {card["card_id"] for card in candidates.candidate_cards}
+    assert "fact:fact-new-trigger" in card_ids
+    assert "fact:fact-old-trigger" not in card_ids
 
 
 def _write_event(

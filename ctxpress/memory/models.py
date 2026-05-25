@@ -16,6 +16,26 @@ MemoryEventStatus = Literal["open", "closed", "provisional", "superseded"]
 MemoryEventLifecycle = Literal["active", "archived", "deleted"]
 BoundaryCandidateState = Literal["candidate", "accepted", "rejected", "superseded"]
 SummaryStatus = Literal["pending", "ready", "fallback", "stale", "failed"]
+MemoryEventRelationType = Literal[
+    "same_topic_continuation",
+    "background_context",
+    "fact_refinement",
+    "preference_update",
+    "fact_correction",
+    "conflict",
+    "duplicate",
+    "unrelated",
+]
+MemoryEventRelationStatus = Literal["candidate", "verified", "rejected", "requires_review"]
+FactRevisionOperation = Literal[
+    "confirm",
+    "refine",
+    "supersede",
+    "contradict",
+    "deprecate",
+    "derive",
+]
+FactRevisionStatus = Literal["active", "requires_review", "rejected"]
 
 
 @dataclass(frozen=True)
@@ -187,3 +207,45 @@ class RawEventContextRef:
         data["atom_ids"] = list(self.atom_ids)
         data["payload_refs"] = list(self.payload_refs)
         return data
+
+
+@dataclass(frozen=True)
+class MemoryEventRelation:
+    relation_id: str
+    source_event_id: str
+    target_event_id: str
+    session_id: str
+    conversation_id: str | None = None
+    relation_type: MemoryEventRelationType = "same_topic_continuation"
+    direction: str = "newer_updates_prior"
+    relation_score: float = 0.0
+    summary_similarity: float = 0.0
+    tag_overlap_score: float = 0.0
+    structured_overlap_score: float = 0.0
+    confidence: float = 0.0
+    status: MemoryEventRelationStatus = "candidate"
+    rationale: str = ""
+    model: str = ""
+    prompt_version: str = ""
+    created_at: float = 0.0
+    updated_at: float = 0.0
+
+    def as_dict(self) -> JsonDict:
+        return dataclasses.asdict(self)
+
+
+@dataclass(frozen=True)
+class FactRevision:
+    revision_id: str
+    relation_id: str
+    old_fact_id: str | None
+    new_fact_id: str | None
+    operation: FactRevisionOperation
+    confidence: float = 0.0
+    status: FactRevisionStatus = "active"
+    rationale: str = ""
+    created_at: float = 0.0
+    updated_at: float = 0.0
+
+    def as_dict(self) -> JsonDict:
+        return dataclasses.asdict(self)

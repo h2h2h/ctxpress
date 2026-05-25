@@ -208,6 +208,9 @@ class MemorySegmentationConfig(BaseModel):
     event_summary_refresh_turn_interval: int = 4
     hybrid_mi_weight: float = 0.70
     hybrid_keyword_weight: float = 0.30
+    closed_event_policy: Literal["stable", "mutable"] = "stable"
+    lookahead_turns: int = 2
+    allow_runtime_closed_event_repair: bool = False
 
     @field_validator("mi_quantile", "boundary_threshold")
     @classmethod
@@ -244,6 +247,75 @@ class MemorySegmentationConfig(BaseModel):
                 f"event_summary_refresh_turn_interval must be positive, got {v}"
             )
         return v
+
+    @field_validator("lookahead_turns")
+    @classmethod
+    def _non_negative_lookahead_turns(cls, v: int) -> int:
+        if v < 0:
+            raise ValueError(f"lookahead_turns must be non-negative, got {v}")
+        return v
+
+
+class MemoryRelationConfig(BaseModel):
+    enabled: bool = True
+    candidate_top_k: int = 8
+    llm_top_k: int = 3
+    weak_threshold: float = 0.55
+    llm_threshold: float = 0.72
+    auto_apply_threshold: float = 0.86
+    summary_similarity_weight: float = 0.65
+    tag_overlap_weight: float = 0.25
+    structured_overlap_weight: float = 0.10
+    max_relation_hops: int = 1
+    max_related_events_per_seed: int = 3
+    max_total_related_events: int = 10
+
+    @field_validator("candidate_top_k", "llm_top_k", "max_related_events_per_seed")
+    @classmethod
+    def _positive_relation_int(cls, v: int) -> int:
+        if v <= 0:
+            raise ValueError(f"relation integer values must be positive, got {v}")
+        return v
+
+    @field_validator("max_relation_hops", "max_total_related_events")
+    @classmethod
+    def _non_negative_relation_int(cls, v: int) -> int:
+        if v < 0:
+            raise ValueError(f"relation integer values must be non-negative, got {v}")
+        return v
+
+    @field_validator("weak_threshold", "llm_threshold", "auto_apply_threshold")
+    @classmethod
+    def _relation_threshold_range(cls, v: float) -> float:
+        if not (0.0 <= v <= 1.0):
+            raise ValueError(f"relation thresholds must be in [0, 1], got {v}")
+        return v
+
+    @field_validator(
+        "summary_similarity_weight",
+        "tag_overlap_weight",
+        "structured_overlap_weight",
+    )
+    @classmethod
+    def _non_negative_relation_weight(cls, v: float) -> float:
+        if v < 0.0:
+            raise ValueError(f"relation weights must be non-negative, got {v}")
+        return v
+
+    @model_validator(mode="after")
+    def _relation_weights_must_have_signal(self):
+        total = (
+            self.summary_similarity_weight
+            + self.tag_overlap_weight
+            + self.structured_overlap_weight
+        )
+        if total <= 0.0:
+            raise ValueError("at least one relation scoring weight must be positive")
+        if self.llm_threshold < self.weak_threshold:
+            raise ValueError("llm_threshold must be >= weak_threshold")
+        if self.auto_apply_threshold < self.llm_threshold:
+            raise ValueError("auto_apply_threshold must be >= llm_threshold")
+        return self
 
 
 class MemoryRetrievalConfig(BaseModel):
@@ -284,6 +356,7 @@ class MemoryConfig(BaseModel):
     llm: MemoryLLMConfig = Field(default_factory=MemoryLLMConfig)
     segmentation: MemorySegmentationConfig = Field(default_factory=MemorySegmentationConfig)
     retrieval: MemoryRetrievalConfig = Field(default_factory=MemoryRetrievalConfig)
+    relations: MemoryRelationConfig = Field(default_factory=MemoryRelationConfig)
 
     @field_validator("run_after_turns")
     @classmethod

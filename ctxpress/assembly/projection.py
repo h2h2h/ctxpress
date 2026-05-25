@@ -511,6 +511,11 @@ def _score_breakdown(retrieved: RetrievedMemoryEvent) -> dict[str, object]:
         "retrieval_rank": retrieved.rank,
         "expansion_distance": retrieved.expansion_distance,
         "generating_anchor_ids": list(retrieved.generating_anchor_ids),
+        "retrieval_origin": getattr(retrieved, "retrieval_origin", "direct"),
+        "relation_id": getattr(retrieved, "relation_id", None),
+        "related_from_event_id": getattr(retrieved, "related_from_event_id", None),
+        "relation_type": getattr(retrieved, "relation_type", None),
+        "relation_confidence": getattr(retrieved, "relation_confidence", 0.0),
     }
 
 

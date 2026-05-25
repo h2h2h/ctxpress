@@ -115,11 +115,13 @@ def create_app(config: Config, bus: EventBus, store=None) -> FastAPI:
             embedding_provider=memory_embedding_provider,
             llm_provider=build_memory_llm_provider(config.memory.llm),
             segmentation=config.memory.segmentation,
+            relations=config.memory.relations,
         )
         memory_retrieval = MemoryRetrievalService(
             store=store,
             embedding_provider=memory_embedding_provider,
             config=config.memory.retrieval,
+            relation_config=config.memory.relations,
         )
         memory_scheduler = MemoryEventScheduler(memory_builder)
         bus.add_callback(memory_scheduler.handle_event)

@@ -42,6 +42,24 @@ memory:
     boundary_threshold: 0.75
     max_prompt_chars: 6000
     event_summary_refresh_turn_interval: 2
+    closed_event_policy: stable
+    lookahead_turns: 2
+    allow_runtime_closed_event_repair: false
+    hybrid_mi_weight: 0.70
+    hybrid_keyword_weight: 0.30
+  relations:
+    enabled: true
+    candidate_top_k: 8
+    llm_top_k: 3
+    weak_threshold: 0.55
+    llm_threshold: 0.72
+    auto_apply_threshold: 0.86
+    summary_similarity_weight: 0.65
+    tag_overlap_weight: 0.25
+    structured_overlap_weight: 0.10
+    max_relation_hops: 1
+    max_related_events_per_seed: 3
+    max_total_related_events: 10
   retrieval:
     anchor_top_k: 10
     expansion_window: 3

@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from ctxpress.config import MemorySegmentationConfig
+from ctxpress.config import MemoryRelationConfig, MemorySegmentationConfig
 from ctxpress.feedback.model import FactRecord
 from ctxpress.memory.canonical_turns import canonical_turn_semantic_hash
 from ctxpress.memory.embeddings import (
@@ -44,6 +44,7 @@ from ctxpress.memory.models import (
     RawEventContextRef,
     TurnTopicSignal,
 )
+from ctxpress.memory.relations import EventRelationDetector
 
 _log = logging.getLogger(__name__)
 
@@ -128,12 +129,20 @@ class MemoryEventBuilder:
         embedding_provider: EmbeddingProvider,
         llm_provider: MemoryLLMProvider | None,
         segmentation: MemorySegmentationConfig | None = None,
+        relations: MemoryRelationConfig | None = None,
         clock=None,
     ) -> None:
         self.store = store
         self.embedding_provider = embedding_provider
         self.llm_provider = llm_provider
         self.segmentation = segmentation or MemorySegmentationConfig()
+        self.relations = relations or MemoryRelationConfig()
+        self.relation_detector = EventRelationDetector(
+            store=store,
+            llm_provider=llm_provider,
+            config=self.relations,
+            clock=clock,
+        )
         self._clock = clock or time.time
 
     async def process_turn(self, turn_id: str) -> ProcessedSession | None:
@@ -161,6 +170,36 @@ class MemoryEventBuilder:
             turns = _dedupe_equivalent_turns(turns)
             if not turns:
                 return ProcessedSession(session_id, (), (), (), ())
+            preserved_closed_events: tuple[MemoryEvent, ...] = ()
+            preserved_closed_turn_ids: set[str] = set()
+            if (
+                self.segmentation.closed_event_policy == "stable"
+                and not self.segmentation.allow_runtime_closed_event_repair
+            ):
+                preserved_closed_events = _active_closed_events(
+                    self.store,
+                    session_id,
+                )
+                preserved_closed_turn_ids = _event_turn_id_set(
+                    self.store,
+                    preserved_closed_events,
+                )
+                if preserved_closed_turn_ids:
+                    turns = tuple(
+                        turn for turn in turns if turn.turn_id not in preserved_closed_turn_ids
+                    )
+                if not turns:
+                    return ProcessedSession(
+                        session_id,
+                        tuple(
+                            event
+                            for event in self.store.list_memory_events(session_id)
+                            if getattr(event, "lifecycle_state", "active") == "active"
+                        ),
+                        (),
+                        (),
+                        (),
+                    )
 
             existing_signals = _latest_signal_by_turn(self.store.list_turn_topic_signals(session_id))
             signals: list[TurnTopicSignal] = []
@@ -180,6 +219,7 @@ class MemoryEventBuilder:
                 session_id=session_id,
                 turns=turns,
                 boundary_right_turns=boundary_right_turns,
+                preserve_events=preserved_closed_events,
             )
             return ProcessedSession(
                 session_id=session_id,
@@ -480,12 +520,23 @@ class MemoryEventBuilder:
         session_id: str,
         turns: Sequence[CanonicalTurn],
         boundary_right_turns: set[str],
+        preserve_events: Sequence[MemoryEvent] = (),
     ) -> list[MemoryEvent]:
         groups = _event_turn_groups(turns, boundary_right_turns)
         existing_by_id = {event.event_id: event for event in self.store.list_memory_events(session_id)}
+        preserved_by_id = {event.event_id: event for event in preserve_events}
+        base_event_index = (
+            max((event.event_index for event in preserve_events), default=-1) + 1
+        )
+        previous_event_id = None
+        previous_group: Sequence[CanonicalTurn] = ()
+        if preserve_events:
+            previous = max(preserve_events, key=lambda event: event.event_index)
+            previous_event_id = previous.event_id
+            previous_group = _event_turns(self.store, previous)
         events: list[MemoryEvent] = []
-        previous_event_id: str | None = None
         now = self._clock()
+        closed_for_relation: list[MemoryEvent] = []
 
         for index, group in enumerate(groups):
             event_id = _event_id(session_id, group[0].turn_id)
@@ -514,7 +565,15 @@ class MemoryEventBuilder:
             if status == "closed":
                 previous_summary_text = ""
                 if index:
-                    previous_event_id_for_summary = _event_id(session_id, groups[index - 1][0].turn_id)
+                    previous_event_id_for_summary = _event_id(
+                        session_id,
+                        groups[index - 1][0].turn_id,
+                    )
+                    previous_group_for_anchor = groups[index - 1]
+                else:
+                    previous_event_id_for_summary = previous_event_id
+                    previous_group_for_anchor = previous_group
+                if previous_event_id_for_summary:
                     previous_summary = self.store.get_event_summary(
                         _summary_id(previous_event_id_for_summary)
                     )
@@ -527,7 +586,7 @@ class MemoryEventBuilder:
                     event_id=event_id,
                     from_event_id=previous_event_id,
                     group=group,
-                    previous_group=groups[index - 1] if index else (),
+                    previous_group=previous_group_for_anchor,
                     current_summary_text=summary.text,
                     previous_summary_text=previous_summary_text,
                     force_refresh=transitioned_to_closed or summary_content_changed,
@@ -536,7 +595,7 @@ class MemoryEventBuilder:
                 event_id=event_id,
                 session_id=session_id,
                 conversation_id=_first_conversation_id(group),
-                event_index=index,
+                event_index=base_event_index + index,
                 start_turn_id=group[0].turn_id,
                 end_turn_id=group[-1].turn_id,
                 start_ts=group[0].timestamp,
@@ -562,10 +621,12 @@ class MemoryEventBuilder:
                     content_hash=content_hash,
                     force_refresh=transitioned_to_closed or summary_content_changed,
                 )
+                if existing is None or getattr(existing, "status", None) != "closed":
+                    closed_for_relation.append(event)
             events.append(event)
             previous_event_id = event_id
 
-        active_ids = {event.event_id for event in events}
+        active_ids = {event.event_id for event in events} | set(preserved_by_id)
         for old in existing_by_id.values():
             if old.event_id in active_ids or old.lifecycle_state != "active":
                 continue
@@ -577,7 +638,12 @@ class MemoryEventBuilder:
                     updated_at=now,
                 )
             )
-        return events
+        for event in closed_for_relation:
+            try:
+                await self.relation_detector.process_closed_event(event)
+            except Exception:
+                _log.debug("event relation detection failed for %s", event.event_id, exc_info=True)
+        return [*preserve_events, *events]
 
     async def _event_summary(
         self,
@@ -903,6 +969,39 @@ def _store_supports_memory_events(store) -> bool:
             "get_embedding_record",
         )
     )
+
+
+def _active_closed_events(store, session_id: str) -> tuple[MemoryEvent, ...]:
+    if not hasattr(store, "list_memory_events"):
+        return ()
+    events = [
+        event
+        for event in store.list_memory_events(session_id)
+        if isinstance(event, MemoryEvent)
+        and event.lifecycle_state == "active"
+        and event.status == "closed"
+    ]
+    return tuple(sorted(events, key=lambda event: (event.event_index, event.event_id)))
+
+
+def _event_turn_id_set(store, events: Sequence[MemoryEvent]) -> set[str]:
+    out: set[str] = set()
+    if not hasattr(store, "list_memory_event_turn_ids"):
+        return out
+    for event in events:
+        out.update(str(turn_id) for turn_id in store.list_memory_event_turn_ids(event.event_id))
+    return out
+
+
+def _event_turns(store, event: MemoryEvent) -> tuple[CanonicalTurn, ...]:
+    if not all(hasattr(store, name) for name in ("list_memory_event_turn_ids", "get_canonical_turn")):
+        return ()
+    turns = []
+    for turn_id in store.list_memory_event_turn_ids(event.event_id):
+        turn = store.get_canonical_turn(turn_id)
+        if isinstance(turn, CanonicalTurn):
+            turns.append(turn)
+    return tuple(turns)
 
 
 def _store_supports_fact_records(store) -> bool:

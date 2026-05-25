@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import math
 import re
+import threading
 import time
 from collections.abc import Sequence
 from pathlib import Path
@@ -72,6 +73,7 @@ class SentenceTransformersEmbeddingProvider:
         self.normalize = normalize
         self.model_key = f"{self.provider}:{self.model}"
         self._model = None
+        self._model_lock = threading.Lock()
 
     async def embed(self, texts: Sequence[str]) -> list[tuple[float, ...]]:
         return await asyncio.to_thread(self._embed_sync, list(texts))
@@ -86,18 +88,24 @@ class SentenceTransformersEmbeddingProvider:
         return [tuple(float(x) for x in vector) for vector in vectors]
 
     def _load_model(self):
-        if self._model is not None:
-            return self._model
-        try:
-            from sentence_transformers import SentenceTransformer
-        except ImportError as exc:
-            raise EmbeddingProviderUnavailable(
-                "sentence-transformers is not installed; install it in the runtime "
-                "environment or use memory.embedding.provider=hashing"
-            ) from exc
-        kwargs = {"device": self.device} if self.device else {}
-        self._model = SentenceTransformer(self.model_path, **kwargs)
-        return self._model
+        model = self._model
+        if model is not None:
+            return model
+        with self._model_lock:
+            model = self._model
+            if model is not None:
+                return model
+            try:
+                from sentence_transformers import SentenceTransformer
+            except ImportError as exc:
+                raise EmbeddingProviderUnavailable(
+                    "sentence-transformers is not installed; install it in the runtime "
+                    "environment or use memory.embedding.provider=hashing"
+                ) from exc
+            kwargs = {"device": self.device} if self.device else {}
+            model = SentenceTransformer(self.model_path, **kwargs)
+            self._model = model
+            return model
 
 
 def build_embedding_provider(config: MemoryEmbeddingConfig) -> EmbeddingProvider:
