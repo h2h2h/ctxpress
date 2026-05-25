@@ -23,7 +23,9 @@ from ctxpress.memory.segmentation import (
     _decision_id,
     _render_topic_prompt,
 )
-from ctxpress.store.sqlite import SqliteStore
+from ctxpress.observe.events import PayloadAnalysis, RequestEnd, RequestStart
+from ctxpress.store.memory import MemoryStore
+from ctxpress.store.sqlite import SqliteStore, WriteAheadStore
 
 
 class FakeMemoryLLM:
@@ -115,6 +117,52 @@ def store(tmp_path: Path):
     sqlite = SqliteStore(tmp_path / "memory.db")
     yield sqlite
     sqlite.close()
+
+
+def _record_provider_turn(
+    store: WriteAheadStore,
+    *,
+    request_id: str,
+    session_id: str,
+    raw_body: dict,
+    response_text: str = "",
+    response_tool_call_count: int = 0,
+    response_tool_names: tuple[str, ...] = (),
+    timestamp: float = 0.0,
+) -> None:
+    store.handle(
+        RequestStart(
+            request_id=request_id,
+            timestamp=timestamp,
+            session_id=session_id,
+            upstream_url="http://example.test/v1/chat/completions",
+            format="openai-chat",
+            model=str(raw_body.get("model") or "deepseek-chat"),
+            is_streaming=False,
+            payload_analysis=PayloadAnalysis(
+                total_tokens=0,
+                system_tokens=0,
+                tool_definitions_tokens=0,
+                history_messages_tokens=0,
+                current_message_tokens=0,
+                history_message_count=0,
+            ),
+            raw_body=raw_body,
+        )
+    )
+    store.handle(
+        RequestEnd(
+            request_id=request_id,
+            timestamp=timestamp + 0.1,
+            duration_ms=100.0,
+            status_code=200,
+            response_text=response_text,
+            response_text_chars=len(response_text),
+            response_preview=response_text[:500],
+            response_tool_call_count=response_tool_call_count,
+            response_tool_names=response_tool_names,
+        )
+    )
 
 
 @pytest.mark.asyncio
@@ -219,6 +267,137 @@ async def test_memory_event_builder_skips_legacy_tool_only_history_turns(
     assert store.list_memory_event_turn_ids(processed.events[0].event_id) == (
         "req-final-history",
     )
+
+
+@pytest.mark.asyncio
+async def test_memory_event_builder_archives_subagent_child_events(
+    tmp_path: Path,
+) -> None:
+    sqlite = SqliteStore(tmp_path / "subagent.db")
+    store = WriteAheadStore(MemoryStore(), sqlite, warmup_events=100)
+    try:
+        parent_delegate_raw = {
+            "model": "deepseek-chat",
+            "tools": [{"type": "function", "function": {"name": "task", "parameters": {}}}],
+            "messages": [{"role": "user", "content": "Research ctxpress architecture"}],
+        }
+        _record_provider_turn(
+            store,
+            request_id="parent-delegate",
+            session_id="sess-parent",
+            raw_body=parent_delegate_raw,
+            response_tool_call_count=1,
+            response_tool_names=("task",),
+            timestamp=1.0,
+        )
+
+        child_prompt = "Investigate ctxpress memory pipeline"
+        child_raw = {
+            "model": "deepseek-chat",
+            "tools": [{"type": "function", "function": {"name": "Read", "parameters": {}}}],
+            "messages": [
+                {"role": "user", "content": child_prompt},
+                {
+                    "role": "assistant",
+                    "tool_calls": [
+                        {
+                            "id": "call_read",
+                            "type": "function",
+                            "function": {"name": "Read", "arguments": "{}"},
+                        }
+                    ],
+                },
+                {
+                    "role": "tool",
+                    "tool_call_id": "call_read",
+                    "content": "memory builder reads canonical turns",
+                },
+            ],
+        }
+        _record_provider_turn(
+            store,
+            request_id="child-final",
+            session_id="sess-child",
+            raw_body=child_raw,
+            response_text="Child found that memory events are built from canonical turns.",
+            timestamp=2.0,
+        )
+
+        builder = MemoryEventBuilder(
+            store=store,
+            embedding_provider=HashingEmbeddingProvider(dim=8),
+            llm_provider=None,
+            clock=lambda: 10.0,
+        )
+        child_result = await builder.process_session("sess-child")
+
+        assert len(child_result.events) == 1
+        assert [
+            event.event_id
+            for event in store.list_memory_events("sess-child")
+            if event.lifecycle_state == "active"
+        ] == [child_result.events[0].event_id]
+
+        child_result_text = (
+            "task_id: child\n<task_result>"
+            "Child found that memory events are built from canonical turns."
+            "</task_result>"
+        )
+        parent_final_raw = {
+            "model": "deepseek-chat",
+            "tools": [{"type": "function", "function": {"name": "task", "parameters": {}}}],
+            "messages": [
+                {"role": "user", "content": "Research ctxpress architecture"},
+                {
+                    "role": "assistant",
+                    "tool_calls": [
+                        {
+                            "id": "call_task",
+                            "type": "function",
+                            "function": {
+                                "name": "task",
+                                "arguments": f'{{"prompt": "{child_prompt}"}}',
+                            },
+                        }
+                    ],
+                },
+                {
+                    "role": "tool",
+                    "tool_call_id": "call_task",
+                    "content": child_result_text,
+                },
+            ],
+        }
+        _record_provider_turn(
+            store,
+            request_id="parent-final",
+            session_id="sess-parent",
+            raw_body=parent_final_raw,
+            response_text="The memory pipeline currently builds MemoryEvents from canonical turns.",
+            timestamp=3.0,
+        )
+
+        parent_result = await builder.process_session("sess-parent")
+
+        assert len(parent_result.events) == 1
+        assert store.list_memory_event_turn_ids(parent_result.events[0].event_id) == (
+            "parent-final",
+        )
+        parent_turn = store.get_canonical_turn("parent-final")
+        assert parent_turn is not None
+        assert "tool_result task:" in parent_turn.tool_outline
+        assert "memory events are built from canonical turns" in parent_turn.tool_outline
+        assert [
+            event.event_id
+            for event in store.list_memory_events("sess-child")
+            if event.lifecycle_state == "active"
+        ] == []
+        archived_child_events = [
+            event for event in store.list_memory_events("sess-child") if event.lifecycle_state == "archived"
+        ]
+        assert [event.status for event in archived_child_events] == ["superseded"]
+    finally:
+        store.close()
 
 
 @pytest.mark.asyncio

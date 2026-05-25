@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import hashlib
 import logging
@@ -30,6 +31,7 @@ from ctxpress.memory.facts import (
     turn_fact_record,
     write_fact_with_lifecycle,
 )
+from ctxpress.memory.lineage import subagent_child_session_ids
 from ctxpress.memory.llm import MemoryLLMProvider, MemoryLLMProviderError, memory_llm_log_context
 from ctxpress.memory.models import (
     BoundaryAnchor,
@@ -145,6 +147,11 @@ class MemoryEventBuilder:
     async def process_session(self, session_id: str) -> ProcessedSession:
         if not _store_supports_memory_events(self.store):
             return ProcessedSession(session_id, (), (), (), ())
+        if hasattr(self.store, "flush"):
+            await asyncio.to_thread(self.store.flush)
+        child_session_ids = self._archive_subagent_child_events()
+        if session_id in child_session_ids:
+            return ProcessedSession(session_id, (), (), (), ())
         with memory_llm_log_context(session_id=session_id):
             turns = tuple(
                 turn
@@ -181,6 +188,41 @@ class MemoryEventBuilder:
                 candidates=tuple(candidates),
                 decisions=tuple(decisions),
             )
+
+    def _archive_subagent_child_events(self) -> set[str]:
+        try:
+            child_ids = subagent_child_session_ids(self.store)
+        except Exception:
+            _log.debug("subagent lineage scan failed", exc_info=True)
+            return set()
+        if not child_ids or not hasattr(self.store, "list_memory_events"):
+            return child_ids
+        now = self._clock()
+        for child_id in sorted(child_ids):
+            try:
+                events = tuple(self.store.list_memory_events(child_id) or ())
+            except Exception:
+                _log.debug("failed to list child memory events for %s", child_id, exc_info=True)
+                continue
+            for event in events:
+                if getattr(event, "lifecycle_state", "active") != "active":
+                    continue
+                try:
+                    self.store.write_memory_event(
+                        dataclasses.replace(
+                            event,
+                            status="superseded",
+                            lifecycle_state="archived",
+                            updated_at=now,
+                        )
+                    )
+                except Exception:
+                    _log.debug(
+                        "failed to archive subagent memory event %s",
+                        getattr(event, "event_id", "?"),
+                        exc_info=True,
+                    )
+        return child_ids
 
     async def _extract_topic_signal(self, turn: CanonicalTurn) -> TurnTopicSignal:
         topic = ""

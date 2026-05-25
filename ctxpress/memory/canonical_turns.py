@@ -186,6 +186,7 @@ def _current_user_text(messages: list[object]) -> tuple[str, tuple[str, ...], di
 def _closed_history_turn_groups(messages: list[object]) -> tuple[dict[str, object], ...]:
     groups: list[dict[str, object]] = []
     current: dict[str, object] | None = None
+    tool_names_by_id = _tool_names_by_id(messages)
     for index, message in enumerate(messages):
         if not isinstance(message, dict):
             continue
@@ -211,7 +212,7 @@ def _closed_history_turn_groups(messages: list[object]) -> tuple[dict[str, objec
             if text:
                 current["assistant_parts"].append(text)  # type: ignore[index, union-attr]
                 current["source_paths"].append(f"/messages/{index}")  # type: ignore[index, union-attr]
-        for row, path in _message_tool_outline(message, index):
+        for row, path in _message_tool_outline(message, index, tool_names_by_id):
             current["tool_rows"].append(row)  # type: ignore[index, union-attr]
             current["source_paths"].append(path)  # type: ignore[index, union-attr]
     if _is_closed_history_group(current):
@@ -276,8 +277,13 @@ def _user_intent_text(content: Any) -> str:
     return ""
 
 
-def _message_tool_outline(message: dict, message_index: int) -> tuple[tuple[str, str], ...]:
+def _message_tool_outline(
+    message: dict,
+    message_index: int,
+    tool_names_by_id: dict[str, str] | None = None,
+) -> tuple[tuple[str, str], ...]:
     rows: list[tuple[str, str]] = []
+    tool_names_by_id = tool_names_by_id or {}
     content = message.get("content")
     if isinstance(content, list):
         for block_index, block in enumerate(content):
@@ -291,8 +297,11 @@ def _message_tool_outline(message: dict, message_index: int) -> tuple[tuple[str,
                 rows.append((_join_tool_bits("tool_use", name, tool_id), path))
             elif block_type == "tool_result":
                 tool_id = str(block.get("tool_use_id") or "")
-                preview = _clip(_content_text(block.get("content")), 160)
-                rows.append((_join_tool_bits("tool_result", preview, tool_id), path))
+                tool_name = tool_names_by_id.get(tool_id, "")
+                text = _content_text(block.get("content"))
+                preview = _clip(text, _tool_result_preview_limit(tool_name, text))
+                label = f"{tool_name}: {preview}" if _is_task_tool_result(tool_name, text) else preview
+                rows.append((_join_tool_bits("tool_result", label, tool_id), path))
     elif isinstance(content, dict):
         block_type = str(content.get("type") or "")
         if block_type in {"tool_use", "tool_result"}:
@@ -317,21 +326,67 @@ def _message_tool_outline(message: dict, message_index: int) -> tuple[tuple[str,
             )
     if str(message.get("role") or "") == "tool":
         tool_id = str(message.get("tool_call_id") or "")
-        preview = _clip(_content_text(content), 160)
-        rows.append((_join_tool_bits("tool_result", preview, tool_id), f"/messages/{message_index}"))
+        tool_name = tool_names_by_id.get(tool_id, "")
+        text = _content_text(content)
+        preview = _clip(text, _tool_result_preview_limit(tool_name, text))
+        label = f"{tool_name}: {preview}" if _is_task_tool_result(tool_name, text) else preview
+        rows.append((_join_tool_bits("tool_result", label, tool_id), f"/messages/{message_index}"))
     return tuple((row, path) for row, path in rows if row)
 
 
 def _tool_outline(messages: list[object]) -> tuple[str, tuple[str, ...]]:
     rows: list[str] = []
     paths: list[str] = []
+    tool_names_by_id = _tool_names_by_id(messages)
     for message_index, message in enumerate(messages):
         if not isinstance(message, dict):
             continue
-        for row, path in _message_tool_outline(message, message_index):
+        for row, path in _message_tool_outline(message, message_index, tool_names_by_id):
             rows.append(row)
             paths.append(path)
     return "\n".join(row for row in rows if row), tuple(paths)
+
+
+def _tool_names_by_id(messages: list[object]) -> dict[str, str]:
+    names: dict[str, str] = {}
+    for message in messages:
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            continue
+        content = message.get("content")
+        if isinstance(content, list):
+            for block in content:
+                if not isinstance(block, dict) or block.get("type") != "tool_use":
+                    continue
+                tool_id = str(block.get("id") or "")
+                name = str(block.get("name") or "")
+                if tool_id and name:
+                    names[tool_id] = name
+        tool_calls = message.get("tool_calls")
+        if isinstance(tool_calls, list):
+            for call in tool_calls:
+                if not isinstance(call, dict):
+                    continue
+                tool_id = str(call.get("id") or "")
+                function = call.get("function")
+                name = str(function.get("name") or "") if isinstance(function, dict) else ""
+                if tool_id and name:
+                    names[tool_id] = name
+    return names
+
+
+def _tool_result_preview_limit(tool_name: str, text: str) -> int:
+    if _is_task_tool_result(tool_name, text):
+        return 1200
+    return 160
+
+
+def _is_task_tool_result(tool_name: str, text: str) -> bool:
+    return tool_name == "task" or _looks_like_task_result(text)
+
+
+def _looks_like_task_result(text: str) -> bool:
+    lowered = text.lower()
+    return "<task_result>" in lowered or lowered.startswith("task_id:")
 
 
 def _join_tool_bits(kind: str, label: str, identifier: str) -> str:
