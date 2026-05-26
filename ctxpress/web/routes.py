@@ -331,6 +331,7 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
         selected_request_id: str | None = None,
         selected_conversation_id: str | None = None,
     ) -> dict:
+        build_context = _TuiSnapshotBuildContext(store)
         requested_turn_id = selected_request_id
         pending = _pending_entries(app)
         pending_ids = {p["request_id"] for p in pending}
@@ -367,13 +368,17 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
         for row in rows:
             row["selected"] = row["request_id"] == latest_id
 
-        conversations = _tui_conversations(store, rows)
+        conversations = _tui_conversation_rows(store, rows, build_context=build_context)
         if selected_conversation_id is None and latest_id:
-            selected_conversation_id = _conversation_id_for_turn(conversations, latest_id)
+            selected_conversation_id = _conversation_id_for_turn(conversations, latest_id, rows)
         if selected_conversation_id is None and conversations:
             selected_conversation_id = conversations[0]["conversation_id"]
-        turns = _turns_for_tui_conversation(conversations, selected_conversation_id)
-        turn_tree = _turn_tree_for_tui_conversation(conversations, selected_conversation_id)
+        turns, turn_tree, selected_lineage_edges = _tui_selected_conversation_details(
+            store,
+            conversations,
+            selected_conversation_id,
+            build_context=build_context,
+        )
         selected_turn_id = requested_turn_id
         if selected_turn_id is None or not any(t["request_id"] == selected_turn_id for t in turns):
             selected_conv = next(
@@ -391,6 +396,11 @@ def register_api_routes(app, bus: EventBus, store, config: Config) -> None:
             conv["selected"] = conv["conversation_id"] == selected_conversation_id
             if conv["selected"]:
                 conv["selected_turn_id"] = selected_turn_id
+                conv["turns"] = turns
+                conv["turn_tree"] = turn_tree
+                conv["lineage_edges"] = selected_lineage_edges
+            conv.pop("_pending_turns", None)
+            conv.pop("_lineage_edges", None)
         for turn in turns:
             turn["selected"] = turn["request_id"] == selected_turn_id
         return {
@@ -2829,33 +2839,56 @@ def _pending_entries(app) -> list[dict]:
     return list(coordinator.snapshot_with_elapsed())
 
 
-def _tui_conversations(store, flat_rows: list[dict]) -> list[dict]:
+class _TuiSnapshotBuildContext:
+    def __init__(self, store) -> None:
+        self.store = store
+        self.raw_by_turn_id: dict[str, dict | None] = {}
+        self.raw_request_reads = 0
+        self.raw_request_cache_hits = 0
+
+    def raw_request(self, turn_id: str) -> dict | None:
+        key = str(turn_id or "")
+        if not key:
+            return None
+        if key in self.raw_by_turn_id:
+            self.raw_request_cache_hits += 1
+            return self.raw_by_turn_id[key]
+        raw = _get_raw_request(self.store, key)
+        self.raw_by_turn_id[key] = raw
+        self.raw_request_reads += 1
+        return raw
+
+
+def _tui_conversation_rows(
+    store,
+    flat_rows: list[dict],
+    *,
+    build_context: _TuiSnapshotBuildContext | None = None,
+) -> list[dict]:
+    context = build_context or _TuiSnapshotBuildContext(store)
     conversations = []
-    for conv in _derive_conversations(store):
-        turns = _tui_turn_rows_for_sessions(store, conv["sessions"])
+    for conv in _derive_conversations(store, build_context=context):
         lineage_edges = list(conv.get("lineage_edges") or [])
-        turn_tree = _tui_turn_tree(turns, lineage_edges)
-        selected_turn_id = _default_turn_id_for_conversation(conv, turns)
         conversations.append(
             {
                 "conversation_id": conv["conversation_id"],
                 "primary_session_id": conv["primary_session_id"],
                 "main_session_id": conv["main_session_id"],
                 "session_ids": list(conv["session_ids"]),
-                "state": _conversation_state(turns),
+                "state": _conversation_state_from_meta(conv),
                 "request_kind": "auxiliary" if conv["is_auxiliary_only"] else "main",
                 "model": conv["model"],
-                "tokens": sum(int(t.get("tokens") or 0) for t in turns),
-                "cache_read_ratio": _average_cache_ratio(turns),
+                "tokens": int(conv.get("tokens") or 0),
+                "cache_read_ratio": float(conv.get("cache_read_ratio") or 0.0),
                 "total_turns": conv["total_turns"],
-                "turns": turns,
-                "turn_tree": turn_tree,
-                "lineage_edges": lineage_edges,
-                "selected_turn_id": selected_turn_id,
-                "summary": _conversation_summary(conv, turns),
-                "started_at": conv.get("first_seen") or _conversation_started_at(turns),
-                "last_seen": conv.get("last_seen") or _conversation_sort_value({"turns": turns}),
+                "lineage_edge_count": len(lineage_edges),
+                "selected_turn_id": _default_turn_id_for_conversation_meta(conv),
+                "summary": _conversation_summary_from_meta(conv),
+                "started_at": conv.get("first_seen") or 0,
+                "last_seen": conv.get("last_seen") or 0,
                 "selected": False,
+                "sessions": list(conv["sessions"]),
+                "_lineage_edges": lineage_edges,
             }
         )
     by_id = {conv["conversation_id"]: conv for conv in conversations}
@@ -2880,19 +2913,30 @@ def _tui_conversations(store, flat_rows: list[dict]) -> list[dict]:
                 "tokens": int(row.get("tokens") or 0),
                 "cache_read_ratio": float(row.get("cache_read_ratio") or 0.0),
                 "total_turns": 1,
-                "turns": [turn_row],
                 "selected_turn_id": row.get("request_id"),
                 "summary": row.get("summary") or row.get("request_id") or "",
                 "started_at": turn_row.get("started_at") or turn_row.get("timestamp") or 0,
                 "last_seen": turn_row.get("timestamp") or turn_row.get("started_at") or 0,
                 "selected": False,
+                "sessions": [
+                    {
+                        "session_id": row.get("session_id") or "",
+                        "request_kind": "pending",
+                        "turn_count": 1,
+                        "first_seen": turn_row.get("started_at") or 0,
+                        "last_seen": turn_row.get("timestamp") or turn_row.get("started_at") or 0,
+                        "last_turn": {"request_id": row.get("request_id")},
+                    }
+                ],
+                "_pending_turns": [turn_row],
             }
             conversations.insert(0, conv)
             by_id[conv_id] = conv
             continue
         conv = by_id[conv_id]
-        if not any(t.get("request_id") == row.get("request_id") for t in conv["turns"]):
-            conv["turns"].insert(0, turn_row)
+        pending_turns = conv.setdefault("_pending_turns", [])
+        if not any(t.get("request_id") == row.get("request_id") for t in pending_turns):
+            pending_turns.insert(0, turn_row)
             conv["total_turns"] += 1
             conv["tokens"] += int(row.get("tokens") or 0)
         conv["state"] = "hitl_pending"
@@ -2908,7 +2952,62 @@ def _tui_conversations(store, flat_rows: list[dict]) -> list[dict]:
     return conversations
 
 
-def _tui_turn_rows_for_sessions(store, sessions: list[dict]) -> list[dict]:
+def _tui_conversations(store, flat_rows: list[dict]) -> list[dict]:
+    context = _TuiSnapshotBuildContext(store)
+    conversations = _tui_conversation_rows(store, flat_rows, build_context=context)
+    for conv in conversations:
+        turns, turn_tree, lineage_edges = _tui_selected_conversation_details(
+            store,
+            conversations,
+            conv["conversation_id"],
+            build_context=context,
+        )
+        conv["turns"] = turns
+        conv["turn_tree"] = turn_tree
+        conv["lineage_edges"] = lineage_edges
+    return conversations
+
+
+def _tui_selected_conversation_details(
+    store,
+    conversations: list[dict],
+    conversation_id: str | None,
+    *,
+    build_context: _TuiSnapshotBuildContext | None = None,
+) -> tuple[list[dict], list[dict], list[dict]]:
+    if not conversation_id:
+        return [], [], []
+    context = build_context or _TuiSnapshotBuildContext(store)
+    for conv in conversations:
+        if conv["conversation_id"] != conversation_id:
+            continue
+        pending_turns = [dict(row) for row in list(conv.get("_pending_turns") or [])]
+        sessions = list(conv.get("sessions") or [])
+        turns = _tui_turn_rows_for_sessions(store, sessions, build_context=context)
+        if pending_turns:
+            known = {str(turn.get("request_id") or "") for turn in turns}
+            turns = [row for row in pending_turns if row.get("request_id") not in known] + turns
+        lineage_edges = list(conv.get("_lineage_edges") or conv.get("lineage_edges") or [])
+        if not lineage_edges:
+            lineage_edges = _lineage_edges_for_conversation(conversations, conversation_id)
+        return turns, _tui_turn_tree(turns, lineage_edges), lineage_edges
+    return [], [], []
+
+
+def _lineage_edges_for_conversation(conversations: list[dict], conversation_id: str) -> list[dict]:
+    for conv in conversations:
+        if conv.get("conversation_id") == conversation_id:
+            return list(conv.get("_lineage_edges") or conv.get("lineage_edges") or [])
+    return []
+
+
+def _tui_turn_rows_for_sessions(
+    store,
+    sessions: list[dict],
+    *,
+    build_context: _TuiSnapshotBuildContext | None = None,
+) -> list[dict]:
+    context = build_context or _TuiSnapshotBuildContext(store)
     kind_by_session = {s["session_id"]: s.get("request_kind", "unknown") for s in sessions}
     rows = []
     for session_meta in sessions:
@@ -2920,7 +3019,7 @@ def _tui_turn_rows_for_sessions(store, sessions: list[dict]) -> list[dict]:
         previous_user_turn_key = ""
         previous_user_turn_message_count = 0
         for idx, turn in enumerate(sess.turns):
-            raw = _get_raw_request(store, turn.request_id)
+            raw = context.raw_request(turn.request_id)
             row = _tui_turn_row(
                 sess,
                 turn,
@@ -3161,6 +3260,27 @@ def _default_turn_id_for_conversation(conv: dict, turns: list[dict]) -> str | No
     return str(turns[0].get("request_id"))
 
 
+def _default_turn_id_for_conversation_meta(conv: dict) -> str | None:
+    for session_id in (conv.get("main_session_id"), conv.get("primary_session_id")):
+        if not session_id:
+            continue
+        for session in list(conv.get("sessions") or []):
+            if session.get("session_id") != session_id:
+                continue
+            last_turn = session.get("last_turn") or {}
+            request_id = last_turn.get("request_id")
+            if request_id:
+                return str(request_id)
+    last_turn = conv.get("last_turn") or {}
+    if last_turn.get("request_id"):
+        return str(last_turn.get("request_id"))
+    for session in list(conv.get("sessions") or []):
+        last_turn = session.get("last_turn") or {}
+        if last_turn.get("request_id"):
+            return str(last_turn.get("request_id"))
+    return None
+
+
 def _turns_for_tui_conversation(
     conversations: list[dict], conversation_id: str | None
 ) -> list[dict]:
@@ -3179,10 +3299,29 @@ def _turn_tree_for_tui_conversation(
     return []
 
 
-def _conversation_id_for_turn(conversations: list[dict], turn_id: str) -> str | None:
+def _conversation_id_for_turn(
+    conversations: list[dict],
+    turn_id: str,
+    flat_rows: list[dict] | None = None,
+) -> str | None:
     for conv in conversations:
         if any(t.get("request_id") == turn_id for t in conv.get("turns", [])):
             return str(conv["conversation_id"])
+    if flat_rows:
+        session_id = ""
+        direct_conversation_id = ""
+        for row in flat_rows:
+            if row.get("request_id") != turn_id:
+                continue
+            session_id = str(row.get("session_id") or "")
+            direct_conversation_id = str(row.get("conversation_id") or "")
+            break
+        if direct_conversation_id:
+            return direct_conversation_id
+        if session_id:
+            for conv in conversations:
+                if session_id in set(str(sid) for sid in list(conv.get("session_ids") or [])):
+                    return str(conv["conversation_id"])
     return None
 
 
@@ -3192,6 +3331,12 @@ def _conversation_state(turns: list[dict]) -> str:
     if any(t.get("state") == "upstream_error" for t in turns):
         return "upstream_error"
     return "completed" if turns else "empty"
+
+
+def _conversation_state_from_meta(conv: dict) -> str:
+    if any(bool(session.get("has_error")) for session in list(conv.get("sessions") or [])):
+        return "upstream_error"
+    return "completed" if int(conv.get("total_turns") or 0) > 0 else "empty"
 
 
 def _average_cache_ratio(turns: list[dict]) -> float:
@@ -3218,6 +3363,16 @@ def _conversation_summary(conv: dict, turns: list[dict]) -> str:
         return str(turns[0].get("summary") or turns[0].get("request_id") or conv["conversation_id"])
     last_turn = conv.get("last_turn") or {}
     return str(last_turn.get("request_id") or conv["conversation_id"])
+
+
+def _conversation_summary_from_meta(conv: dict) -> str:
+    for session in list(conv.get("sessions") or []):
+        first_turn = session.get("first_turn") or {}
+        summary = first_turn.get("summary")
+        if summary:
+            return str(summary)
+    last_turn = conv.get("last_turn") or {}
+    return str(last_turn.get("summary") or last_turn.get("request_id") or conv["conversation_id"])
 
 
 def _pending_tui_request_row(app, entry: dict) -> dict:
@@ -5751,10 +5906,15 @@ class _DSU:
             self._parent[rc] = rp
 
 
-def _derive_conversations(store) -> list[dict]:
+def _derive_conversations(
+    store,
+    *,
+    build_context: _TuiSnapshotBuildContext | None = None,
+) -> list[dict]:
     from ctxpress.proxy.formats.detector import get_format
     from ctxpress.proxy.session import classify_request, extract_task_lineage_details
 
+    context = build_context or _TuiSnapshotBuildContext(store)
     sessions = store.list_sessions()
 
     sess_meta: list[dict] = []
@@ -5765,7 +5925,7 @@ def _derive_conversations(store) -> list[dict]:
         raw = None
         if s.turns:
             latest_turn = s.turns[-1]
-            raw = _get_raw_request(store, latest_turn.request_id)
+            raw = context.raw_request(latest_turn.request_id)
         if raw:
             fmt = get_format(s.format)
             if fmt:
@@ -5776,7 +5936,7 @@ def _derive_conversations(store) -> list[dict]:
         all_raws: list[dict] = []
         previous_turn = None
         for t in s.turns:
-            r = _get_raw_request(store, t.request_id)
+            r = context.raw_request(t.request_id)
             if r:
                 lineage_parent = previous_turn or t
                 all_raws.append(
@@ -5794,16 +5954,28 @@ def _derive_conversations(store) -> list[dict]:
 
         last_turn_obj = None
         first_turn_obj = None
+        token_total = 0
+        cache_total = 0.0
+        cache_count = 0
+        has_error = False
         if s.turns:
             first = s.turns[0]
-            first_turn_obj = {"request_id": first.request_id}
+            first_turn_obj = {"request_id": first.request_id, "summary": _turn_summary(first)}
             t = s.turns[-1]
             last_turn_obj = {
                 "request_id": t.request_id,
                 "input_tokens": t.usage.input_tokens if t.usage else 0,
                 "output_tokens": t.usage.output_tokens if t.usage else 0,
                 "cache_hit_ratio": t.usage.cache_hit_ratio if t.usage else 0.0,
+                "summary": _turn_summary(t),
             }
+            for t in s.turns:
+                token_total += int(t.analysis.total_tokens or 0)
+                if t.usage:
+                    cache_total += float(t.usage.cache_hit_ratio or 0.0)
+                    cache_count += 1
+                if t.error or int(t.status_code or 0) >= 400:
+                    has_error = True
         sess_meta.append(
             {
                 "session_id": s.session_id,
@@ -5816,6 +5988,9 @@ def _derive_conversations(store) -> list[dict]:
                 "fmt": s.format,
                 "first_turn": first_turn_obj,
                 "last_turn": last_turn_obj,
+                "tokens": token_total,
+                "cache_read_ratio": cache_total / cache_count if cache_count else 0.0,
+                "has_error": has_error,
             }
         )
 
@@ -5893,6 +6068,17 @@ def _derive_conversations(store) -> list[dict]:
     for root_key, members in merged.items():
         members.sort(key=lambda m: m["first_seen"])
         total_turns = sum(m["turn_count"] for m in members)
+        total_tokens = sum(int(m.get("tokens") or 0) for m in members)
+        cache_weight = sum(int(m.get("turn_count") or 0) for m in members)
+        cache_read_ratio = (
+            sum(
+                float(m.get("cache_read_ratio") or 0.0) * int(m.get("turn_count") or 0)
+                for m in members
+            )
+            / cache_weight
+            if cache_weight
+            else 0.0
+        )
         first_seen = members[0]["first_seen"]
         last_seen = max(m["last_seen"] for m in members)
         model = members[0]["model"]
@@ -5928,7 +6114,11 @@ def _derive_conversations(store) -> list[dict]:
                         "turn_count": m["turn_count"],
                         "first_seen": m["first_seen"],
                         "last_seen": m["last_seen"],
+                        "first_turn": m["first_turn"],
                         "last_turn": m["last_turn"],
+                        "tokens": m.get("tokens") or 0,
+                        "cache_read_ratio": m.get("cache_read_ratio") or 0.0,
+                        "has_error": bool(m.get("has_error")),
                     }
                     for m in members
                 ],
@@ -5936,6 +6126,8 @@ def _derive_conversations(store) -> list[dict]:
                     lineage_edges_by_key.values(), groups, dsu, root_key
                 ),
                 "total_turns": total_turns,
+                "tokens": total_tokens,
+                "cache_read_ratio": cache_read_ratio,
                 "model": model,
                 "first_seen": first_seen,
                 "last_seen": last_seen,

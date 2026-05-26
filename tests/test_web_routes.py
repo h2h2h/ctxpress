@@ -1850,6 +1850,90 @@ def test_conversations_main_and_auxiliary_grouped():
     assert tui["selected_turn_id"] == "main_r1"
 
 
+def test_tui_requests_keeps_non_selected_conversations_lightweight():
+    bus = EventBus()
+    store = MemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    _emit_turn_with_raw(
+        store,
+        "main_a",
+        "sess_a",
+        {
+            "model": "deepseek-chat",
+            "tools": [{"type": "function", "function": {"name": "Bash", "parameters": {}}}],
+            "messages": [{"role": "user", "content": "Fix auth flow"}],
+        },
+    )
+    _emit_turn_with_raw(
+        store,
+        "main_b",
+        "sess_b",
+        {
+            "model": "deepseek-chat",
+            "tools": [{"type": "function", "function": {"name": "Bash", "parameters": {}}}],
+            "messages": [{"role": "user", "content": "Review billing export"}],
+        },
+    )
+
+    convs = c.get("/_api/conversations").json()["conversations"]
+    assert len(convs) == 2
+    selected_conversation_id = convs[0]["conversation_id"]
+
+    data = c.get(
+        f"/_api/tui/requests?selected_conversation_id={selected_conversation_id}"
+    ).json()
+
+    assert data["turns"]
+    for conv in data["conversations"]:
+        if conv["conversation_id"] == selected_conversation_id:
+            assert conv["turns"] == data["turns"]
+            assert conv["turn_tree"] == data["turn_tree"]
+            continue
+        assert "turns" not in conv
+        assert "turn_tree" not in conv
+        assert "lineage_edges" not in conv
+        assert "lineage_edge_count" in conv
+
+
+def test_tui_requests_reuses_raw_request_within_snapshot():
+    class CountingMemoryStore(MemoryStore):
+        def __init__(self) -> None:
+            super().__init__()
+            self.raw_body_reads = 0
+
+        def get_raw_body(self, request_id: str):
+            self.raw_body_reads += 1
+            return super().get_raw_body(request_id)
+
+    bus = EventBus()
+    store = CountingMemoryStore()
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=5757),
+        upstream=UpstreamConfig(url="http://127.0.0.1:1"),
+    )
+    app = create_app(cfg, bus, store)
+    c = TestClient(app, raise_server_exceptions=False)
+
+    raw = {
+        "model": "deepseek-chat",
+        "tools": [{"type": "function", "function": {"name": "Bash", "parameters": {}}}],
+        "messages": [{"role": "user", "content": "Investigate perf"}],
+    }
+    _emit_turn_with_raw(store, "perf_1", "sess_perf", raw)
+    _emit_turn_with_raw(store, "perf_2", "sess_perf", raw)
+
+    data = c.get("/_api/tui/requests").json()
+
+    assert data["turns"]
+    assert store.raw_body_reads == 2
+
+
 def test_conversations_different_user_content_separate():
     bus = EventBus()
     store = MemoryStore()
