@@ -6,7 +6,7 @@ from ctxpress.memory.canonical_turns import (
 )
 
 
-def test_anthropic_request_extracts_current_user_and_tool_outline() -> None:
+def test_anthropic_request_extracts_current_user_without_prior_tool_outline() -> None:
     body = {
         "model": "claude-sonnet-4",
         "messages": [
@@ -47,8 +47,7 @@ def test_anthropic_request_extracts_current_user_and_tool_outline() -> None:
     )
 
     assert turn.user_text == "Implement phase 2."
-    assert "tool_use Read (toolu_1)" in turn.tool_outline
-    assert "tool_result sqlite contents (toolu_1)" in turn.tool_outline
+    assert turn.tool_outline == ""
     assert turn.source_refs
     assert turn.metadata["provider_format"] == "anthropic"
     assert turn.content_hash

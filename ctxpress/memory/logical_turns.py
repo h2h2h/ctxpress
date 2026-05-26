@@ -44,9 +44,13 @@ def current_user_turn(
         text = user_intent_text(message.get("content")).strip()
         if not text or text.startswith("<system-reminder>"):
             continue
-        digest = hashlib.sha256(text.encode("utf-8", "ignore")).hexdigest()[:16]
-        return LogicalUserTurn(index=index, text=text, key=f"{index}:{digest}")
+        return LogicalUserTurn(index=index, text=text, key=logical_turn_key(index, text))
     return None
+
+
+def logical_turn_key(index: int, text: str) -> str:
+    digest = hashlib.sha256(text.encode("utf-8", "ignore")).hexdigest()[:16]
+    return f"{index}:{digest}"
 
 
 def user_turn_metadata(

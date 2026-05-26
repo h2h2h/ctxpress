@@ -1523,8 +1523,7 @@ def test_sessions_and_turns_populated(store: SqliteStore) -> None:
     ).fetchall()
     assert len(turns) == 1
     assert turns[0][0:5] == ("r1", "s1", 0, "r1", "current canonical request")
-    assert "tool_use Read (toolu_1)" in turns[0][5]
-    assert "tool_result file body (toolu_1)" in turns[0][5]
+    assert turns[0][5] == ""
     assert json.loads(turns[0][6])
     assert turns[0][7]
 

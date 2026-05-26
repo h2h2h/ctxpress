@@ -11,7 +11,7 @@ import json
 from dataclasses import replace
 from typing import Any
 
-from ctxpress.memory.logical_turns import current_user_turn, user_intent_text
+from ctxpress.memory.logical_turns import current_user_turn, logical_turn_key, user_intent_text
 from ctxpress.memory.models import CanonicalTurn
 from ctxpress.observe.sources import source_ref_id_for_path
 
@@ -31,8 +31,22 @@ def canonical_turn_from_request(
     body = raw_body if isinstance(raw_body, dict) else {}
     messages = body.get("messages")
     message_list = messages if isinstance(messages, list) else []
-    user_text, user_paths, user_turn_meta = _current_user_text(message_list)
-    tool_outline, tool_paths = _tool_outline(message_list)
+    current_turn = current_user_turn(message_list)
+    if current_turn is not None:
+        user_text = current_turn.text
+        user_paths = (f"/messages/{current_turn.index}",)
+        user_turn_meta = {
+            "user_turn_index": current_turn.index,
+            "user_turn_key": current_turn.key,
+            "logical_turn_key": current_turn.key,
+        }
+        tool_outline, tool_paths = _tool_outline(
+            message_list,
+            start_index=current_turn.index,
+        )
+    else:
+        user_text, user_paths, user_turn_meta = "", (), {}
+        tool_outline, tool_paths = "", ()
     source_refs = tuple(
         source_ref_id_for_path(turn_id, path)
         for path in dict.fromkeys([*user_paths, *tool_paths])
@@ -99,6 +113,7 @@ def canonical_turns_from_visible_history(
             "current_request_id": current_request_id,
             "message_start_index": group["start_index"],
             "message_end_index": group["end_index"],
+            **_history_user_turn_metadata(group),
         }
         turn = CanonicalTurn(
             turn_id=turn_id,
@@ -161,21 +176,6 @@ def canonical_turn_semantic_hash(turn: CanonicalTurn) -> str:
     }
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
-
-
-def _current_user_text(messages: list[object]) -> tuple[str, tuple[str, ...], dict[str, object]]:
-    turn = current_user_turn(messages)
-    if turn is not None:
-        return (
-            turn.text,
-            (f"/messages/{turn.index}",),
-            {
-                "user_turn_index": turn.index,
-                "user_turn_key": turn.key,
-                "logical_turn_key": turn.key,
-            },
-        )
-    return "", (), {}
 
 
 def _closed_history_turn_groups(messages: list[object]) -> tuple[dict[str, object], ...]:
@@ -241,6 +241,18 @@ def _finalize_history_group(group: dict[str, object]) -> dict[str, object]:
         "assistant_text": "\n".join(str(part) for part in group["assistant_parts"]),
         "tool_outline": "\n".join(str(row) for row in group["tool_rows"]),
         "source_paths": tuple(str(path) for path in group["source_paths"]),
+    }
+
+
+def _history_user_turn_metadata(group: dict[str, object]) -> dict[str, object]:
+    start_index = group.get("start_index")
+    if not isinstance(start_index, int):
+        return {}
+    key = logical_turn_key(start_index, str(group.get("user_text") or ""))
+    return {
+        "user_turn_index": start_index,
+        "user_turn_key": key,
+        "logical_turn_key": key,
     }
 
 
@@ -326,11 +338,17 @@ def _message_tool_outline(
     return tuple((row, path) for row, path in rows if row)
 
 
-def _tool_outline(messages: list[object]) -> tuple[str, tuple[str, ...]]:
+def _tool_outline(
+    messages: list[object],
+    *,
+    start_index: int = 0,
+) -> tuple[str, tuple[str, ...]]:
     rows: list[str] = []
     paths: list[str] = []
     tool_names_by_id = _tool_names_by_id(messages)
-    for message_index, message in enumerate(messages):
+    start = min(max(0, int(start_index)), len(messages))
+    for message_index in range(start, len(messages)):
+        message = messages[message_index]
         if not isinstance(message, dict):
             continue
         for row, path in _message_tool_outline(message, message_index, tool_names_by_id):

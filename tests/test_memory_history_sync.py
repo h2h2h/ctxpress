@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from ctxpress.memory.canonical_turns import (
+    canonical_turn_from_request,
     canonical_turn_content_hash,
     canonical_turns_from_visible_history,
 )
@@ -22,6 +23,7 @@ from ctxpress.memory.models import (
     MemoryEvent,
     RawEventContextRef,
 )
+from ctxpress.memory.logical_turns import logical_turn_key
 from ctxpress.memory.segmentation import MemoryEventBuilder
 from ctxpress.store.sqlite import SqliteStore
 
@@ -58,6 +60,9 @@ def test_visible_history_extracts_closed_turns_and_skips_current_user() -> None:
     assert turn.assistant_text == "We decided to add history sync."
     assert turn.metadata["history_sync"] is True
     assert turn.metadata["current_request_id"] == "req-current"
+    assert turn.metadata["user_turn_index"] == 0
+    assert turn.metadata["logical_turn_key"] == turn.metadata["user_turn_key"]
+    assert str(turn.metadata["logical_turn_key"]).startswith("0:")
     assert turn.content_hash
     assert visible_history_turn_ids(
         session_id="sess-history",
@@ -109,6 +114,63 @@ def test_visible_history_keeps_tool_outline_with_owning_turn() -> None:
     assert turn.assistant_text == "I found the write path."
     assert "tool_use Read (toolu_read)" in turn.tool_outline
     assert "tool_result sqlite store source (toolu_read)" in turn.tool_outline
+
+
+def test_canonical_turn_from_request_scopes_tools_to_current_logical_turn() -> None:
+    body = {
+        "messages": [
+            {"role": "user", "content": "@explore 介绍这个项目"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "call_intro",
+                        "type": "function",
+                        "function": {"name": "task", "arguments": "{}"},
+                    }
+                ],
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "call_intro",
+                "content": "intro task result",
+            },
+            {"role": "assistant", "content": "项目介绍回答"},
+            {"role": "user", "content": "只是压缩吗，涉及 memory retrieval 方面吗"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "call_memory",
+                        "type": "function",
+                        "function": {"name": "task", "arguments": "{}"},
+                    }
+                ],
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "call_memory",
+                "content": "memory retrieval task result",
+            },
+        ],
+    }
+
+    turn = canonical_turn_from_request(
+        turn_id="req-memory",
+        session_id="sess-scope",
+        turn_index=1,
+        timestamp=1.0,
+        provider_format="openai-chat",
+        raw_body=body,
+    )
+
+    assert turn.user_text == "只是压缩吗，涉及 memory retrieval 方面吗"
+    assert "call_memory" in turn.tool_outline
+    assert "memory retrieval task result" in turn.tool_outline
+    assert "call_intro" not in turn.tool_outline
+    assert "intro task result" not in turn.tool_outline
 
 
 def test_visible_history_skips_in_progress_tool_loop_without_final_assistant() -> None:
@@ -295,6 +357,142 @@ def test_sync_visible_history_reuses_live_turn_with_shifted_index(store: SqliteS
         "req-held",
         "req-live",
     ]
+
+
+def test_sync_visible_history_reuses_dirty_live_turn_by_logical_key(
+    store: SqliteStore,
+) -> None:
+    user_text = "只是压缩吗，涉及 memory retrieval 方面吗"
+    assistant_text = "Kompact 目前是纯单向压缩代理，没有真正的 memory retrieval 功能。"
+    live = CanonicalTurn(
+        turn_id="req-memory",
+        session_id="sess-dirty-history",
+        turn_index=1,
+        timestamp=1.0,
+        request_id="req-memory",
+        user_text=user_text,
+        assistant_text=assistant_text,
+        tool_outline=(
+            "tool_use task (call_intro)\n"
+            "tool_result intro task result (call_intro)\n"
+            "tool_use task (call_memory)\n"
+            "tool_result memory retrieval task result (call_memory)"
+        ),
+        metadata={
+            "logical_turn_key": logical_turn_key(0, user_text),
+            "user_turn_key": logical_turn_key(0, user_text),
+        },
+    )
+    store.write_canonical_turn(replace(live, content_hash=canonical_turn_content_hash(live)))
+    body = {
+        "messages": [
+            {"role": "user", "content": user_text},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "call_memory",
+                        "type": "function",
+                        "function": {"name": "task", "arguments": "{}"},
+                    }
+                ],
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "call_memory",
+                "content": "memory retrieval task result",
+            },
+            {"role": "assistant", "content": assistant_text},
+            {"role": "user", "content": "接下来讨论 cache。"},
+        ],
+    }
+
+    result = sync_visible_history(
+        store,
+        session_id="sess-dirty-history",
+        provider_format="openai-chat",
+        raw_body=body,
+        current_request_id="req-cache",
+        timestamp=2.0,
+    )
+
+    assert result.visible_turn_ids == ("req-memory",)
+    assert result.existing_turn_ids == ("req-memory",)
+    assert result.written_turn_ids == ()
+    assert [turn.turn_id for turn in store.list_canonical_turns("sess-dirty-history")] == [
+        "req-memory"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_memory_event_builder_does_not_include_history_duplicate_after_restart_sync(
+    store: SqliteStore,
+) -> None:
+    user_text = "只是压缩吗，涉及 memory retrieval 方面吗"
+    assistant_text = "Kompact 目前是纯单向压缩代理，没有真正的 memory retrieval 功能。"
+    live = CanonicalTurn(
+        turn_id="req-memory",
+        session_id="sess-restart-dedupe",
+        turn_index=1,
+        timestamp=1.0,
+        request_id="req-memory",
+        user_text=user_text,
+        assistant_text=assistant_text,
+        tool_outline=(
+            "tool_use task (call_intro)\n"
+            "tool_result intro task result (call_intro)\n"
+            "tool_use task (call_memory)\n"
+            "tool_result memory retrieval task result (call_memory)"
+        ),
+        metadata={
+            "logical_turn_key": logical_turn_key(0, user_text),
+            "user_turn_key": logical_turn_key(0, user_text),
+        },
+    )
+    store.write_canonical_turn(replace(live, content_hash=canonical_turn_content_hash(live)))
+    body = {
+        "messages": [
+            {"role": "user", "content": user_text},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "call_memory",
+                        "type": "function",
+                        "function": {"name": "task", "arguments": "{}"},
+                    }
+                ],
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "call_memory",
+                "content": "memory retrieval task result",
+            },
+            {"role": "assistant", "content": assistant_text},
+            {"role": "user", "content": "接下来讨论 cache。"},
+        ],
+    }
+    sync_visible_history(
+        store,
+        session_id="sess-restart-dedupe",
+        provider_format="openai-chat",
+        raw_body=body,
+        current_request_id="req-cache",
+        timestamp=2.0,
+    )
+    builder = MemoryEventBuilder(
+        store=store,
+        embedding_provider=HashingEmbeddingProvider(dim=16),
+        llm_provider=None,
+        clock=lambda: 3.0,
+    )
+
+    result = await builder.process_session("sess-restart-dedupe")
+
+    assert len(result.events) == 1
+    assert store.list_memory_event_turn_ids(result.events[0].event_id) == ("req-memory",)
 
 
 def test_memory_index_status_requires_ready_event_assets(store: SqliteStore) -> None:

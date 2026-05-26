@@ -221,6 +221,14 @@ def _matching_existing_turn(store, *, session_id: str, turn):
         return previous
     if not hasattr(store, "list_canonical_turns"):
         return None
+    if _is_history_sync_turn(turn):
+        previous = _matching_existing_logical_turn(
+            store,
+            session_id=session_id,
+            turn=turn,
+        )
+        if previous is not None:
+            return previous
     semantic_hash = canonical_turn_semantic_hash(turn)
     candidates: list[tuple[int, int, float, object]] = []
     incoming_is_history = _is_history_sync_turn(turn)
@@ -251,6 +259,40 @@ def _matching_existing_turn(store, *, session_id: str, turn):
         )
     )
     return candidates[0][3]
+
+
+def _matching_existing_logical_turn(store, *, session_id: str, turn):
+    incoming_key = _logical_turn_key(turn)
+    if not incoming_key:
+        return None
+    candidates: list[tuple[float, object]] = []
+    for existing in store.list_canonical_turns(session_id) or ():
+        if getattr(existing, "turn_id", "") == getattr(turn, "turn_id", ""):
+            continue
+        if _is_history_sync_turn(existing):
+            continue
+        if _logical_turn_key(existing) != incoming_key:
+            continue
+        if str(getattr(existing, "user_text", "") or "") != str(
+            getattr(turn, "user_text", "") or ""
+        ):
+            continue
+        if str(getattr(existing, "assistant_text", "") or "") != str(
+            getattr(turn, "assistant_text", "") or ""
+        ):
+            continue
+        candidates.append((float(getattr(existing, "timestamp", 0.0) or 0.0), existing))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0])
+    return candidates[0][1]
+
+
+def _logical_turn_key(turn) -> str:
+    metadata = getattr(turn, "metadata", {}) or {}
+    if not isinstance(metadata, dict):
+        return ""
+    return str(metadata.get("logical_turn_key") or metadata.get("user_turn_key") or "")
 
 
 def _is_history_sync_turn(turn) -> bool:
