@@ -1755,6 +1755,78 @@ def test_auto_memory_under_turn_threshold_forwards_transparent(upstream_recorder
         was.close()
 
 
+def test_auto_memory_skips_tool_continuation_request(upstream_recorder, tmp_path):
+    from ctxpress.proxy.formats import detect_format
+    from ctxpress.proxy.session import identify_session
+    from ctxpress.store.memory import MemoryStore
+    from ctxpress.store.sqlite import SqliteStore, WriteAheadStore
+
+    rec, upstream_url = upstream_recorder
+    raw = {
+        "model": "mimo-v2.5-pro",
+        "messages": [
+            {"role": "user", "content": "phase seven retrieval question"},
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "id": "call_grep",
+                        "type": "function",
+                        "function": {"name": "grep", "arguments": "{}"},
+                    }
+                ],
+            },
+            {"role": "tool", "tool_call_id": "call_grep", "content": "Found 557 matches"},
+        ],
+    }
+    fmt = detect_format(raw, "/v1/chat/completions")
+    assert fmt is not None
+    sqlite = SqliteStore(tmp_path / "auto_memory_tool_continuation.db")
+    _write_auto_memory_fixture(sqlite, session_id=identify_session(raw, fmt))
+    mem = MemoryStore()
+    was = WriteAheadStore(mem=mem, sqlite=sqlite, warmup_events=100)
+    cfg = Config(
+        listen=ListenConfig(host="127.0.0.1", port=_free_port()),
+        upstream=UpstreamConfig(url=upstream_url),
+        context_window=ContextWindowConfig(default=20_000),
+        auto={
+            "enabled": True,
+            "assembly_threshold": 0.00001,
+            "memory_retrieval_timeout_s": 0.5,
+            "memory_assembly_max_tokens": 1024,
+            "memory_assembly_safety_margin_tokens": 0,
+        },
+        memory=MemoryConfig(enabled=True, run_after_turns=2),
+    )
+    app = create_app(cfg, EventBus(), store=was)
+    server = _ServerThread(app, cfg.listen.host, cfg.listen.port)
+    server.start()
+    _wait_for_port(cfg.listen.host, cfg.listen.port)
+    body = json.dumps(raw).encode("utf-8")
+
+    try:
+        r = httpx.post(
+            f"http://{cfg.listen.host}:{cfg.listen.port}/v1/chat/completions",
+            content=body,
+            headers={"content-type": "application/json"},
+            timeout=10.0,
+        )
+
+        assert r.status_code == 200
+        assert rec.bodies[-1] == body
+        assert sqlite._conn.execute("SELECT count(*) FROM materialized_payloads").fetchone()[0] == 0
+        forwarded = sqlite._conn.execute(
+            "SELECT source, payload_json FROM forwarded_payloads"
+        ).fetchone()
+        assert forwarded is not None
+        assert forwarded[0] == "transparent"
+        assert json.loads(forwarded[1]) == raw
+    finally:
+        server.stop()
+        server.join(timeout=5.0)
+        was.close()
+
+
 def test_auto_memory_retrieves_assembles_and_forwards_manifest(upstream_recorder, tmp_path):
     from ctxpress.proxy.formats import detect_format
     from ctxpress.proxy.session import identify_session

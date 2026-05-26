@@ -74,17 +74,19 @@ class SentenceTransformersEmbeddingProvider:
         self.model_key = f"{self.provider}:{self.model}"
         self._model = None
         self._model_lock = threading.Lock()
+        self._encode_lock = threading.Lock()
 
     async def embed(self, texts: Sequence[str]) -> list[tuple[float, ...]]:
         return await asyncio.to_thread(self._embed_sync, list(texts))
 
     def _embed_sync(self, texts: list[str]) -> list[tuple[float, ...]]:
         model = self._load_model()
-        vectors = model.encode(
-            texts,
-            normalize_embeddings=self.normalize,
-            show_progress_bar=False,
-        )
+        with self._encode_lock:
+            vectors = model.encode(
+                texts,
+                normalize_embeddings=self.normalize,
+                show_progress_bar=False,
+            )
         return [tuple(float(x) for x in vector) for vector in vectors]
 
     def _load_model(self):

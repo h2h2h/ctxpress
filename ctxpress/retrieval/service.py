@@ -582,29 +582,9 @@ def _open_event_turn_seeds(
 
 
 def _turn_is_closed(turn) -> bool:
-    metadata = getattr(turn, "metadata", {}) or {}
-    memory_kind = str(metadata.get("memory_kind") or "")
-    logical_status = str(metadata.get("logical_turn_status") or "")
-    if memory_kind == "provider_request":
-        return False
-    if logical_status in {"pending_response", "open_tool_call", "empty_response", "aborted"}:
-        return False
-    try:
-        response_tool_call_count = int(metadata.get("response_tool_call_count") or 0)
-    except (TypeError, ValueError):
-        response_tool_call_count = 0
-    if response_tool_call_count > 0:
-        return False
-    if metadata.get("history_sync") and not str(
-        getattr(turn, "assistant_text", "") or ""
-    ).strip():
-        return False
-    if memory_kind == "logical_turn":
-        return bool(str(getattr(turn, "assistant_text", "") or "").strip())
-    return bool(
-        str(getattr(turn, "assistant_text", "") or "").strip()
-        or str(getattr(turn, "tool_outline", "") or "").strip()
-    )
+    from ctxpress.memory.logical_turns import is_closed_logical_turn
+
+    return is_closed_logical_turn(turn)
 
 
 def _similarity(left: Sequence[float], right: Sequence[float]) -> float:

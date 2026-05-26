@@ -11,6 +11,7 @@ import json
 from dataclasses import replace
 from typing import Any
 
+from ctxpress.memory.logical_turns import current_user_turn, user_intent_text
 from ctxpress.memory.models import CanonicalTurn
 from ctxpress.observe.sources import source_ref_id_for_path
 
@@ -163,21 +164,15 @@ def canonical_turn_semantic_hash(turn: CanonicalTurn) -> str:
 
 
 def _current_user_text(messages: list[object]) -> tuple[str, tuple[str, ...], dict[str, object]]:
-    for index in range(len(messages) - 1, -1, -1):
-        message = messages[index]
-        if not isinstance(message, dict) or message.get("role") != "user":
-            continue
-        text = _user_intent_text(message.get("content"))
-        if not text:
-            continue
-        digest = hashlib.sha256(text.encode("utf-8", "ignore")).hexdigest()[:16]
+    turn = current_user_turn(messages)
+    if turn is not None:
         return (
-            text,
-            (f"/messages/{index}",),
+            turn.text,
+            (f"/messages/{turn.index}",),
             {
-                "user_turn_index": index,
-                "user_turn_key": f"{index}:{digest}",
-                "logical_turn_key": f"{index}:{digest}",
+                "user_turn_index": turn.index,
+                "user_turn_key": turn.key,
+                "logical_turn_key": turn.key,
             },
         )
     return "", (), {}
@@ -186,14 +181,17 @@ def _current_user_text(messages: list[object]) -> tuple[str, tuple[str, ...], di
 def _closed_history_turn_groups(messages: list[object]) -> tuple[dict[str, object], ...]:
     groups: list[dict[str, object]] = []
     current: dict[str, object] | None = None
+    current_user = current_user_turn(messages)
     tool_names_by_id = _tool_names_by_id(messages)
     for index, message in enumerate(messages):
         if not isinstance(message, dict):
             continue
         role = str(message.get("role") or "")
-        user_text = _user_intent_text(message.get("content"))
+        user_text = user_intent_text(message.get("content"))
         if role == "user" and user_text:
-            if _is_closed_history_group(current):
+            if _is_closed_history_group(current) and not _is_current_history_group(
+                current, current_user
+            ):
                 groups.append(current)
             current = {
                 "start_index": index,
@@ -215,7 +213,7 @@ def _closed_history_turn_groups(messages: list[object]) -> tuple[dict[str, objec
         for row, path in _message_tool_outline(message, index, tool_names_by_id):
             current["tool_rows"].append(row)  # type: ignore[index, union-attr]
             current["source_paths"].append(path)  # type: ignore[index, union-attr]
-    if _is_closed_history_group(current):
+    if _is_closed_history_group(current) and not _is_current_history_group(current, current_user):
         groups.append(current)
     return tuple(_finalize_history_group(group) for group in groups)
 
@@ -224,6 +222,15 @@ def _is_closed_history_group(group: dict[str, object] | None) -> bool:
     if group is None:
         return False
     return bool(group.get("assistant_parts"))
+
+
+def _is_current_history_group(group: dict[str, object] | None, current_user) -> bool:
+    if group is None or current_user is None:
+        return False
+    start_index = group.get("start_index")
+    if not isinstance(start_index, int):
+        return False
+    return start_index == int(current_user.index)
 
 
 def _finalize_history_group(group: dict[str, object]) -> dict[str, object]:
@@ -259,22 +266,7 @@ def _history_turn_id(
 
 
 def _user_intent_text(content: Any) -> str:
-    if isinstance(content, str):
-        return content.strip()
-    if isinstance(content, list):
-        parts: list[str] = []
-        for block in content:
-            if isinstance(block, str) and block.strip():
-                parts.append(block.strip())
-                continue
-            if not isinstance(block, dict):
-                continue
-            if str(block.get("type") or "") == "text" and isinstance(block.get("text"), str):
-                parts.append(str(block["text"]).strip())
-        return "\n".join(part for part in parts if part)
-    if isinstance(content, dict) and isinstance(content.get("text"), str):
-        return str(content["text"]).strip()
-    return ""
+    return user_intent_text(content)
 
 
 def _message_tool_outline(

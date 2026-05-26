@@ -144,6 +144,35 @@ def test_visible_history_skips_in_progress_tool_loop_without_final_assistant() -
     assert turns == ()
 
 
+def test_visible_history_skips_current_tool_loop_even_with_assistant_text() -> None:
+    body = {
+        "messages": [
+            {"role": "user", "content": "Investigate memory implementation."},
+            {"role": "assistant", "content": "I will inspect the repository."},
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "id": "call_grep",
+                        "type": "function",
+                        "function": {"name": "grep", "arguments": "{}"},
+                    }
+                ],
+            },
+            {"role": "tool", "tool_call_id": "call_grep", "content": "Found 557 matches"},
+        ],
+    }
+
+    turns = canonical_turns_from_visible_history(
+        session_id="sess-tool-loop-with-text",
+        provider_format="openai-chat",
+        raw_body=body,
+        current_request_id="req-current",
+    )
+
+    assert turns == ()
+
+
 def test_sync_visible_history_is_idempotent(store: SqliteStore) -> None:
     body = {
         "messages": [

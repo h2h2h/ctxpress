@@ -384,6 +384,8 @@ def _canonical_turn_for_request(store, session_id: str, request_id: str):
 
 
 def _completed_memory_turn_count(store, session_id: str, current_request_id: str) -> int:
+    from ctxpress.memory.logical_turns import is_closed_logical_turn
+
     if store is None or not hasattr(store, "list_canonical_turns"):
         return 0
     try:
@@ -394,7 +396,7 @@ def _completed_memory_turn_count(store, session_id: str, current_request_id: str
         1
         for turn in turns
         if getattr(turn, "request_id", None) != current_request_id
-        and bool(str(getattr(turn, "assistant_text", "") or "").strip())
+        and is_closed_logical_turn(turn)
     )
 
 

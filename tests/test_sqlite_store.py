@@ -1575,6 +1575,48 @@ def test_end_updates_canonical_turn(store: SqliteStore) -> None:
     assert "response_text" not in json.loads(payload)
 
 
+def test_auxiliary_title_request_is_observation_only_canonical_turn(
+    store: SqliteStore,
+) -> None:
+    body = {
+        "model": "mimo-v2.5-pro",
+        "messages": [
+            {"role": "system", "content": "You are a title generator."},
+            {"role": "user", "content": "Generate a title for this conversation:"},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "介绍这个项目"},
+                    {
+                        "type": "text",
+                        "text": "<system-reminder>\n# Plan Mode\n</system-reminder>",
+                    },
+                ],
+            },
+        ],
+    }
+    store.write_event(
+        _start("r_title", sid="s_title", format="openai-chat", model="mimo-v2.5-pro"),
+        body=body,
+    )
+    store.write_event(
+        _end(
+            "r_title",
+            response_text="项目介绍",
+            response_preview="项目介绍",
+            response_text_chars=len("项目介绍"),
+        )
+    )
+
+    turn = store.get_canonical_turn("r_title")
+    assert turn is not None
+    assert turn.user_text == "介绍这个项目"
+    assert turn.assistant_text == "项目介绍"
+    assert turn.metadata["request_kind"] == "auxiliary"
+    assert turn.metadata["memory_kind"] == "observation_only"
+    assert turn.metadata["logical_turn_status"] == "auxiliary"
+
+
 def test_tool_call_provider_request_becomes_logical_turn_only_on_final_answer(
     store: SqliteStore,
 ) -> None:

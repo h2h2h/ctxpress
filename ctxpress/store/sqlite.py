@@ -3028,12 +3028,16 @@ class SqliteStore:
             request_id=ev.request_id,
             created_at=ev.timestamp,
         )
+        request_kind = _request_kind_for_body(prepared_body, ev.format)
+        logical_status = "auxiliary" if request_kind == "auxiliary" else "pending_response"
+        memory_kind = "observation_only" if request_kind == "auxiliary" else "provider_request"
         turn = dataclasses.replace(
             turn,
             metadata={
                 **dict(turn.metadata),
-                "memory_kind": "provider_request",
-                "logical_turn_status": "pending_response",
+                "request_kind": request_kind,
+                "memory_kind": memory_kind,
+                "logical_turn_status": logical_status,
             },
         )
         self._conn.execute(
@@ -3112,7 +3116,10 @@ class SqliteStore:
             updated_metadata["response_tool_call_count"] = response_tool_call_count
             if response_tool_names:
                 updated_metadata["response_tool_names"] = list(response_tool_names)
-            if response_tool_call_count > 0:
+            if updated_metadata.get("request_kind") == "auxiliary":
+                updated_metadata["memory_kind"] = "observation_only"
+                updated_metadata["logical_turn_status"] = "auxiliary"
+            elif response_tool_call_count > 0:
                 updated_metadata["memory_kind"] = "provider_request"
                 updated_metadata["logical_turn_status"] = "open_tool_call"
             elif response_text.strip() and updated_metadata.get("logical_turn_key"):
@@ -3830,6 +3837,23 @@ def _decode_atom_id_set(raw) -> set:
         if isinstance(parsed, str):
             return {AtomId(parsed)}
     return set()
+
+
+def _request_kind_for_body(body: dict | None, fmt_name: str) -> str:
+    if not isinstance(body, dict):
+        return "unknown"
+    try:
+        from ctxpress.proxy.formats import get_format
+        from ctxpress.proxy.session import classify_request
+
+        fmt = get_format(fmt_name)
+        if fmt is None:
+            return "unknown"
+        request_kind, _content_key = classify_request(body, fmt)
+        return request_kind
+    except Exception:
+        _log.debug("sqlite request classification failed", exc_info=True)
+        return "unknown"
 
 
 def _serialize_event(event: Event) -> str:

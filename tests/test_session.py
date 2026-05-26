@@ -282,6 +282,50 @@ def test_classify_main_and_auxiliary_share_content_key():
     assert main_key == aux_key, "main first-user == aux last-user for same real conversation"
 
 
+def test_classify_ignores_system_reminder_when_grouping_auxiliary_title_request():
+    fmt = OpenAIChatFormat()
+    main_body = {
+        "model": "deepseek-chat",
+        "tools": [{"type": "function", "function": {"name": "Read", "parameters": {}}}],
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "介绍这个项目"},
+                    {
+                        "type": "text",
+                        "text": "<system-reminder>\n# Plan Mode\n</system-reminder>",
+                    },
+                ],
+            },
+        ],
+    }
+    aux_body = {
+        "model": "deepseek-chat",
+        "messages": [
+            {"role": "system", "content": "You are a title generator."},
+            {"role": "user", "content": "Generate a title for this conversation:"},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "介绍这个项目"},
+                    {
+                        "type": "text",
+                        "text": "<system-reminder>\n# Plan Mode\n</system-reminder>",
+                    },
+                ],
+            },
+        ],
+    }
+
+    main_kind, main_key = classify_request(main_body, fmt)
+    aux_kind, aux_key = classify_request(aux_body, fmt)
+
+    assert main_kind == "main"
+    assert aux_kind == "auxiliary"
+    assert main_key == aux_key
+
+
 def test_classify_normal_does_not_share_key_with_main():
     fmt = OpenAIChatFormat()
     normal_body = {

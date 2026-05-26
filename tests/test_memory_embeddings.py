@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import threading
 import time
 import types
 
@@ -60,6 +61,9 @@ def test_quantile_interpolates_scores() -> None:
 @pytest.mark.asyncio
 async def test_sentence_transformer_load_is_thread_safe(monkeypatch: pytest.MonkeyPatch) -> None:
     load_calls: list[tuple[str, dict[str, str]]] = []
+    encode_active = 0
+    max_encode_active = 0
+    encode_lock = threading.Lock()
 
     class FakeSentenceTransformer:
         def __init__(self, model_path: str, **kwargs: str) -> None:
@@ -73,8 +77,15 @@ async def test_sentence_transformer_load_is_thread_safe(monkeypatch: pytest.Monk
             normalize_embeddings: bool,
             show_progress_bar: bool,
         ) -> list[list[float]]:
+            nonlocal encode_active, max_encode_active
             assert normalize_embeddings is True
             assert show_progress_bar is False
+            with encode_lock:
+                encode_active += 1
+                max_encode_active = max(max_encode_active, encode_active)
+            time.sleep(0.01)
+            with encode_lock:
+                encode_active -= 1
             return [[float(len(text)), 1.0] for text in texts]
 
     fake_module = types.SimpleNamespace(SentenceTransformer=FakeSentenceTransformer)
@@ -92,3 +103,4 @@ async def test_sentence_transformer_load_is_thread_safe(monkeypatch: pytest.Monk
     assert len(load_calls) == 1
     assert load_calls[0] == ("/tmp/fake-bge-m3", {"device": "cpu"})
     assert all(len(batch) == 1 for batch in results)
+    assert max_encode_active == 1

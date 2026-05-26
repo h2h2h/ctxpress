@@ -3074,7 +3074,7 @@ def _tui_turn_row(sess, turn, turn_index: int, request_kind: str, raw: dict | No
 def _tui_user_turn_meta(fmt_name: str, raw: dict | None) -> dict:
     if not isinstance(raw, dict):
         return {}
-    from ctxpress.observe.tokens import message_to_text
+    from ctxpress.memory.logical_turns import user_turn_metadata
     from ctxpress.proxy.formats.detector import get_format
 
     fmt = get_format(fmt_name)
@@ -3082,37 +3082,7 @@ def _tui_user_turn_meta(fmt_name: str, raw: dict | None) -> dict:
     if not isinstance(raw_msgs, list):
         return {}
     sys_role = fmt.system_message_role() if fmt else None
-    current: tuple[int, str] | None = None
-    for raw_index, msg in enumerate(raw_msgs):
-        if not isinstance(msg, dict):
-            continue
-        role = str(msg.get("role") or "")
-        if sys_role and role == sys_role:
-            continue
-        if role != "user" or _is_tool_result_only_user_message(msg):
-            continue
-        text, _kinds = message_to_text(msg)
-        text = text.strip()
-        if not text or text.startswith("<system-reminder>"):
-            continue
-        current = (raw_index, text)
-    if current is None:
-        return {}
-    raw_index, text = current
-    digest = hashlib.sha256(text.encode("utf-8", "ignore")).hexdigest()[:16]
-    return {
-        "user_turn_key": f"{raw_index}:{digest}",
-        "user_turn_index": raw_index,
-        "user_turn_message_count": len(raw_msgs),
-        "user_turn_summary": text,
-    }
-
-
-def _is_tool_result_only_user_message(msg: dict) -> bool:
-    content = msg.get("content")
-    if not isinstance(content, list) or not content:
-        return False
-    return all(isinstance(block, dict) and block.get("type") == "tool_result" for block in content)
+    return user_turn_metadata(raw_msgs, system_role=sys_role)
 
 
 def _tui_turn_tree(turns: list[dict], lineage_edges: list[dict]) -> list[dict]:
@@ -4240,13 +4210,15 @@ def _hitl_memory_index_state(app, request_id: str) -> dict[str, object] | None:
 
 
 def _hitl_completed_memory_turn_count(store, session_id: str, current_request_id: str) -> int:
+    from ctxpress.memory.logical_turns import is_closed_logical_turn
+
     if store is None or not hasattr(store, "list_canonical_turns"):
         return 0
     return sum(
         1
         for turn in store.list_canonical_turns(session_id)
         if getattr(turn, "request_id", None) != current_request_id
-        and bool(str(getattr(turn, "assistant_text", "") or "").strip())
+        and is_closed_logical_turn(turn)
     )
 
 

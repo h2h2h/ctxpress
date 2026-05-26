@@ -14,6 +14,12 @@ from ctxpress.memory.history import (
     sync_visible_history,
     visible_history_turn_ids,
 )
+from ctxpress.memory.logical_turns import (
+    current_user_turn,
+    is_closed_logical_turn,
+    payload_starts_logical_turn,
+    user_turn_metadata,
+)
 from ctxpress.memory.models import (
     BoundaryAnchor,
     BoundaryCandidate,
@@ -41,7 +47,11 @@ __all__ = [
     "canonical_turn_with_response",
     "HistorySyncResult",
     "MemoryIndexStatus",
+    "current_user_turn",
+    "is_closed_logical_turn",
     "memory_index_status",
+    "payload_starts_logical_turn",
     "sync_visible_history",
+    "user_turn_metadata",
     "visible_history_turn_ids",
 ]

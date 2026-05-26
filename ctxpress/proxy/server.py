@@ -265,6 +265,7 @@ async def _dispatch(
     is_streaming = False
     model = ""
     session_id = ""
+    request_kind = "unknown"
 
     if body_bytes:
         ctype = request.headers.get("content-type", "").lower()
@@ -287,6 +288,7 @@ async def _dispatch(
             is_streaming = fmt.extract_stream(parsed)
             model = fmt.extract_model(parsed)
             session_id = identify_session(parsed, fmt)
+            request_kind = _classify_request_kind(parsed, fmt)
 
     # Even if we couldn't analyze, we still emit a placeholder so RequestEnd
     # has something to pair with. Session = "untracked" for non-LLM traffic.
@@ -321,6 +323,7 @@ async def _dispatch(
         model=model or "-",
         stream=is_streaming,
         body_bytes=len(body_bytes),
+        request_kind=request_kind,
     )
 
     visible_history_turn_ids: tuple[str, ...] = ()
@@ -416,6 +419,7 @@ async def _dispatch(
         config is not None
         and parsed is not None
         and fmt is not None
+        and request_kind != "auxiliary"
         and (config.mode.default == "auto" or config.auto.enabled)
     )
     if auto_active:
@@ -721,7 +725,9 @@ async def _auto_memory_assemble_and_forward(
     visible_history_turn_ids: tuple[str, ...] = (),
     compression_state: dict[str, dict[str, object]] | None = None,
 ) -> Response | None:
+    from ctxpress.memory.logical_turns import payload_starts_logical_turn
     from ctxpress.proxy.auto_policy import choose_auto_context_state
+    from ctxpress.proxy.formats.detector import get_format
 
     completed_turns = _completed_memory_turn_count(store, session_id, request_id)
     current_turn_count = completed_turns + 1
@@ -746,6 +752,12 @@ async def _auto_memory_assemble_and_forward(
         "visible_history_turn_ids": list(visible_history_turn_ids),
         "auto_context_state": decision.as_dict(),
     }
+    fmt = get_format(fmt_name)
+    logical_turn_entry = payload_starts_logical_turn(
+        parsed,
+        system_role=fmt.system_message_role() if fmt else None,
+    )
+    trace["logical_turn_entry"] = logical_turn_entry
     if decision.state == "transport":
         log_stage(
             pipeline="auto_memory",
@@ -754,6 +766,25 @@ async def _auto_memory_assemble_and_forward(
             request_id=request_id,
             session_id=session_id,
             reason=decision.reason,
+            raw_payload_tokens=raw_payload_tokens,
+            context_window=context_window,
+            assembly_threshold=config.auto.assembly_threshold,
+            threshold_tokens=decision.threshold_tokens,
+            current_turn_count=current_turn_count,
+            completed_turns=completed_turns,
+            turn_threshold=_AUTO_MEMORY_TEST_TURN_THRESHOLD,
+            trigger=decision.trigger,
+        )
+        return None
+
+    if not logical_turn_entry:
+        log_stage(
+            pipeline="auto_memory",
+            stage="context_state",
+            status="transport",
+            request_id=request_id,
+            session_id=session_id,
+            reason="non_user_boundary_request",
             raw_payload_tokens=raw_payload_tokens,
             context_window=context_window,
             assembly_threshold=config.auto.assembly_threshold,
@@ -1598,6 +1629,17 @@ def _sync_visible_memory_history(
 ) -> tuple[str, ...]:
     if not config.memory.enabled or store is None:
         return ()
+    fmt = get_format(fmt_name)
+    if fmt is not None and _classify_request_kind(raw_body, fmt) == "auxiliary":
+        log_stage(
+            pipeline="memory",
+            stage="history_sync",
+            status="skipped",
+            request_id=request_id,
+            session_id=session_id,
+            reason="auxiliary_request",
+        )
+        return ()
     try:
         from ctxpress.memory.history import sync_visible_history
 
@@ -1729,6 +1771,8 @@ def _completed_memory_turn_count(
     session_id: str,
     current_request_id: str,
 ) -> int:
+    from ctxpress.memory.logical_turns import is_closed_logical_turn
+
     if store is None or not hasattr(store, "list_canonical_turns"):
         return 0
     turns = store.list_canonical_turns(session_id)
@@ -1736,7 +1780,7 @@ def _completed_memory_turn_count(
         1
         for turn in turns
         if getattr(turn, "request_id", None) != current_request_id
-        and bool(str(getattr(turn, "assistant_text", "") or "").strip())
+        and is_closed_logical_turn(turn)
     )
 
 
@@ -3252,12 +3296,18 @@ def _empty_analysis() -> PayloadAnalysis:
 
 def _manual_hold_eligible(parsed: dict, fmt: PayloadFormat) -> bool:
     """Return whether a request should consume the manual hold-next latch."""
+    return _classify_request_kind(parsed, fmt) != "auxiliary"
+
+
+def _classify_request_kind(parsed: dict | None, fmt: PayloadFormat | None) -> str:
+    if parsed is None or fmt is None:
+        return "unknown"
     try:
         request_kind, _ = classify_request(parsed, fmt)
     except Exception:
-        _log.exception("request classification failed during manual HITL check")
-        return True
-    return request_kind != "auxiliary"
+        _log.exception("request classification failed")
+        return "unknown"
+    return request_kind
 
 
 def _looks_like_json(body: bytes) -> bool:

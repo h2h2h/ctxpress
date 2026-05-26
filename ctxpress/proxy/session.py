@@ -43,6 +43,7 @@ import json
 import uuid
 from dataclasses import dataclass
 
+from ctxpress.memory.logical_turns import clean_user_intent_text
 from ctxpress.observe.tokens import message_to_text
 from ctxpress.proxy.formats.base import PayloadFormat
 
@@ -73,6 +74,7 @@ def _extract_signals(body: dict, fmt: PayloadFormat) -> RequestSignals:
             continue
         if role == "user":
             text, _ = message_to_text(msg)
+            text = clean_user_intent_text(text)
             if text:
                 user_texts.append(text)
         elif role == "assistant":

@@ -28,6 +28,17 @@ class MemoryEventScheduler:
         start = self._starts.pop(event.request_id, None)
         if start is None:
             return
+        if _is_auxiliary_request(start):
+            log_stage(
+                pipeline="memory",
+                stage="memory_build",
+                status="skipped",
+                request_id=event.request_id,
+                session_id=start.session_id,
+                reason="auxiliary_request",
+                status_code=event.status_code,
+            )
+            return
         if event.error is not None or event.status_code >= 400:
             log_stage(
                 pipeline="memory",
@@ -144,3 +155,20 @@ class MemoryEventScheduler:
         except RuntimeError:
             return
         self._schedule(loop, session_id)
+
+
+def _is_auxiliary_request(start: RequestStart) -> bool:
+    if not isinstance(start.raw_body, dict):
+        return False
+    try:
+        from ctxpress.proxy.formats import get_format
+        from ctxpress.proxy.session import classify_request
+
+        fmt = get_format(start.format)
+        if fmt is None:
+            return False
+        request_kind, _content_key = classify_request(start.raw_body, fmt)
+        return request_kind == "auxiliary"
+    except Exception:
+        _log.debug("memory scheduler request classification failed", exc_info=True)
+        return False
