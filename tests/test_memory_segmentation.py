@@ -39,7 +39,8 @@ class FakeMemoryLLM:
     async def complete_json(self, prompt: str, *, system: str, max_tokens: int = 512):
         self.calls.append({"prompt": prompt, "system": system, "max_tokens": max_tokens})
         if "compact retrieval topic" in prompt:
-            if "熟悉 ctxpress" in prompt:
+            current_prompt = prompt.split("[Current Conversation]", 1)[-1]
+            if "熟悉 ctxpress" in current_prompt:
                 return {
                     "topic": "ctxpress project familiarization",
                     "keywords": ["ctxpress"],
@@ -931,11 +932,30 @@ async def test_memory_event_builder_dedupes_shifted_equivalent_history_turns(
     )
 
 
-def test_topic_signal_prompt_uses_only_full_canonical_text() -> None:
+def test_topic_signal_prompt_uses_recurrent_context_and_current_text() -> None:
+    previous_turn = CanonicalTurn(
+        turn_id="turn-prev",
+        session_id="sess-1",
+        turn_index=0,
+        timestamp=0.5,
+        request_id="req-prev",
+        user_text="我们先讨论英雄联盟的祖安设定。",
+        assistant_text="祖安是皮尔特沃夫下方的污染城市。",
+        content_hash="hash-prev",
+        created_at=0.5,
+    )
+    previous_signal = TurnTopicSignal(
+        signal_id="signal-prev",
+        turn_id="turn-prev",
+        topic="Zaun lore",
+        keywords=("Zaun", "League of Legends"),
+        content_hash="hash-prev",
+        created_at=0.5,
+    )
     turn = CanonicalTurn(
         turn_id="turn-topic",
         session_id="sess-1",
-        turn_index=0,
+        turn_index=1,
         timestamp=1.0,
         request_id="req-topic",
         user_text="介绍英雄联盟 图奇 的背景故事",
@@ -945,8 +965,20 @@ def test_topic_signal_prompt_uses_only_full_canonical_text() -> None:
         created_at=1.0,
     )
 
-    prompt = _render_topic_prompt(turn, 6000)
+    prompt = _render_topic_prompt(
+        turn,
+        6000,
+        previous_turn=previous_turn,
+        previous_signal=previous_signal,
+    )
 
+    assert "ES-Mem-style recurrent extraction strategy" in prompt
+    assert "[Previous Conversation]" in prompt
+    assert "User: 我们先讨论英雄联盟的祖安设定。" in prompt
+    assert "[Previous Conversation's Topic and Keywords]" in prompt
+    assert "topic: Zaun lore" in prompt
+    assert "keywords: Zaun, League of Legends" in prompt
+    assert "[Current Conversation]" in prompt
     assert "Full canonical text:" in prompt
     assert "\nUser:\n" not in prompt
     assert "\nAssistant:\n" not in prompt

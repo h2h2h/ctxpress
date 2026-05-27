@@ -48,7 +48,7 @@ from ctxpress.memory.relations import EventRelationDetector
 
 _log = logging.getLogger(__name__)
 
-TOPIC_PROMPT_VERSION = "ctxpress-topic-v2"
+TOPIC_PROMPT_VERSION = "ctxpress-topic-v3-recurrent"
 BOUNDARY_PROMPT_VERSION = "ctxpress-boundary-v2"
 SUMMARY_PROMPT_VERSION = "ctxpress-event-summary-v1"
 ANCHOR_PROMPT_VERSION = "ctxpress-boundary-anchor-v1"
@@ -170,6 +170,7 @@ class MemoryEventBuilder:
             turns = _dedupe_equivalent_turns(turns)
             if not turns:
                 return ProcessedSession(session_id, (), (), (), ())
+            all_closed_turns = turns
             preserved_closed_events: tuple[MemoryEvent, ...] = ()
             preserved_closed_turn_ids: set[str] = set()
             if (
@@ -201,13 +202,30 @@ class MemoryEventBuilder:
                         (),
                     )
 
+            previous_turns = _previous_turn_by_turn_id(all_closed_turns)
             existing_signals = _latest_signal_by_turn(self.store.list_turn_topic_signals(session_id))
+            signal_by_turn = dict(existing_signals)
             signals: list[TurnTopicSignal] = []
             for turn in turns:
+                previous_turn = previous_turns.get(turn.turn_id)
+                previous_signal = (
+                    signal_by_turn.get(previous_turn.turn_id) if previous_turn is not None else None
+                )
+                if previous_turn is not None and not _signal_matches_turn(
+                    previous_signal,
+                    previous_turn,
+                    self.store,
+                ):
+                    previous_signal = None
                 signal = existing_signals.get(turn.turn_id)
                 if not _signal_matches_turn(signal, turn, self.store):
-                    signal = await self._extract_topic_signal(turn)
+                    signal = await self._extract_topic_signal(
+                        turn,
+                        previous_turn=previous_turn,
+                        previous_signal=previous_signal,
+                    )
                     self.store.write_turn_topic_signal(signal)
+                signal_by_turn[turn.turn_id] = signal
                 signals.append(signal)
 
             candidates, decisions, boundary_right_turns = await self._decide_boundaries(
@@ -264,7 +282,13 @@ class MemoryEventBuilder:
                     )
         return child_ids
 
-    async def _extract_topic_signal(self, turn: CanonicalTurn) -> TurnTopicSignal:
+    async def _extract_topic_signal(
+        self,
+        turn: CanonicalTurn,
+        *,
+        previous_turn: CanonicalTurn | None = None,
+        previous_signal: TurnTopicSignal | None = None,
+    ) -> TurnTopicSignal:
         topic = ""
         keywords: tuple[str, ...] = ()
         extracted_facts = ()
@@ -273,7 +297,12 @@ class MemoryEventBuilder:
         llm_keys: tuple[str, ...] = ()
         if _should_use_llm(self.llm_provider):
             llm_attempted = True
-            prompt = _render_topic_prompt(turn, self.segmentation.max_prompt_chars)
+            prompt = _render_topic_prompt(
+                turn,
+                self.segmentation.max_prompt_chars,
+                previous_turn=previous_turn,
+                previous_signal=previous_signal,
+            )
             try:
                 with memory_llm_log_context(turn_id=turn.turn_id):
                     data = await self.llm_provider.complete_json(
@@ -1308,6 +1337,16 @@ def _latest_signal_by_turn(signals: Sequence[TurnTopicSignal]) -> dict[str, Turn
     return out
 
 
+def _previous_turn_by_turn_id(turns: Sequence[CanonicalTurn]) -> dict[str, CanonicalTurn]:
+    out: dict[str, CanonicalTurn] = {}
+    previous: CanonicalTurn | None = None
+    for turn in turns:
+        if previous is not None:
+            out[turn.turn_id] = previous
+        previous = turn
+    return out
+
+
 def _signal_matches_turn(
     signal: TurnTopicSignal | None,
     turn: CanonicalTurn,
@@ -1322,23 +1361,64 @@ def _signal_matches_turn(
     return store.get_embedding_record(signal.embedding_ref) is not None
 
 
-def _render_topic_prompt(turn: CanonicalTurn, max_chars: int) -> str:
-    body = _turn_text(turn)
-    return _truncate(
-        "Extract a compact retrieval topic and durable fact candidates for this canonical turn.\n"
-        "Facts should help future memory retrieval or context assembly. Extract the durable "
-        "fact behind a request or answer, not the mere act of asking. Do not extract tentative "
-        "discussion, generic tool chatter, or one-off phrasing. Preserve concrete names, paths, "
-        "numbers, dates, decisions, constraints, preferences, and project/task state when useful.\n"
-        "Allowed fact_type values: preference, decision, constraint, project_state, task_state, "
-        "memory.\n"
+def _render_topic_prompt(
+    turn: CanonicalTurn,
+    max_chars: int,
+    *,
+    previous_turn: CanonicalTurn | None = None,
+    previous_signal: TurnTopicSignal | None = None,
+) -> str:
+    previous_body = _previous_turn_prompt_text(previous_turn, max_chars=max_chars)
+    previous_topic = _previous_signal_prompt_text(previous_signal)
+    prefix = (
+        "Extract a compact retrieval topic, core keywords, and durable fact candidates "
+        "for this canonical turn.\n"
+        "Use an ES-Mem-style recurrent extraction strategy: focus primarily on the "
+        "current conversation, but refer to the previous conversation and its topic "
+        "signal to maintain temporal continuity and reduce semantic drift. Do not "
+        "blindly copy the previous topic; if the topic continues, phrase the current "
+        "focus specifically.\n"
+        "Facts must be extracted from the current conversation only. Facts should help "
+        "future memory retrieval or context assembly. Extract the durable fact behind "
+        "a request or answer, not the mere act of asking. Do not extract tentative "
+        "discussion, generic tool chatter, or one-off phrasing. Preserve concrete names, "
+        "paths, numbers, dates, decisions, constraints, preferences, and project/task "
+        "state when useful.\n"
+        "Allowed fact_type values: preference, decision, constraint, project_state, "
+        "task_state, memory.\n"
         'Return JSON: {"topic": "...", "keywords": ["...", "..."], "facts": '
         '[{"subject":"...","verb":"...","object":"...","what":"...",'
         '"fact_type":"memory","confidence":0.0,"importance":0.0}]}.\n\n'
+        "[Previous Conversation]\n"
+        f"{previous_body}\n\n"
+        "[Previous Conversation's Topic and Keywords]\n"
+        f"{previous_topic}\n\n"
+        "[Current Conversation]\n"
         f"Turn id: {turn.turn_id}\n"
-        f"Full canonical text:\n{body}",
+        "Full canonical text:\n"
+    )
+    current_budget = max(1000, max_chars - len(prefix) - 64)
+    body = _truncate(_turn_text(turn), current_budget)
+    return _truncate(
+        f"{prefix}{body}",
         max_chars,
     )
+
+
+def _previous_turn_prompt_text(turn: CanonicalTurn | None, *, max_chars: int) -> str:
+    if turn is None:
+        return "(none)"
+    budget = max(500, min(1200, max_chars // 4))
+    text = _turn_text(turn)
+    return _truncate(text, budget) if text else "(empty)"
+
+
+def _previous_signal_prompt_text(signal: TurnTopicSignal | None) -> str:
+    if signal is None:
+        return "(none)"
+    keywords = ", ".join(signal.keywords) if signal.keywords else "(none)"
+    topic = signal.topic.strip() or "(none)"
+    return f"topic: {topic}\nkeywords: {keywords}"
 
 
 def _render_boundary_prompt(
