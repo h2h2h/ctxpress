@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
 
 DEPTH_ORDER: dict[CardKind, tuple[CardDepth, ...]] = {
-    "event": ("full", "summary", "preview", "stub", "omit"),
+    "event": ("summary", "omit"),
     "turn": ("full", "summary", "preview", "stub", "omit"),
     "segment": ("full", "summary", "preview", "stub", "omit"),
     "fact": ("full", "stub", "omit"),
@@ -77,8 +77,14 @@ class GreedyAssemblyPlanner:
         items: list[AssemblyItem] = []
         trace: list[dict[str, object]] = []
         protected_turn_id_set = {str(turn_id) for turn_id in protected_turn_ids if str(turn_id)}
+        parent_cards = {
+            card.origin_event_id: card
+            for card in cards
+            if _is_event_parent(card) and card.origin_event_id
+        }
+        selected_parent_event_ids: set[str] = set()
         ranked_cards = sorted(
-            cards,
+            (card for card in cards if not _is_event_parent(card)),
             key=lambda card: (
                 -card.retrieval_score,
                 _retrieval_rank(card),
@@ -88,11 +94,55 @@ class GreedyAssemblyPlanner:
         )
         for rank, card in enumerate(ranked_cards, start=1):
             remaining_before = remaining
+            parent_card = (
+                parent_cards.get(card.origin_event_id)
+                if _triggers_parent_summary(card)
+                and card.origin_event_id not in selected_parent_event_ids
+                else None
+            )
+            parent_cost = _depth_cost(parent_card, "summary") if parent_card is not None else 0
             protected_overlap = _protected_overlap(card, protected_turn_id_set)
             if protected_overlap:
                 choice = _protected_turn_choice()
             else:
-                choice = _choose_depth(card, remaining_before)
+                choice = _choose_depth(card, max(0, remaining_before - parent_cost))
+                if parent_card is not None and parent_cost > remaining_before:
+                    choice = _parent_required_choice(parent_card, remaining_before)
+                elif parent_card is not None and choice.depth == "omit":
+                    parent_cost = 0
+            if parent_card is not None and choice.depth != "omit":
+                parent_item = AssemblyItem(
+                    card_id=parent_card.card_id,
+                    card_kind=parent_card.card_kind,
+                    depth="summary",
+                    placement=_placement(parent_card, "summary"),
+                    token_cost=parent_cost,
+                    reason="implicit parent summary for selected child",
+                    source_refs=parent_card.source_refs,
+                    origin_event_id=parent_card.origin_event_id,
+                )
+                items.append(parent_item)
+                trace.append(
+                    {
+                        "card_id": parent_card.card_id,
+                        "card_kind": parent_card.card_kind,
+                        "origin_event_id": parent_card.origin_event_id,
+                        "retrieval_rank": "implicit_parent",
+                        "retrieval_score": parent_card.retrieval_score,
+                        "available_depths": list(parent_card.available_depths),
+                        "attempted_depths": ["summary"],
+                        "selected_depth": "summary",
+                        "token_cost": parent_cost,
+                        "remaining_before": remaining_before,
+                        "remaining_after": max(0, remaining_before - parent_cost),
+                        "decision": "selected_implicit_parent",
+                        "blocked_depths": [],
+                        "protected_turn_overlap": [],
+                    }
+                )
+                remaining = max(0, remaining - parent_cost)
+                selected_parent_event_ids.add(parent_card.origin_event_id)
+                remaining_before = remaining
             remaining = max(0, remaining - choice.token_cost)
             items.append(
                 AssemblyItem(
@@ -210,6 +260,25 @@ def _protected_turn_choice() -> _DepthChoice:
     )
 
 
+def _parent_required_choice(parent_card: ProjectedCard, remaining: int) -> _DepthChoice:
+    cost = _depth_cost(parent_card, "summary")
+    return _DepthChoice(
+        depth="omit",
+        token_cost=0,
+        attempted_depths=("omit",),
+        blocked_depths=(
+            {
+                "depth": "summary",
+                "reason": "parent_summary_exceeds_remaining_budget",
+                "token_cost": cost,
+                "remaining": remaining,
+                "parent_card_id": parent_card.card_id,
+            },
+        ),
+        decision="omitted_parent_summary_required",
+    )
+
+
 def _choose_depth(card: ProjectedCard, remaining: int) -> _DepthChoice:
     attempted: list[CardDepth] = []
     blocked: list[dict[str, object]] = []
@@ -267,6 +336,20 @@ def _depth_allowed(card: ProjectedCard, depth: CardDepth) -> tuple[bool, str]:
     if card.card_kind == "tool_cluster" and depth not in {"full", "stub", "omit"}:
         return False, "tool_cluster_has_no_partial_summary_depth"
     return True, ""
+
+
+def _is_event_parent(card: ProjectedCard) -> bool:
+    return (
+        card.card_kind == "event"
+        and card.provenance.get("projection") == "event_parent"
+        and card.provenance.get("role") == "parent_context"
+    )
+
+
+def _triggers_parent_summary(card: ProjectedCard) -> bool:
+    if card.card_kind in {"source_span", "event"}:
+        return False
+    return bool(card.origin_event_id)
 
 
 def _depth_cost(card: ProjectedCard, depth: CardDepth) -> int:

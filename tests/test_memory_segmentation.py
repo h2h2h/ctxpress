@@ -476,6 +476,11 @@ async def test_memory_event_builder_creates_signals_boundaries_and_events(store:
     assert len(active_facts) == 1
     assert active_facts[0].source_turn_ids == ("turn-1",)
     assert "before refactor planning" in active_facts[0].what
+    retrieval_index = store.get_event_retrieval_index(events[0].event_id)
+    assert retrieval_index is not None
+    assert retrieval_index.summary_id == first_summary.summary_id
+    assert retrieval_index.source_fact_ids == (active_facts[0].fact_id,)
+    assert store.get_embedding_record(retrieval_index.embedding_ref) is not None
     assert any(fact.source_turn_ids == ("turn-2",) for fact in candidate_facts)
     assert any(fact.superseded_by == active_facts[0].fact_id for fact in superseded_facts)
 

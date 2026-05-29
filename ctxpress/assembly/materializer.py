@@ -6,16 +6,26 @@ import dataclasses
 import hashlib
 import json
 from dataclasses import dataclass
-from typing import Literal
 
-from ctxpress.assembly.models import AssemblyPlan, CardDepth, ProjectedCard
+from ctxpress.assembly.models import AssemblyItem, AssemblyPlan, CardDepth, ProjectedCard
 from ctxpress.blocks.model import Atom
 from ctxpress.hitl.manifest import build_manifest_plan, materialize_manifest_payload
 from ctxpress.hitl.model import ManifestPlan, ManifestSection
 from ctxpress.hitl.provider_graph import build_provider_graph
-from ctxpress.memory.models import CanonicalTurn, RawEventContextRef
+from ctxpress.memory.models import CanonicalTurn, EventSummary, MemoryEvent, RawEventContextRef
 from ctxpress.observe.tokens import TokenCounter
 from ctxpress.recipe.materializer import MaterializedPayload
+
+
+_TURN_SORT_FALLBACK = 1_000_000_000
+_EVENT_BUNDLE_ORDER_HINT = (
+    "Events below are ordered chronologically from oldest to newest by MemoryEvent order; "
+    "event numbers and turn spans increase over time."
+)
+_EVENT_BUNDLE_UPDATE_HINT = (
+    "When facts conflict, treat later events as possible updates to earlier events unless "
+    "the current user request says otherwise."
+)
 
 
 @dataclass(frozen=True)
@@ -24,6 +34,21 @@ class AssemblyMaterialization:
     materialized_payload: MaterializedPayload
     selected_card_ids: tuple[str, ...]
     manifest_plan: ManifestPlan
+
+
+@dataclass(frozen=True)
+class _SelectedMemoryCard:
+    item: AssemblyItem
+    card: ProjectedCard
+    position: int
+
+
+@dataclass
+class _EventBundle:
+    event_id: str
+    event: MemoryEvent | None
+    first_position: int
+    selected: list[_SelectedMemoryCard]
 
 
 def materialize_memory_assembly_plan(
@@ -150,61 +175,210 @@ def memory_manifest_sections(
 ) -> list[ManifestSection]:
     """Render selected assembly cards into provider-neutral manifest sections."""
 
-    grouped: dict[str, list[str]] = {
-        "facts": [],
-        "summaries": [],
-        "tools": [],
-        "sources": [],
-    }
-    refs: dict[str, list[str]] = {key: [] for key in grouped}
-    ids: dict[str, list[str]] = {key: [] for key in grouped}
-    for item in plan.items:
+    bundles = _event_bundles(plan, card_by_id, store)
+    rows: list[str] = []
+    refs: list[str] = []
+    ids: list[str] = []
+    for bundle in sorted(bundles, key=_event_bundle_sort_key):
+        bundle_rows, bundle_ids, bundle_refs = _render_event_bundle(bundle, store)
+        if not bundle_rows:
+            continue
+        rows.extend(bundle_rows)
+        refs.extend(bundle_refs)
+        ids.extend(bundle_ids)
+
+    if not rows:
+        return []
+
+    text = "\n".join([_EVENT_BUNDLE_ORDER_HINT, _EVENT_BUNDLE_UPDATE_HINT, *rows])
+    return [
+        ManifestSection(
+            section="summaries",
+            title="Relevant Memory Events",
+            text=text,
+            card_ids=tuple(dict.fromkeys(ids)),
+            source_refs=tuple(dict.fromkeys(refs)),
+            token_estimate=counter.count_text(text),
+        )
+    ]
+
+
+def _event_bundles(
+    plan: AssemblyPlan,
+    card_by_id: dict[str, ProjectedCard],
+    store,
+) -> list[_EventBundle]:
+    bundles: dict[str, _EventBundle] = {}
+    for position, item in enumerate(plan.items):
         if item.depth == "omit":
             continue
         card = card_by_id.get(item.card_id)
-        if card is None:
+        if card is None or card.card_kind == "source_span":
             continue
-        key = _section_key(card.card_kind)
-        text = _text_for_depth(card, item.depth, store)
-        if not text:
-            continue
-        grouped[key].append(f"{card.title} ({item.depth}): {text}")
-        refs[key].extend(card.source_refs)
-        ids[key].append(card.card_id)
-
-    titles = {
-        "facts": "Retrieved Facts",
-        "summaries": "Retrieved Memory",
-        "tools": "Retrieved Tool Evidence",
-        "sources": "Retrieved Sources",
-    }
-    sections: list[ManifestSection] = []
-    for key in ("facts", "summaries", "tools", "sources"):
-        rows = grouped[key]
-        if not rows:
-            continue
-        text = "\n".join(rows)
-        sections.append(
-            ManifestSection(
-                section=key,  # type: ignore[arg-type]
-                title=titles[key],
-                text=text,
-                card_ids=tuple(ids[key]),
-                source_refs=tuple(dict.fromkeys(refs[key])),
-                token_estimate=counter.count_text(text),
+        event_id = card.origin_event_id.strip()
+        event = _memory_event(store, event_id)
+        group_id = event.event_id if event is not None else event_id or f"unknown:{position}"
+        bundle = bundles.get(group_id)
+        if bundle is None:
+            bundle = _EventBundle(
+                event_id=event.event_id if event is not None else event_id,
+                event=event,
+                first_position=position,
+                selected=[],
             )
-        )
-    return sections
+            bundles[group_id] = bundle
+        bundle.selected.append(_SelectedMemoryCard(item=item, card=card, position=position))
+    return list(bundles.values())
 
 
-def _section_key(kind: str) -> Literal["facts", "summaries", "tools", "sources"]:
-    if kind == "fact":
-        return "facts"
-    if kind in {"tool_cluster", "tool_evidence"}:
-        return "tools"
-    if kind == "source_span":
-        return "sources"
-    return "summaries"
+def _event_bundle_sort_key(bundle: _EventBundle) -> tuple[int, int, float, str]:
+    event = bundle.event
+    if event is None:
+        return (1, bundle.first_position, 0.0, bundle.event_id)
+    return (0, event.event_index, event.start_ts, event.event_id)
+
+
+def _render_event_bundle(
+    bundle: _EventBundle,
+    store,
+) -> tuple[list[str], list[str], list[str]]:
+    rows: list[str] = [f"- {_event_header(bundle, store)}"]
+    ids: list[str] = []
+    refs: list[str] = []
+
+    summary = _event_summary_text(bundle, store)
+    if summary:
+        rows.extend(_render_labeled_block("  - Summary:", summary, continuation_indent="    "))
+
+    event_cards = _selected_cards_for_kinds(bundle, {"event"}, store)
+    for selected in event_cards:
+        ids.append(selected.card.card_id)
+        refs.extend(selected.card.source_refs)
+
+    facts = _selected_cards_for_kinds(bundle, {"fact"}, store)
+    if facts:
+        rows.append("  - Facts:")
+        for selected in facts:
+            card_rows = _render_selected_card(selected, store, indent="    ")
+            if card_rows:
+                rows.extend(card_rows)
+                ids.append(selected.card.card_id)
+                refs.extend(selected.card.source_refs)
+
+    memory_cards = _selected_cards_for_kinds(bundle, {"turn", "segment", "atom"}, store)
+    if memory_cards:
+        rows.append("  - Turns:")
+        for selected in memory_cards:
+            card_rows = _render_selected_card(selected, store, indent="    ")
+            if card_rows:
+                rows.extend(card_rows)
+                ids.append(selected.card.card_id)
+                refs.extend(selected.card.source_refs)
+
+    tool_cards = _selected_cards_for_kinds(bundle, {"tool_cluster", "tool_evidence"}, store)
+    if tool_cards:
+        rows.append("  - Tool Evidence:")
+        for selected in tool_cards:
+            card_rows = _render_selected_card(selected, store, indent="    ")
+            if card_rows:
+                rows.extend(card_rows)
+                ids.append(selected.card.card_id)
+                refs.extend(selected.card.source_refs)
+
+    return rows if ids else [], ids, refs
+
+
+def _event_header(bundle: _EventBundle, store) -> str:
+    event = bundle.event
+    if event is None:
+        event_id = bundle.event_id or "unknown"
+        return f"Event unknown: {event_id}"
+    span = _event_turn_span(event, store)
+    return f"Event {event.event_index}: {event.event_id} [{span}]"
+
+
+def _event_turn_span(event: MemoryEvent, store) -> str:
+    start = _turn(store, event.start_turn_id)
+    end = _turn(store, event.end_turn_id)
+    if start is not None and end is not None:
+        return f"turns {start.turn_index}-{end.turn_index} ({event.start_turn_id} -> {event.end_turn_id})"
+    return f"turns {event.start_turn_id} -> {event.end_turn_id}"
+
+
+def _event_summary_text(bundle: _EventBundle, store) -> str:
+    event = bundle.event
+    if event is not None and event.summary_id and hasattr(store, "get_event_summary"):
+        summary = store.get_event_summary(event.summary_id)
+        if isinstance(summary, EventSummary) and summary.text.strip():
+            return summary.text.strip()
+
+    for selected in bundle.selected:
+        if selected.card.card_kind in {"event", "segment", "atom"} and selected.card.preview_text.strip():
+            return selected.card.preview_text.strip()
+    for selected in bundle.selected:
+        if selected.card.card_kind == "turn" and selected.card.preview_text.strip():
+            return selected.card.preview_text.strip()
+    return ""
+
+
+def _selected_cards_for_kinds(
+    bundle: _EventBundle,
+    kinds: set[str],
+    store,
+) -> list[_SelectedMemoryCard]:
+    selected = [row for row in bundle.selected if row.card.card_kind in kinds]
+    return sorted(selected, key=lambda row: _card_chronology_sort_key(row, store))
+
+
+def _card_chronology_sort_key(selected: _SelectedMemoryCard, store) -> tuple[int, int, str]:
+    turn_index = _earliest_backing_turn_index(selected.card, store)
+    return (turn_index, selected.position, selected.card.card_id)
+
+
+def _earliest_backing_turn_index(card: ProjectedCard, store) -> int:
+    indexes: list[int] = []
+    for turn_id in card.backing_turn_ids:
+        turn = _turn(store, turn_id)
+        if turn is not None:
+            indexes.append(turn.turn_index)
+    if indexes:
+        return min(indexes)
+
+    event = _memory_event(store, card.origin_event_id)
+    if event is not None:
+        turn = _turn(store, event.start_turn_id)
+        if turn is not None:
+            return turn.turn_index
+    return _TURN_SORT_FALLBACK
+
+
+def _render_selected_card(
+    selected: _SelectedMemoryCard,
+    store,
+    *,
+    indent: str,
+) -> list[str]:
+    card = selected.card
+    text = _text_for_depth(card, selected.item.depth, store).strip()
+    if not text:
+        return []
+    label = f"{card.title} ({selected.item.depth})"
+    return _render_labeled_block(f"{indent}- {label}:", text, continuation_indent=f"{indent}  ")
+
+
+def _render_labeled_block(label: str, text: str, *, continuation_indent: str) -> list[str]:
+    lines = [line.rstrip() for line in text.splitlines()]
+    lines = [line for line in lines if line]
+    if not lines:
+        return []
+    return [f"{label} {lines[0]}", *(f"{continuation_indent}{line}" for line in lines[1:])]
+
+
+def _memory_event(store, event_id: str) -> MemoryEvent | None:
+    if not event_id or not hasattr(store, "get_memory_event"):
+        return None
+    event = store.get_memory_event(event_id)
+    return event if isinstance(event, MemoryEvent) else None
 
 
 def _text_for_depth(card: ProjectedCard, depth: CardDepth, store) -> str:
@@ -222,6 +396,8 @@ def _text_for_depth(card: ProjectedCard, depth: CardDepth, store) -> str:
     if card.card_kind == "turn":
         return _turn_card_text(card, store) or card.preview_text
     if card.card_kind == "source_span":
+        return card.preview_text
+    if card.card_kind == "event":
         return card.preview_text
     return _raw_event_text(card.full_text_ref, store) or card.preview_text
 

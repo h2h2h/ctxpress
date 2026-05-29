@@ -7,10 +7,12 @@ import pytest
 from ctxpress.config import MemoryRetrievalConfig
 from ctxpress.feedback.model import FactRecord
 from ctxpress.memory.embeddings import text_sha256
+from ctxpress.memory.facts import fact_search_text
 from ctxpress.memory.models import (
     BoundaryAnchor,
     CanonicalTurn,
     EmbeddingRecord,
+    EventRetrievalIndex,
     EventSummary,
     FactRevision,
     MemoryEvent,
@@ -113,10 +115,117 @@ async def test_retrieval_falls_back_to_summary_scan_when_anchors_missing(
 
     assert [event.event_id for event in candidates.retrieved_events] == ["event-1", "event-0"]
     assert candidates.retrieved_events[0].score_boundary == 0.0
+
+
+@pytest.mark.asyncio
+async def test_retrieval_uses_event_retrieval_index_before_summary_embedding(
+    store: SqliteStore,
+) -> None:
+    _write_event(store, index=0, anchor_vec=None, summary_vec=(0.0, 1.0))
+    store.write_embedding_record(_embedding("emb:index-0", (1.0, 0.0)))
+    store.write_event_retrieval_index(
+        EventRetrievalIndex(
+            event_id="event-0",
+            summary_id="summary-0",
+            content_hash="hash-event-0",
+            source_fact_ids=("fact-threadpool",),
+            retrieval_text_hash="hash-index-0",
+            embedding_ref="emb:index-0",
+            created_at=1.0,
+            updated_at=2.0,
+        )
+    )
+    service = MemoryRetrievalService(
+        store=store,
+        embedding_provider=MapEmbeddingProvider({"threadpool query": (1.0, 0.0)}),
+        config=MemoryRetrievalConfig(anchor_top_k=10, expansion_window=3, fusion_alpha=0.70),
+    )
+
+    candidates = await service.retrieve(
+        request_id="req-index",
+        session_id="sess",
+        conversation_id="conv",
+        query_text="threadpool query",
+    )
+
+    assert [event.event_id for event in candidates.retrieved_events] == ["event-0"]
+    event = candidates.retrieved_events[0]
+    assert event.score_summary == pytest.approx(1.0)
+    assert event.retrieval_index_used is True
+    assert event.retrieval_text_hash == "hash-index-0"
+    assert event.source_fact_count == 1
+    assert event.candidate_origin == "retrieval_index"
     assert candidates.retrieval_trace is not None
     assert candidates.retrieval_trace.anchor_hits == ()
     assert candidates.retrieval_trace.fallback_reason == "anchor_index_missing_summary_scan"
-    assert len(candidates.candidate_cards) == 2
+    assert len(candidates.candidate_cards) == 1
+
+
+@pytest.mark.asyncio
+async def test_retrieval_computes_fact_semantic_scores_for_projection(
+    store: SqliteStore,
+) -> None:
+    turn = CanonicalTurn(
+        turn_id="turn-fact-semantic",
+        session_id="sess",
+        conversation_id="conv",
+        turn_index=0,
+        timestamp=1.0,
+        request_id="req-turn-fact-semantic",
+        user_text="Discuss loan paperwork.",
+        assistant_text="The pre-approval limit is recorded.",
+        content_hash="hash-turn-fact-semantic",
+    )
+    _write_turn_event(
+        store,
+        index=0,
+        event_id="event-fact-semantic",
+        summary_vec=(1.0, 0.0),
+        turns=(turn,),
+    )
+    fact = FactRecord(
+        fact_id="fact-semantic",
+        subject="Wells Fargo mortgage",
+        verb="has pre-approval amount",
+        object="$400,000",
+        what="The Wells Fargo mortgage pre-approval amount is $400,000.",
+        fact_type="memory",
+        status="active",
+        source="llm",
+        confidence=0.9,
+        importance=0.9,
+        source_segment_id=None,
+        source_turn_ids=("turn-fact-semantic",),
+        source_refs=(),
+        content_hash="hash-fact-semantic",
+        session_id="sess",
+        conversation_id="conv",
+    )
+    store.write_fact_record(fact)
+    fact_text = fact_search_text((fact,))
+    service = MemoryRetrievalService(
+        store=store,
+        embedding_provider=MapEmbeddingProvider(
+            {
+                "mortgage approval amount query": (1.0, 0.0),
+                fact_text: (1.0, 0.0),
+            }
+        ),
+        config=MemoryRetrievalConfig(anchor_top_k=10, expansion_window=3, fusion_alpha=0.70),
+    )
+
+    candidates = await service.retrieve(
+        request_id="req-fact-semantic",
+        session_id="sess",
+        conversation_id="conv",
+        query_text="mortgage approval amount query",
+    )
+
+    assert candidates.metadata["fact_semantic_scores"]["fact-semantic"] == pytest.approx(1.0)
+    fact_card = next(
+        card for card in candidates.candidate_cards if card["card_id"] == "fact:fact-semantic"
+    )
+    assert fact_card["score_breakdown"]["fact_semantic_score"] == pytest.approx(1.0)
 
 
 @pytest.mark.asyncio
@@ -258,7 +367,7 @@ async def test_turn_rerank_expands_top_events_into_ranked_turns(store: SqliteSto
     )
     assert candidates.retrieval_trace is not None
     assert candidates.retrieval_trace.turn_scores == candidates.retrieved_turns
-    assert candidates.metadata["card_projection"] == "memory_turn_assets_v1"
+    assert candidates.metadata["card_projection"] == "memory_turn_assets_v2"
     assert candidates.candidate_cards[0]["card_id"] == "turn:event-parent-lower:turn-match"
     assert candidates.candidate_cards[0]["card_kind"] == "turn"
 
@@ -506,7 +615,7 @@ async def test_retrieval_uses_closed_events_and_unprotected_open_event_turns(
     by_turn = {turn.turn_id: turn for turn in candidates.retrieved_turns}
     assert by_turn["turn-open-old"].score_breakdown["candidate_source"] == "open_event_unprotected"
     assert candidates.metadata["open_event_turn_candidates"] == 1
-    assert candidates.metadata["card_projection"] == "memory_turn_assets_v1"
+    assert candidates.metadata["card_projection"] == "memory_turn_assets_v2"
 
 
 @pytest.mark.asyncio

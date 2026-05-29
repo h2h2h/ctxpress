@@ -47,11 +47,12 @@ def test_memory_event_projects_event_fact_tool_and_source_cards(store: SqliteSto
 
     event = by_id["event:event-1"]
     assert event.card_kind == "event"
-    assert event.available_depths == ("full", "summary", "preview", "stub", "omit")
-    assert event.full_text_ref == "rawctx-1"
+    assert event.available_depths == ("summary", "omit")
+    assert event.full_text_ref is None
     assert event.backing_turn_ids == ("turn-1", "turn-2")
     assert event.retrieval_score == pytest.approx(0.91)
     assert event.score_breakdown["score_summary"] == pytest.approx(0.95)
+    assert event.provenance["raw_context_ref_id"] == "rawctx-1"
 
     fact = by_id["fact:fact-1"]
     assert fact.card_kind == "fact"
@@ -93,10 +94,7 @@ def test_projection_updates_candidate_set_with_ranked_card_dicts(store: SqliteSt
     assert projected.metadata["card_projection"] == "memory_event_assets_v1"
     assert by_id["event:event-1"]["retrieval_score"] == pytest.approx(0.91)
     assert by_id["event:event-1"]["available_depths"] == [
-        "full",
         "summary",
-        "preview",
-        "stub",
         "omit",
     ]
 
@@ -133,7 +131,7 @@ def test_projection_uses_turn_scoped_cards_when_retrieved_turns_exist(store: Sql
     projected = CardProjectionService(store).project_candidate_set(candidate_set)
     by_id = {card["card_id"]: card for card in projected.candidate_cards}
 
-    assert projected.metadata["card_projection"] == "memory_turn_assets_v1"
+    assert projected.metadata["card_projection"] == "memory_turn_assets_v2"
     assert "event:event-1" in by_id
     assert "turn:event-1:turn-1" in by_id
     assert "fact:fact-1" in by_id
@@ -151,6 +149,116 @@ def test_projection_uses_turn_scoped_cards_when_retrieved_turns_exist(store: Sql
     assert by_id["turn:event-1:turn-1"]["full_text_ref"] == "turn:turn-1"
     assert by_id["fact:fact-1"]["score_breakdown"]["turn_score"] == pytest.approx(0.97)
     assert by_id["fact:fact-1"]["backing_turn_ids"] == ["turn-1"]
+
+
+def test_path_b_projects_event_facts_even_when_source_turn_not_reranked(
+    store: SqliteStore,
+) -> None:
+    _write_memory_event_assets(store)
+    retrieved_event = RetrievedMemoryEvent(
+        event_id="event-1",
+        rank=1,
+        event_score=0.80,
+        score_boundary=0.7,
+        score_summary=0.9,
+    )
+    retrieved_turn = RetrievedCanonicalTurn(
+        turn_id="turn-2",
+        event_id="event-1",
+        rank=1,
+        turn_score=0.95,
+        parent_event_score=0.80,
+        semantic_score=0.9,
+        lexical_score=0.0,
+        evidence_score=0.0,
+    )
+    candidate_set = CandidateSet(
+        request_id="req-event-fact",
+        query_text_hash="hash-query",
+        query_embedding_model="test:embed",
+        retrieved_events=(retrieved_event,),
+        retrieved_turns=(retrieved_turn,),
+        metadata={"source": "es_mem_coarse_to_fine"},
+    )
+
+    projected = CardProjectionService(store).project_candidate_set(
+        candidate_set,
+        query_text="projected cards assembly unit",
+    )
+    by_id = {card["card_id"]: card for card in projected.candidate_cards}
+
+    assert projected.metadata["card_projection"] == "memory_turn_assets_v2"
+    assert by_id["event:event-1"]["provenance"]["projection"] == "event_parent"
+    assert by_id["event:event-1"]["provenance"]["role"] == "parent_context"
+    assert "fact:fact-1" in by_id
+    assert by_id["fact:fact-1"]["provenance"]["projection_sources"] == ["event"]
+    assert by_id["fact:fact-1"]["score_breakdown"]["fact_scoring_enabled"] is True
+    assert by_id["fact:fact-1"]["score_breakdown"]["fact_relevance"] > 0.0
+
+
+def test_fact_independent_scoring_blends_bm25_parent_and_quality(store: SqliteStore) -> None:
+    _write_memory_event_assets(store)
+    retrieved_event = RetrievedMemoryEvent(
+        event_id="event-1",
+        rank=1,
+        event_score=0.80,
+        score_boundary=0.7,
+        score_summary=0.9,
+    )
+    candidate_set = CandidateSet(
+        request_id="req-fact-score",
+        query_text_hash="hash-query",
+        query_embedding_model="test:embed",
+        retrieved_events=(retrieved_event,),
+        metadata={"source": "es_mem_coarse_to_fine"},
+    )
+
+    projected = CardProjectionService(store).project_candidate_set(
+        candidate_set,
+        query_text="totally unrelated banana query",
+    )
+    fact = next(card for card in projected.candidate_cards if card["card_id"] == "fact:fact-1")
+
+    assert fact["retrieval_score"] == pytest.approx(0.285)
+    assert fact["score_breakdown"]["fact_semantic_score"] == pytest.approx(0.0)
+    assert fact["score_breakdown"]["fact_bm25_score"] == pytest.approx(0.0)
+    assert fact["score_breakdown"]["parent_score"] == pytest.approx(0.80)
+    assert fact["score_breakdown"]["fact_quality"] == pytest.approx(0.85)
+
+
+def test_fact_independent_scoring_uses_semantic_scores_from_metadata(
+    store: SqliteStore,
+) -> None:
+    _write_memory_event_assets(store)
+    retrieved_event = RetrievedMemoryEvent(
+        event_id="event-1",
+        rank=1,
+        event_score=0.80,
+        score_boundary=0.7,
+        score_summary=0.9,
+    )
+    candidate_set = CandidateSet(
+        request_id="req-fact-semantic-score",
+        query_text_hash="hash-query",
+        query_embedding_model="test:embed",
+        retrieved_events=(retrieved_event,),
+        metadata={
+            "source": "es_mem_coarse_to_fine",
+            "fact_semantic_scores": {"fact-1": 0.60},
+        },
+    )
+
+    projected = CardProjectionService(store).project_candidate_set(
+        candidate_set,
+        query_text="totally unrelated banana query",
+    )
+    fact = next(card for card in projected.candidate_cards if card["card_id"] == "fact:fact-1")
+
+    assert fact["retrieval_score"] == pytest.approx(
+        0.65 * 0.60 + 0.25 * 0.80 + 0.10 * 0.85
+    )
+    assert fact["score_breakdown"]["fact_semantic_score"] == pytest.approx(0.60)
+    assert fact["score_breakdown"]["fact_bm25_score"] == pytest.approx(0.0)
 
 
 def test_projected_card_adapter_is_compatible_with_hitl_context_card(store: SqliteStore) -> None:
@@ -172,9 +280,9 @@ def test_projected_card_adapter_is_compatible_with_hitl_context_card(store: Sqli
 
     assert dto.kind == "segment"
     assert dto.collection_id == "summaries"
-    assert dto.representation_options == ("summary", "full", "remove")
+    assert dto.representation_options == ("summary", "remove")
     assert dto.metadata["origin_event_id"] == "event-1"
-    assert dto.metadata["available_depths"] == ["full", "summary", "preview", "stub", "omit"]
+    assert dto.metadata["available_depths"] == ["summary", "omit"]
     assert dto.retrieval["score"] == pytest.approx(0.91)
 
 

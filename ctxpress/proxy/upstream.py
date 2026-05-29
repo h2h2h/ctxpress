@@ -46,12 +46,19 @@ UPSTREAM_OVERRIDE_HEADER = "x-ctxpress-upstream"
 
 
 class UpstreamClient:
-    def __init__(self, default_url: str, timeout_s: float = 600.0) -> None:
+    def __init__(
+        self,
+        default_url: str,
+        timeout_s: float = 600.0,
+        *,
+        trust_env: bool = False,
+    ) -> None:
         self._default = default_url.rstrip("/")
         self._client = httpx.AsyncClient(
             http2=True,
             timeout=httpx.Timeout(timeout_s),
             limits=httpx.Limits(max_keepalive_connections=20, max_connections=100),
+            trust_env=trust_env,
         )
 
     @property

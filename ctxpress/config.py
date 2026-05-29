@@ -29,6 +29,7 @@ class ListenConfig(BaseModel):
 class UpstreamConfig(BaseModel):
     url: str = "https://api.anthropic.com"
     timeout_s: float = 600.0
+    trust_env: bool = False
 
     @field_validator("url")
     @classmethod

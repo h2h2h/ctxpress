@@ -4,20 +4,24 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import hashlib
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 from ctxpress.assembly.projection import CardProjectionService
 from ctxpress.config import MemoryRelationConfig, MemoryRetrievalConfig
+from ctxpress.feedback.model import FactRecord
 from ctxpress.memory.embeddings import (
     EmbeddingProvider,
     cosine_similarity,
     make_embedding_record,
     text_sha256,
 )
+from ctxpress.memory.facts import fact_search_text
 from ctxpress.memory.models import (
     BoundaryAnchor,
     EmbeddingRecord,
+    EventRetrievalIndex,
     EventSummary,
     FactRevision,
     MemoryEvent,
@@ -29,6 +33,7 @@ from ctxpress.retrieval.models import (
     FactResolutionHit,
     RelationExpansionHit,
     RetrievalTrace,
+    RetrievedCanonicalTurn,
     RetrievedMemoryEvent,
 )
 
@@ -40,6 +45,18 @@ class _CandidateScore:
     score_summary: float
     generating_anchor_ids: tuple[str, ...]
     expansion_distance: int
+    retrieval_index_used: bool = False
+    retrieval_text_hash: str = ""
+    source_fact_count: int = 0
+    candidate_origin: str = "anchor_window"
+
+
+@dataclass(frozen=True)
+class _SummaryScore:
+    score: float
+    retrieval_index_used: bool = False
+    retrieval_text_hash: str = ""
+    source_fact_count: int = 0
 
 
 class MemoryRetrievalService:
@@ -95,14 +112,19 @@ class MemoryRetrievalService:
             )
 
         anchor_hits = self._scan_anchors(query_record.vector, events)
+        retrieval_index_scores = self._summary_scan(query_record.vector, events)
         if anchor_hits:
-            scores = self._expand_and_rerank(query_record.vector, events, anchor_hits)
+            anchor_scores = self._expand_and_rerank(query_record.vector, events, anchor_hits)
+            scores = _merge_candidate_scores(
+                anchor_scores,
+                _top_summary_scores(retrieval_index_scores, self.config.event_top_k),
+            )
             fallback_reason = None
         elif not events and open_turn_seeds:
             scores = []
             fallback_reason = "closed_event_index_missing_open_turn_scan"
         else:
-            scores = self._summary_scan(query_record.vector, events)
+            scores = retrieval_index_scores
             fallback_reason = "anchor_index_missing_summary_scan" if scores else "retrieval_index_missing"
 
         direct_retrieved = self._rank_scores(scores)
@@ -124,6 +146,13 @@ class MemoryRetrievalService:
                 retrieved_events=tuple(retrieved) if self.config.turn_rerank_enabled else (),
                 additional_candidates=tuple(open_turn_seeds),
             )
+        fact_semantic_scores = await self._fact_semantic_scores(
+            session_id=session_id,
+            conversation_id=conversation_id,
+            retrieved_events=tuple(retrieved),
+            retrieved_turns=tuple(retrieved_turns),
+            query_vector=query_record.vector,
+        )
         trace = RetrievalTrace(
             query_text_hash=query_hash,
             query_embedding_model=self.embedding_provider.model_key,
@@ -154,11 +183,21 @@ class MemoryRetrievalService:
                 "relation_expansion_enabled": self.relation_config.enabled,
                 "relation_expansion_count": len(relation_expansions),
                 "fact_resolution_count": len(fact_resolutions),
+                "fact_semantic_scores": fact_semantic_scores,
+                "fact_semantic_score_count": len(fact_semantic_scores),
+                "fact_scoring": {
+                    "semantic": "cosine(query_embedding,fact_embedding)",
+                    "bm25": "per-request candidate fact BM25 in projection",
+                    "formula": (
+                        "0.65*max(semantic_score,bm25_score)+"
+                        "0.25*parent_score+0.10*fact_quality"
+                    ),
+                },
                 "open_event_turn_candidates": len(open_turn_seeds),
                 "protected_turn_ids": list(str(turn_id) for turn_id in protected_turn_ids),
             },
         )
-        return self.card_projector.project_candidate_set(candidate_set)
+        return self.card_projector.project_candidate_set(candidate_set, query_text=query_text)
 
     async def _embed_query(self, query_text: str) -> EmbeddingRecord:
         vector = (await self.embedding_provider.embed([query_text]))[0]
@@ -175,6 +214,126 @@ class MemoryRetrievalService:
         if hasattr(self.store, "write_embedding_record"):
             self.store.write_embedding_record(record)
         return record
+
+    async def _fact_semantic_scores(
+        self,
+        *,
+        session_id: str,
+        conversation_id: str | None,
+        retrieved_events: Sequence[RetrievedMemoryEvent],
+        retrieved_turns: Sequence[RetrievedCanonicalTurn],
+        query_vector: Sequence[float],
+    ) -> dict[str, float]:
+        facts = self._candidate_facts_for_scoring(
+            session_id=session_id,
+            conversation_id=conversation_id,
+            retrieved_events=retrieved_events,
+            retrieved_turns=retrieved_turns,
+        )
+        if not facts or not query_vector:
+            return {}
+
+        scores: dict[str, float] = {}
+        missing: list[tuple[FactRecord, str]] = []
+        for fact in facts:
+            text = fact_search_text((fact,))
+            embedding_ref = _embedding_ref_for_text(
+                text,
+                provider=self.embedding_provider.provider,
+                model=self.embedding_provider.model,
+            )
+            record = (
+                self.store.get_embedding_record(embedding_ref)
+                if hasattr(self.store, "get_embedding_record")
+                else None
+            )
+            if isinstance(record, EmbeddingRecord) and record.vector:
+                scores[fact.fact_id] = _similarity(query_vector, record.vector)
+                continue
+            missing.append((fact, text))
+
+        if missing:
+            vectors = await self.embedding_provider.embed([text for _, text in missing])
+            for (fact, text), vector in zip(missing, vectors, strict=False):
+                record = make_embedding_record(
+                    text=text,
+                    vector=vector,
+                    provider=self.embedding_provider.provider,
+                    model=self.embedding_provider.model,
+                )
+                if hasattr(self.store, "write_embedding_record"):
+                    self.store.write_embedding_record(record)
+                scores[fact.fact_id] = _similarity(query_vector, vector)
+        return scores
+
+    def _candidate_facts_for_scoring(
+        self,
+        *,
+        session_id: str,
+        conversation_id: str | None,
+        retrieved_events: Sequence[RetrievedMemoryEvent],
+        retrieved_turns: Sequence[RetrievedCanonicalTurn],
+    ) -> tuple[FactRecord, ...]:
+        if not hasattr(self.store, "list_fact_records"):
+            return ()
+        facts = [
+            fact
+            for fact in self.store.list_fact_records(session_id=session_id) or []
+            if isinstance(fact, FactRecord)
+            and fact.status in {"active", "candidate", "conflict"}
+            and (conversation_id is None or fact.conversation_id in {conversation_id, None})
+        ]
+        if not facts:
+            return ()
+
+        event_scopes = self._retrieved_event_scopes(retrieved_events)
+        turn_ids = {str(row.turn_id) for row in retrieved_turns if str(row.turn_id)}
+        path_b = bool(retrieved_turns)
+        out: dict[str, FactRecord] = {}
+        for fact in facts:
+            fact_turn_ids = set(fact.source_turn_ids)
+            fact_source_refs = set(fact.source_refs)
+            if path_b and fact.status in {"active", "conflict"}:
+                for scoped_turn_ids, scoped_source_refs in event_scopes:
+                    if fact_turn_ids & scoped_turn_ids or fact_source_refs & scoped_source_refs:
+                        out[fact.fact_id] = fact
+                        break
+            elif not path_b:
+                for scoped_turn_ids, scoped_source_refs in event_scopes:
+                    if fact_turn_ids & scoped_turn_ids or fact_source_refs & scoped_source_refs:
+                        out[fact.fact_id] = fact
+                        break
+            if path_b and fact_turn_ids & turn_ids:
+                out[fact.fact_id] = fact
+        return tuple(out.values())
+
+    def _retrieved_event_scopes(
+        self,
+        retrieved_events: Sequence[RetrievedMemoryEvent],
+    ) -> tuple[tuple[set[str], set[str]], ...]:
+        scopes: list[tuple[set[str], set[str]]] = []
+        for retrieved in retrieved_events:
+            event = (
+                self.store.get_memory_event(retrieved.event_id)
+                if hasattr(self.store, "get_memory_event")
+                else None
+            )
+            if not isinstance(event, MemoryEvent) or not event.raw_context_ref_id:
+                continue
+            raw_ref = (
+                self.store.get_raw_event_context_ref(event.raw_context_ref_id)
+                if hasattr(self.store, "get_raw_event_context_ref")
+                else None
+            )
+            if raw_ref is None:
+                continue
+            scopes.append(
+                (
+                    set(getattr(raw_ref, "canonical_turn_ids", ())),
+                    set(getattr(raw_ref, "source_refs", ())),
+                )
+            )
+        return tuple(scopes)
 
     def _scan_anchors(
         self,
@@ -237,13 +396,18 @@ class MemoryRetrievalService:
         scores: list[_CandidateScore] = []
         for event_id, state in active.items():
             event = event_by_id[event_id]
+            summary = self._summary_score_details(query_vector, event)
             scores.append(
                 _CandidateScore(
                     event=event,
                     score_context=float(state["score_context"]),
-                    score_summary=self._summary_score(query_vector, event),
+                    score_summary=summary.score,
                     generating_anchor_ids=tuple(str(v) for v in state["generating_anchor_ids"]),
                     expansion_distance=int(state["expansion_distance"]),
+                    retrieval_index_used=summary.retrieval_index_used,
+                    retrieval_text_hash=summary.retrieval_text_hash,
+                    source_fact_count=summary.source_fact_count,
+                    candidate_origin="anchor_window",
                 )
             )
         scores.sort(key=lambda score: event_index_by_id.get(score.event.event_id, 0))
@@ -256,16 +420,20 @@ class MemoryRetrievalService:
     ) -> list[_CandidateScore]:
         scores: list[_CandidateScore] = []
         for event in events:
-            score_summary = self._summary_score(query_vector, event)
-            if score_summary <= 0.0:
+            summary = self._summary_score_details(query_vector, event)
+            if summary.score <= 0.0:
                 continue
             scores.append(
                 _CandidateScore(
                     event=event,
                     score_context=0.0,
-                    score_summary=score_summary,
+                    score_summary=summary.score,
                     generating_anchor_ids=(),
                     expansion_distance=0,
+                    retrieval_index_used=summary.retrieval_index_used,
+                    retrieval_text_hash=summary.retrieval_text_hash,
+                    source_fact_count=summary.source_fact_count,
+                    candidate_origin="retrieval_index",
                 )
             )
         return scores
@@ -297,6 +465,10 @@ class MemoryRetrievalService:
                     score_summary=score.score_summary,
                     generating_anchor_ids=score.generating_anchor_ids,
                     expansion_distance=score.expansion_distance,
+                    retrieval_index_used=score.retrieval_index_used,
+                    retrieval_text_hash=score.retrieval_text_hash,
+                    source_fact_count=score.source_fact_count,
+                    candidate_origin=score.candidate_origin,
                 )
             )
         return retrieved
@@ -370,6 +542,7 @@ class MemoryRetrievalService:
                         related_from_event_id=seed.event_id,
                         relation_type=relation.relation_type,
                         relation_confidence=relation.confidence,
+                        candidate_origin="relation_expansion",
                     )
                 per_seed += 1
                 related_count += 1
@@ -446,13 +619,36 @@ class MemoryRetrievalService:
         return sorted(hits.values(), key=lambda hit: hit.revision_id)
 
     def _summary_score(self, query_vector: Sequence[float], event: MemoryEvent) -> float:
+        return self._summary_score_details(query_vector, event).score
+
+    def _summary_score_details(
+        self,
+        query_vector: Sequence[float],
+        event: MemoryEvent,
+    ) -> _SummaryScore:
+        index = self._retrieval_index_for_event(event)
+        if index is not None:
+            vector = self._embedding_vector(index.embedding_ref)
+            if vector:
+                return _SummaryScore(
+                    score=_similarity(query_vector, vector),
+                    retrieval_index_used=True,
+                    retrieval_text_hash=index.retrieval_text_hash,
+                    source_fact_count=len(index.source_fact_ids),
+                )
         summary = self._summary_for_event(event)
         if summary is None:
-            return 0.0
+            return _SummaryScore(score=0.0)
         vector = self._embedding_vector(summary.embedding_ref)
         if not vector:
-            return 0.0
-        return _similarity(query_vector, vector)
+            return _SummaryScore(score=0.0)
+        return _SummaryScore(score=_similarity(query_vector, vector))
+
+    def _retrieval_index_for_event(self, event: MemoryEvent) -> EventRetrievalIndex | None:
+        if not hasattr(self.store, "get_event_retrieval_index"):
+            return None
+        index = self.store.get_event_retrieval_index(event.event_id)
+        return index if isinstance(index, EventRetrievalIndex) else None
 
     def _anchor_for_event(self, event: MemoryEvent) -> BoundaryAnchor | None:
         if not event.boundary_anchor_id or not hasattr(self.store, "get_boundary_anchor"):
@@ -498,6 +694,71 @@ class MemoryRetrievalService:
             retrieval_trace=trace,
             metadata={"source": "es_mem_coarse_to_fine"},
         )
+
+
+def _top_summary_scores(
+    scores: Sequence[_CandidateScore],
+    limit: int,
+) -> tuple[_CandidateScore, ...]:
+    ranked = sorted(
+        scores,
+        key=lambda score: (
+            -score.score_summary,
+            score.expansion_distance,
+            score.event.event_index,
+            score.event.event_id,
+        ),
+    )
+    return tuple(ranked[: max(0, int(limit))])
+
+
+def _merge_candidate_scores(
+    *groups: Sequence[_CandidateScore],
+) -> list[_CandidateScore]:
+    by_event: dict[str, _CandidateScore] = {}
+    origins: dict[str, set[str]] = {}
+    for group in groups:
+        for score in group:
+            current = by_event.get(score.event.event_id)
+            origins.setdefault(score.event.event_id, set()).add(score.candidate_origin)
+            if current is None:
+                by_event[score.event.event_id] = score
+                continue
+            by_event[score.event.event_id] = _combine_candidate_scores(current, score)
+    merged = []
+    for event_id, score in by_event.items():
+        origin_set = origins.get(event_id, {score.candidate_origin})
+        origin = "both" if {"anchor_window", "retrieval_index"} <= origin_set else score.candidate_origin
+        merged.append(dataclasses.replace(score, candidate_origin=origin))
+    return merged
+
+
+def _combine_candidate_scores(left: _CandidateScore, right: _CandidateScore) -> _CandidateScore:
+    anchor_ids = tuple(dict.fromkeys((*left.generating_anchor_ids, *right.generating_anchor_ids)))
+    expansion_distance = _combined_expansion_distance(left, right)
+    return _CandidateScore(
+        event=left.event,
+        score_context=max(left.score_context, right.score_context),
+        score_summary=max(left.score_summary, right.score_summary),
+        generating_anchor_ids=anchor_ids,
+        expansion_distance=expansion_distance,
+        retrieval_index_used=left.retrieval_index_used or right.retrieval_index_used,
+        retrieval_text_hash=left.retrieval_text_hash or right.retrieval_text_hash,
+        source_fact_count=max(left.source_fact_count, right.source_fact_count),
+        candidate_origin=left.candidate_origin,
+    )
+
+
+def _combined_expansion_distance(left: _CandidateScore, right: _CandidateScore) -> int:
+    left_anchor = left.score_context > 0.0 or bool(left.generating_anchor_ids)
+    right_anchor = right.score_context > 0.0 or bool(right.generating_anchor_ids)
+    if left_anchor and right_anchor:
+        return min(left.expansion_distance, right.expansion_distance)
+    if left_anchor:
+        return left.expansion_distance
+    if right_anchor:
+        return right.expansion_distance
+    return min(left.expansion_distance, right.expansion_distance)
 
 
 def _eligible_events(
@@ -589,6 +850,12 @@ def _turn_is_closed(turn) -> bool:
 
 def _similarity(left: Sequence[float], right: Sequence[float]) -> float:
     return max(0.0, cosine_similarity(left, right))
+
+
+def _embedding_ref_for_text(text: str, *, provider: str, model: str) -> str:
+    text_hash = text_sha256(text)
+    model_hash = hashlib.sha256(f"{provider}:{model}:{text_hash}".encode()).hexdigest()
+    return f"emb:{model_hash[:24]}"
 
 
 def _relation_type_weight(relation_type: str) -> float:

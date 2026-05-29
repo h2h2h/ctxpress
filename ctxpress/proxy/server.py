@@ -52,6 +52,7 @@ def create_app(config: Config, bus: EventBus, store=None) -> FastAPI:
     upstream = UpstreamClient(
         default_url=config.upstream.url,
         timeout_s=config.upstream.timeout_s,
+        trust_env=config.upstream.trust_env,
     )
     counter = build_counter(config.token_counter.type)
     analyzer = PayloadAnalyzer(counter)

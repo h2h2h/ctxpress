@@ -36,7 +36,7 @@ from ctxpress.store.memory import MemoryStore
 
 _log = logging.getLogger(__name__)
 
-_CURRENT_VERSION = 10
+_CURRENT_VERSION = 11
 _JSON_RECORD_COLUMNS = {
     "assembly_plans": "plan_json",
     "materialized_payloads": "metadata_json",
@@ -699,6 +699,25 @@ CREATE INDEX IF NOT EXISTS idx_fact_revisions_new
     ON fact_revisions(new_fact_id, status);
 """
 
+_SCHEMA_V11_MIGRATION = """\
+CREATE TABLE IF NOT EXISTS event_retrieval_indexes (
+    event_id             TEXT PRIMARY KEY,
+    summary_id           TEXT NOT NULL,
+    content_hash         TEXT NOT NULL,
+    source_fact_ids_json TEXT NOT NULL,
+    retrieval_text_hash  TEXT NOT NULL,
+    embedding_ref        TEXT,
+    created_at           REAL NOT NULL,
+    updated_at           REAL NOT NULL,
+    FOREIGN KEY (event_id) REFERENCES memory_events(event_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_event_retrieval_indexes_summary
+    ON event_retrieval_indexes(summary_id);
+CREATE INDEX IF NOT EXISTS idx_event_retrieval_indexes_hash
+    ON event_retrieval_indexes(retrieval_text_hash);
+"""
+
 _SECRET_HEADERS = frozenset({"authorization", "x-api-key", "anthropic-api-key", "api-key"})
 
 _KEY_PATTERNS = (
@@ -793,6 +812,21 @@ def _ensure_relation_schema_v10(conn: sqlite3.Connection) -> None:
     conn.executescript(_SCHEMA_V10_MIGRATION)
 
 
+def _ensure_event_retrieval_index_schema_v11(conn: sqlite3.Connection) -> None:
+    """Create facts-aware MemoryEvent retrieval indexes."""
+
+    conn.executescript(_SCHEMA_V11_MIGRATION)
+
+
+def _ensure_all_current_schema(conn: sqlite3.Connection) -> None:
+    _ensure_segment_schema_v6(conn)
+    _ensure_memory_schema_v7(conn)
+    _ensure_embedding_schema_v8(conn)
+    _ensure_forwarded_payload_schema_v9(conn)
+    _ensure_relation_schema_v10(conn)
+    _ensure_event_retrieval_index_schema_v11(conn)
+
+
 class SqliteStore:
     def __init__(
         self,
@@ -857,6 +891,12 @@ class SqliteStore:
                 session_ids,
             )
             self._conn.execute(
+                "DELETE FROM event_retrieval_indexes WHERE event_id IN ("
+                f"SELECT event_id FROM memory_events WHERE session_id IN ({placeholders})"
+                ")",
+                session_ids,
+            )
+            self._conn.execute(
                 "DELETE FROM event_summaries WHERE event_id IN ("
                 f"SELECT event_id FROM memory_events WHERE session_id IN ({placeholders})"
                 ")",
@@ -916,6 +956,9 @@ class SqliteStore:
                 ") AND NOT EXISTS ("
                 "  SELECT 1 FROM event_summaries es "
                 "  WHERE es.embedding_ref = embedding_records.embedding_ref"
+                ") AND NOT EXISTS ("
+                "  SELECT 1 FROM event_retrieval_indexes eri "
+                "  WHERE eri.embedding_ref = embedding_records.embedding_ref"
                 ")"
             )
             self._conn.execute(
@@ -2641,6 +2684,55 @@ class SqliteStore:
             ).fetchone()
         return _event_summary_from_row(row) if row else None
 
+    def write_event_retrieval_index(self, index) -> None:
+        from ctxpress.memory.models import EventRetrievalIndex
+
+        if not isinstance(index, EventRetrievalIndex):
+            return
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO event_retrieval_indexes "
+                "(event_id, summary_id, content_hash, source_fact_ids_json, "
+                "retrieval_text_hash, embedding_ref, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    index.event_id,
+                    index.summary_id,
+                    index.content_hash,
+                    json.dumps(list(index.source_fact_ids), ensure_ascii=False),
+                    index.retrieval_text_hash,
+                    index.embedding_ref,
+                    index.created_at,
+                    index.updated_at,
+                ),
+            )
+            self._conn.commit()
+
+    def get_event_retrieval_index(self, event_id: str):
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT event_id, summary_id, content_hash, source_fact_ids_json, "
+                "retrieval_text_hash, embedding_ref, created_at, updated_at "
+                "FROM event_retrieval_indexes WHERE event_id = ?",
+                (event_id,),
+            ).fetchone()
+        return _event_retrieval_index_from_row(row) if row else None
+
+    def list_event_retrieval_indexes(self, session_id: str | None = None) -> list:
+        query = (
+            "SELECT eri.event_id, eri.summary_id, eri.content_hash, "
+            "eri.source_fact_ids_json, eri.retrieval_text_hash, eri.embedding_ref, "
+            "eri.created_at, eri.updated_at FROM event_retrieval_indexes eri"
+        )
+        params: list[object] = []
+        if session_id is not None:
+            query += " JOIN memory_events me ON me.event_id = eri.event_id WHERE me.session_id = ?"
+            params.append(session_id)
+        query += " ORDER BY eri.updated_at DESC, eri.created_at DESC, eri.event_id ASC"
+        with self._lock:
+            rows = self._conn.execute(query, params).fetchall()
+        return [_event_retrieval_index_from_row(row) for row in rows]
+
     def write_raw_event_context_ref(self, ref) -> None:
         from ctxpress.memory.models import RawEventContextRef
 
@@ -2845,11 +2937,8 @@ class SqliteStore:
             conn.executescript(_SCHEMA_V8_MIGRATION)
             conn.executescript(_SCHEMA_V9_MIGRATION)
             conn.executescript(_SCHEMA_V10_MIGRATION)
-            _ensure_segment_schema_v6(conn)
-            _ensure_memory_schema_v7(conn)
-            _ensure_embedding_schema_v8(conn)
-            _ensure_forwarded_payload_schema_v9(conn)
-            _ensure_relation_schema_v10(conn)
+            conn.executescript(_SCHEMA_V11_MIGRATION)
+            _ensure_all_current_schema(conn)
             conn.execute(
                 "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
                 (_CURRENT_VERSION, _now()),
@@ -2866,11 +2955,8 @@ class SqliteStore:
             conn.executescript(_SCHEMA_V8_MIGRATION)
             conn.executescript(_SCHEMA_V9_MIGRATION)
             conn.executescript(_SCHEMA_V10_MIGRATION)
-            _ensure_segment_schema_v6(conn)
-            _ensure_memory_schema_v7(conn)
-            _ensure_embedding_schema_v8(conn)
-            _ensure_forwarded_payload_schema_v9(conn)
-            _ensure_relation_schema_v10(conn)
+            conn.executescript(_SCHEMA_V11_MIGRATION)
+            _ensure_all_current_schema(conn)
             conn.execute(
                 "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
                 (_CURRENT_VERSION, _now()),
@@ -2886,11 +2972,8 @@ class SqliteStore:
             conn.executescript(_SCHEMA_V8_MIGRATION)
             conn.executescript(_SCHEMA_V9_MIGRATION)
             conn.executescript(_SCHEMA_V10_MIGRATION)
-            _ensure_segment_schema_v6(conn)
-            _ensure_memory_schema_v7(conn)
-            _ensure_embedding_schema_v8(conn)
-            _ensure_forwarded_payload_schema_v9(conn)
-            _ensure_relation_schema_v10(conn)
+            conn.executescript(_SCHEMA_V11_MIGRATION)
+            _ensure_all_current_schema(conn)
             conn.execute(
                 "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
                 (_CURRENT_VERSION, _now()),
@@ -2903,11 +2986,8 @@ class SqliteStore:
             conn.executescript(_SCHEMA_V8_MIGRATION)
             conn.executescript(_SCHEMA_V9_MIGRATION)
             conn.executescript(_SCHEMA_V10_MIGRATION)
-            _ensure_segment_schema_v6(conn)
-            _ensure_memory_schema_v7(conn)
-            _ensure_embedding_schema_v8(conn)
-            _ensure_forwarded_payload_schema_v9(conn)
-            _ensure_relation_schema_v10(conn)
+            conn.executescript(_SCHEMA_V11_MIGRATION)
+            _ensure_all_current_schema(conn)
             conn.execute(
                 "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
                 (_CURRENT_VERSION, _now()),
@@ -2919,11 +2999,8 @@ class SqliteStore:
             conn.executescript(_SCHEMA_V8_MIGRATION)
             conn.executescript(_SCHEMA_V9_MIGRATION)
             conn.executescript(_SCHEMA_V10_MIGRATION)
-            _ensure_segment_schema_v6(conn)
-            _ensure_memory_schema_v7(conn)
-            _ensure_embedding_schema_v8(conn)
-            _ensure_forwarded_payload_schema_v9(conn)
-            _ensure_relation_schema_v10(conn)
+            conn.executescript(_SCHEMA_V11_MIGRATION)
+            _ensure_all_current_schema(conn)
             conn.execute(
                 "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
                 (_CURRENT_VERSION, _now()),
@@ -2934,11 +3011,8 @@ class SqliteStore:
             conn.executescript(_SCHEMA_V8_MIGRATION)
             conn.executescript(_SCHEMA_V9_MIGRATION)
             conn.executescript(_SCHEMA_V10_MIGRATION)
-            _ensure_segment_schema_v6(conn)
-            _ensure_memory_schema_v7(conn)
-            _ensure_embedding_schema_v8(conn)
-            _ensure_forwarded_payload_schema_v9(conn)
-            _ensure_relation_schema_v10(conn)
+            conn.executescript(_SCHEMA_V11_MIGRATION)
+            _ensure_all_current_schema(conn)
             conn.execute(
                 "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
                 (_CURRENT_VERSION, _now()),
@@ -2948,11 +3022,8 @@ class SqliteStore:
         elif version == 8:
             conn.executescript(_SCHEMA_V9_MIGRATION)
             conn.executescript(_SCHEMA_V10_MIGRATION)
-            _ensure_segment_schema_v6(conn)
-            _ensure_memory_schema_v7(conn)
-            _ensure_embedding_schema_v8(conn)
-            _ensure_forwarded_payload_schema_v9(conn)
-            _ensure_relation_schema_v10(conn)
+            conn.executescript(_SCHEMA_V11_MIGRATION)
+            _ensure_all_current_schema(conn)
             conn.execute(
                 "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
                 (_CURRENT_VERSION, _now()),
@@ -2961,11 +3032,17 @@ class SqliteStore:
             conn.commit()
         elif version == 9:
             conn.executescript(_SCHEMA_V10_MIGRATION)
-            _ensure_segment_schema_v6(conn)
-            _ensure_memory_schema_v7(conn)
-            _ensure_embedding_schema_v8(conn)
-            _ensure_forwarded_payload_schema_v9(conn)
-            _ensure_relation_schema_v10(conn)
+            conn.executescript(_SCHEMA_V11_MIGRATION)
+            _ensure_all_current_schema(conn)
+            conn.execute(
+                "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
+                (_CURRENT_VERSION, _now()),
+            )
+            conn.execute(f"PRAGMA user_version = {_CURRENT_VERSION}")
+            conn.commit()
+        elif version == 10:
+            conn.executescript(_SCHEMA_V11_MIGRATION)
+            _ensure_all_current_schema(conn)
             conn.execute(
                 "INSERT INTO _schema_version (version, applied_at) VALUES (?, ?)",
                 (_CURRENT_VERSION, _now()),
@@ -2981,11 +3058,8 @@ class SqliteStore:
             conn.executescript(_SCHEMA_V8_MIGRATION)
             conn.executescript(_SCHEMA_V9_MIGRATION)
             conn.executescript(_SCHEMA_V10_MIGRATION)
-            _ensure_segment_schema_v6(conn)
-            _ensure_memory_schema_v7(conn)
-            _ensure_embedding_schema_v8(conn)
-            _ensure_forwarded_payload_schema_v9(conn)
-            _ensure_relation_schema_v10(conn)
+            conn.executescript(_SCHEMA_V11_MIGRATION)
+            _ensure_all_current_schema(conn)
             conn.commit()
         elif version < _CURRENT_VERSION:
             raise RuntimeError(
@@ -3704,6 +3778,21 @@ class WriteAheadStore:
     def get_event_summary(self, summary_id: str):
         return self._sqlite.get_event_summary(summary_id)
 
+    def write_event_retrieval_index(self, index) -> None:
+        try:
+            self._sqlite.write_event_retrieval_index(index)
+        except Exception:
+            _log.exception(
+                "sqlite write_event_retrieval_index failed for %s",
+                getattr(index, "event_id", "?"),
+            )
+
+    def get_event_retrieval_index(self, event_id: str):
+        return self._sqlite.get_event_retrieval_index(event_id)
+
+    def list_event_retrieval_indexes(self, session_id: str | None = None) -> list:
+        return self._sqlite.list_event_retrieval_indexes(session_id)
+
     def write_raw_event_context_ref(self, ref) -> None:
         try:
             self._sqlite.write_raw_event_context_ref(ref)
@@ -4115,6 +4204,21 @@ def _event_summary_from_row(row):
         prompt_version=row[7],
         content_hash=row[8],
         created_at=row[9],
+    )
+
+
+def _event_retrieval_index_from_row(row):
+    from ctxpress.memory.models import EventRetrievalIndex
+
+    return EventRetrievalIndex(
+        event_id=row[0],
+        summary_id=row[1],
+        content_hash=row[2],
+        source_fact_ids=_json_list(row[3]),
+        retrieval_text_hash=row[4],
+        embedding_ref=row[5],
+        created_at=row[6],
+        updated_at=row[7],
     )
 
 

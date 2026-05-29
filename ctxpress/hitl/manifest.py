@@ -15,10 +15,15 @@ def render_manifest_text(plan: ManifestPlan) -> str:
     lines = [f"<{plan.wrapper}>"]
     for section in plan.sections:
         lines.append(f"{section.title}:")
-        for item in section.text.splitlines():
-            item = item.strip()
-            if item:
-                lines.append(item if item.startswith("-") else f"- {item}")
+        for raw_item in section.text.splitlines():
+            raw_item = raw_item.rstrip()
+            if not raw_item:
+                continue
+            if raw_item[0].isspace():
+                lines.append(raw_item)
+                continue
+            item = raw_item.lstrip()
+            lines.append(item if item.startswith("-") else f"- {item}")
         lines.append("")
     lines.append(f"</{plan.wrapper}>")
     return "\n".join(lines).strip()

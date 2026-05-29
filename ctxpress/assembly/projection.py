@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
-from collections.abc import Iterable, Sequence
+import math
+import re
+from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING
 
 from ctxpress.assembly.models import CardDepth, CardKind, ProjectedCard
@@ -34,21 +37,98 @@ _KIND_ORDER = {
     "segment": 4,
     "atom": 5,
 }
+_TOKEN_RE = re.compile(r"[$€£¥]?[\w][\w.,/#:-]*", re.UNICODE)
+_BM25_K1 = 1.5
+_BM25_B = 0.75
+
+
+@dataclasses.dataclass(frozen=True)
+class _EventProjectionAsset:
+    retrieved: RetrievedMemoryEvent
+    event: MemoryEvent
+    summary: EventSummary | None
+    raw_ref: RawEventContextRef | None
+    turns: tuple[CanonicalTurn, ...]
+
+
+@dataclasses.dataclass(frozen=True)
+class _TurnProjectionAsset:
+    retrieved: RetrievedCanonicalTurn
+    event: MemoryEvent
+    turn: CanonicalTurn
+
+
+@dataclasses.dataclass(frozen=True)
+class _FactScoringContext:
+    query_text: str
+    bm25_scores: dict[str, float]
+    semantic_scores: dict[str, float]
+
+    @classmethod
+    def build(
+        cls,
+        *,
+        query_text: str,
+        facts: Sequence[FactRecord],
+        semantic_scores: Mapping[str, object] | None = None,
+    ) -> "_FactScoringContext":
+        fact_texts = {
+            fact.fact_id: _fact_scoring_text(fact)
+            for fact in facts
+            if isinstance(fact, FactRecord) and fact.fact_id
+        }
+        return cls(
+            query_text=query_text,
+            bm25_scores=_bm25_scores(query_text, fact_texts),
+            semantic_scores=_coerce_score_map(semantic_scores),
+        )
+
+    def score(
+        self,
+        *,
+        fact: FactRecord,
+        parent_score: float,
+        enabled: bool,
+    ) -> tuple[float, dict[str, object]]:
+        return _fact_card_score(
+            query_text=self.query_text,
+            fact=fact,
+            parent_score=parent_score,
+            enabled=enabled and bool(self.query_text.strip()),
+            semantic_score=self.semantic_scores.get(fact.fact_id, 0.0),
+            bm25_score=self.bm25_scores.get(fact.fact_id, 0.0),
+        )
 
 
 class CardProjectionService:
     def __init__(self, store) -> None:
         self.store = store
 
-    def project_candidate_set(self, candidate_set: CandidateSet) -> CandidateSet:
+    def project_candidate_set(
+        self,
+        candidate_set: CandidateSet,
+        *,
+        query_text: str = "",
+    ) -> CandidateSet:
+        fact_semantic_scores = _coerce_score_map(
+            candidate_set.metadata.get("fact_semantic_scores")
+            if isinstance(candidate_set.metadata, Mapping)
+            else None
+        )
         if candidate_set.retrieved_turns:
             cards = self.project_retrieved_turns(
                 candidate_set.retrieved_events,
                 candidate_set.retrieved_turns,
+                query_text=query_text,
+                fact_semantic_scores=fact_semantic_scores,
             )
-            projection = "memory_turn_assets_v1"
+            projection = "memory_turn_assets_v2"
         else:
-            cards = self.project_retrieved_events(candidate_set.retrieved_events)
+            cards = self.project_retrieved_events(
+                candidate_set.retrieved_events,
+                query_text=query_text,
+                fact_semantic_scores=fact_semantic_scores,
+            )
             projection = "memory_event_assets_v1"
         metadata = dict(candidate_set.metadata)
         metadata["card_projection"] = projection
@@ -61,51 +141,164 @@ class CardProjectionService:
     def project_retrieved_events(
         self,
         retrieved_events: Sequence[RetrievedMemoryEvent],
+        *,
+        query_text: str = "",
+        fact_semantic_scores: Mapping[str, object] | None = None,
     ) -> tuple[ProjectedCard, ...]:
         retrieved_by_id = {row.event_id: row for row in retrieved_events}
+        assets = self._event_projection_assets(retrieved_events)
+        fact_scoring = _FactScoringContext.build(
+            query_text=query_text,
+            facts=[
+                fact
+                for asset in assets
+                for fact in self._event_facts(
+                    asset.event,
+                    asset.raw_ref,
+                    statuses={"active", "candidate", "conflict"},
+                )
+            ],
+            semantic_scores=fact_semantic_scores,
+        )
         cards: list[ProjectedCard] = []
-        for retrieved in retrieved_events:
-            event = self._event(retrieved.event_id)
-            if event is None:
-                continue
-            summary = self._summary(event)
-            raw_ref = self._raw_ref(event)
-            turns = self._turns(raw_ref)
-            cards.append(self._event_card(retrieved, event, summary, raw_ref, turns))
-            cards.extend(self._fact_cards(retrieved, event, raw_ref))
-            tool_card = self._tool_card(retrieved, event, raw_ref, turns)
+        for asset in assets:
+            cards.append(
+                self._event_card(
+                    asset.retrieved,
+                    asset.event,
+                    asset.summary,
+                    asset.raw_ref,
+                    asset.turns,
+                )
+            )
+            cards.extend(
+                self._fact_cards(
+                    asset.retrieved,
+                    asset.event,
+                    asset.raw_ref,
+                    fact_scoring=fact_scoring,
+                    statuses={"active", "candidate", "conflict"},
+                    projection_source="event",
+                    independent_score=bool(query_text),
+                )
+            )
+            tool_card = self._tool_card(
+                asset.retrieved,
+                asset.event,
+                asset.raw_ref,
+                asset.turns,
+            )
             if tool_card is not None:
                 cards.append(tool_card)
-            cards.extend(self._source_span_cards(retrieved, event, raw_ref))
+            cards.extend(
+                self._source_span_cards(asset.retrieved, asset.event, asset.raw_ref)
+            )
         return _rank_cards(_dedupe_cards(cards, retrieved_by_id))
 
     def project_retrieved_turns(
         self,
         retrieved_events: Sequence[RetrievedMemoryEvent],
         retrieved_turns: Sequence[RetrievedCanonicalTurn],
+        *,
+        query_text: str = "",
+        fact_semantic_scores: Mapping[str, object] | None = None,
     ) -> tuple[ProjectedCard, ...]:
         retrieved_by_id = {row.event_id: row for row in retrieved_events}
+        event_assets = self._event_projection_assets(retrieved_events)
+        turn_assets = self._turn_projection_assets(retrieved_turns)
+        fact_scoring = _FactScoringContext.build(
+            query_text=query_text,
+            facts=[
+                fact
+                for asset in event_assets
+                for fact in self._event_facts(
+                    asset.event,
+                    asset.raw_ref,
+                    statuses={"active", "conflict"},
+                )
+            ]
+            + [
+                fact
+                for asset in turn_assets
+                for fact in self._turn_facts(asset.event, asset.turn)
+            ],
+            semantic_scores=fact_semantic_scores,
+        )
         cards: list[ProjectedCard] = []
+        for asset in event_assets:
+            cards.append(
+                self._event_card(
+                    asset.retrieved,
+                    asset.event,
+                    asset.summary,
+                    asset.raw_ref,
+                    asset.turns,
+                    parent_context=True,
+                )
+            )
+            cards.extend(
+                self._fact_cards(
+                    asset.retrieved,
+                    asset.event,
+                    asset.raw_ref,
+                    fact_scoring=fact_scoring,
+                    statuses={"active", "conflict"},
+                    projection_source="event",
+                    independent_score=True,
+                )
+            )
+        for asset in turn_assets:
+            cards.append(self._turn_card(asset.retrieved, asset.event, asset.turn))
+            cards.extend(
+                self._fact_cards_for_turn(
+                    asset.retrieved,
+                    asset.event,
+                    asset.turn,
+                    fact_scoring=fact_scoring,
+                    independent_score=True,
+                )
+            )
+            tool_card = self._tool_evidence_card(asset.retrieved, asset.event, asset.turn)
+            if tool_card is not None:
+                cards.append(tool_card)
+            cards.extend(
+                self._source_span_cards_for_turn(asset.retrieved, asset.event, asset.turn)
+            )
+        return _rank_cards(_dedupe_cards(cards, retrieved_by_id))
+
+    def _event_projection_assets(
+        self,
+        retrieved_events: Sequence[RetrievedMemoryEvent],
+    ) -> tuple[_EventProjectionAsset, ...]:
+        assets: list[_EventProjectionAsset] = []
         for retrieved in retrieved_events:
             event = self._event(retrieved.event_id)
             if event is None:
                 continue
-            summary = self._summary(event)
             raw_ref = self._raw_ref(event)
-            turns = self._turns(raw_ref)
-            cards.append(self._event_card(retrieved, event, summary, raw_ref, turns))
+            assets.append(
+                _EventProjectionAsset(
+                    retrieved=retrieved,
+                    event=event,
+                    summary=self._summary(event),
+                    raw_ref=raw_ref,
+                    turns=tuple(self._turns(raw_ref)),
+                )
+            )
+        return tuple(assets)
+
+    def _turn_projection_assets(
+        self,
+        retrieved_turns: Sequence[RetrievedCanonicalTurn],
+    ) -> tuple[_TurnProjectionAsset, ...]:
+        assets: list[_TurnProjectionAsset] = []
         for retrieved in retrieved_turns:
             event = self._event(retrieved.event_id)
             turn = self._turn(retrieved.turn_id)
             if event is None or turn is None:
                 continue
-            cards.append(self._turn_card(retrieved, event, turn))
-            cards.extend(self._fact_cards_for_turn(retrieved, event, turn))
-            tool_card = self._tool_evidence_card(retrieved, event, turn)
-            if tool_card is not None:
-                cards.append(tool_card)
-            cards.extend(self._source_span_cards_for_turn(retrieved, event, turn))
-        return _rank_cards(_dedupe_cards(cards, retrieved_by_id))
+            assets.append(_TurnProjectionAsset(retrieved=retrieved, event=event, turn=turn))
+        return tuple(assets)
 
     def _event_card(
         self,
@@ -114,39 +307,35 @@ class CardProjectionService:
         summary: EventSummary | None,
         raw_ref: RawEventContextRef | None,
         turns: Sequence[CanonicalTurn],
+        *,
+        parent_context: bool = False,
     ) -> ProjectedCard:
         summary_text = summary.text.strip() if summary is not None else ""
-        full_text_ref = raw_ref.raw_context_ref_id if raw_ref is not None and turns else None
-        full_tokens = _turn_tokens(turns)
         summary_tokens = _tokens(summary_text)
         preview = summary_text or _turn_preview(turns) or f"MemoryEvent {event.event_index}"
         depths: list[CardDepth] = []
-        if full_text_ref is not None:
-            depths.append("full")
         if summary_text:
             depths.append("summary")
-        depths.extend(["preview", "stub", "omit"])
+        depths.append("omit")
+        token_cost_by_depth = {"omit": 0}
+        if summary_text:
+            token_cost_by_depth["summary"] = summary_tokens
         return ProjectedCard(
             card_id=f"event:{event.event_id}",
             card_kind="event",
             origin_event_id=event.event_id,
             title=_clip(summary_text or f"MemoryEvent {event.event_index}", 96),
             preview_text=_clip(preview, 600),
-            full_text_ref=full_text_ref,
+            full_text_ref=None,
             source_refs=raw_ref.source_refs if raw_ref is not None else (),
             backing_turn_ids=raw_ref.canonical_turn_ids if raw_ref is not None else (),
             available_depths=tuple(dict.fromkeys(depths)),
-            token_cost_by_depth={
-                "full": full_tokens,
-                "summary": summary_tokens,
-                "preview": min(summary_tokens or full_tokens, 80),
-                "stub": 8,
-                "omit": 0,
-            },
+            token_cost_by_depth=token_cost_by_depth,
             retrieval_score=retrieved.event_score,
             score_breakdown=_score_breakdown(retrieved),
             provenance={
-                "projection": "event",
+                "projection": "event_parent" if parent_context else "event",
+                **({"role": "parent_context"} if parent_context else {}),
                 "summary_id": event.summary_id,
                 "raw_context_ref_id": event.raw_context_ref_id,
                 "summary_status": getattr(summary, "summary_status", None),
@@ -160,25 +349,22 @@ class CardProjectionService:
         retrieved: RetrievedMemoryEvent,
         event: MemoryEvent,
         raw_ref: RawEventContextRef | None,
+        *,
+        fact_scoring: _FactScoringContext,
+        statuses: set[str] | None = None,
+        projection_source: str = "event",
+        independent_score: bool = False,
     ) -> list[ProjectedCard]:
-        if raw_ref is None or not hasattr(self.store, "list_fact_records"):
-            return []
-        turn_ids = set(raw_ref.canonical_turn_ids)
-        source_refs = set(raw_ref.source_refs)
-        facts = list(self.store.list_fact_records(session_id=event.session_id) or [])
         cards: list[ProjectedCard] = []
-        for fact in facts:
-            if not isinstance(fact, FactRecord):
-                continue
-            if fact.status not in {"active", "candidate", "conflict"}:
-                continue
-            if event.conversation_id and fact.conversation_id not in {event.conversation_id, None}:
-                continue
-            if not (turn_ids & set(fact.source_turn_ids) or source_refs & set(fact.source_refs)):
-                continue
+        for fact in self._event_facts(event, raw_ref, statuses=statuses):
             text = fact.what.strip()
             if not text:
                 continue
+            score, fact_breakdown = fact_scoring.score(
+                fact=fact,
+                parent_score=retrieved.event_score,
+                enabled=independent_score,
+            )
             cards.append(
                 ProjectedCard(
                     card_id=f"fact:{fact.fact_id}",
@@ -190,10 +376,11 @@ class CardProjectionService:
                     backing_turn_ids=fact.source_turn_ids,
                     available_depths=("full", "stub", "omit"),
                     token_cost_by_depth={"full": _tokens(text), "stub": 8, "omit": 0},
-                    retrieval_score=retrieved.event_score,
-                    score_breakdown=_score_breakdown(retrieved),
+                    retrieval_score=score,
+                    score_breakdown={**_score_breakdown(retrieved), **fact_breakdown},
                     provenance={
                         "projection": "fact",
+                        "projection_sources": [projection_source],
                         "fact_id": fact.fact_id,
                         "fact_type": fact.fact_type,
                         "fact_status": fact.status,
@@ -246,23 +433,20 @@ class CardProjectionService:
         retrieved: RetrievedCanonicalTurn,
         event: MemoryEvent,
         turn: CanonicalTurn,
+        *,
+        fact_scoring: _FactScoringContext,
+        independent_score: bool = False,
     ) -> list[ProjectedCard]:
-        if not hasattr(self.store, "list_fact_records"):
-            return []
-        facts = list(self.store.list_fact_records(session_id=event.session_id) or [])
         cards: list[ProjectedCard] = []
-        for fact in facts:
-            if not isinstance(fact, FactRecord):
-                continue
-            if fact.status not in {"active", "candidate", "conflict"}:
-                continue
-            if event.conversation_id and fact.conversation_id not in {event.conversation_id, None}:
-                continue
-            if turn.turn_id not in set(fact.source_turn_ids):
-                continue
+        for fact in self._turn_facts(event, turn):
             text = fact.what.strip()
             if not text:
                 continue
+            score, fact_breakdown = fact_scoring.score(
+                fact=fact,
+                parent_score=retrieved.turn_score,
+                enabled=independent_score,
+            )
             cards.append(
                 ProjectedCard(
                     card_id=f"fact:{fact.fact_id}",
@@ -274,10 +458,11 @@ class CardProjectionService:
                     backing_turn_ids=fact.source_turn_ids,
                     available_depths=("full", "stub", "omit"),
                     token_cost_by_depth={"full": _tokens(text), "stub": 8, "omit": 0},
-                    retrieval_score=retrieved.turn_score,
-                    score_breakdown=_turn_score_breakdown(retrieved),
+                    retrieval_score=score,
+                    score_breakdown={**_turn_score_breakdown(retrieved), **fact_breakdown},
                     provenance={
                         "projection": "fact",
+                        "projection_sources": ["turn"],
                         "fact_id": fact.fact_id,
                         "fact_type": fact.fact_type,
                         "fact_status": fact.status,
@@ -288,6 +473,51 @@ class CardProjectionService:
                 )
             )
         return cards
+
+    def _event_facts(
+        self,
+        event: MemoryEvent,
+        raw_ref: RawEventContextRef | None,
+        *,
+        statuses: set[str] | None = None,
+    ) -> tuple[FactRecord, ...]:
+        if raw_ref is None or not hasattr(self.store, "list_fact_records"):
+            return ()
+        turn_ids = set(raw_ref.canonical_turn_ids)
+        source_refs = set(raw_ref.source_refs)
+        allowed_statuses = statuses or {"active", "candidate", "conflict"}
+        out: list[FactRecord] = []
+        for fact in self.store.list_fact_records(session_id=event.session_id) or []:
+            if not isinstance(fact, FactRecord):
+                continue
+            if fact.status not in allowed_statuses:
+                continue
+            if event.conversation_id and fact.conversation_id not in {event.conversation_id, None}:
+                continue
+            if not (turn_ids & set(fact.source_turn_ids) or source_refs & set(fact.source_refs)):
+                continue
+            out.append(fact)
+        return tuple(out)
+
+    def _turn_facts(
+        self,
+        event: MemoryEvent,
+        turn: CanonicalTurn,
+    ) -> tuple[FactRecord, ...]:
+        if not hasattr(self.store, "list_fact_records"):
+            return ()
+        out: list[FactRecord] = []
+        for fact in self.store.list_fact_records(session_id=event.session_id) or []:
+            if not isinstance(fact, FactRecord):
+                continue
+            if fact.status not in {"active", "candidate", "conflict"}:
+                continue
+            if event.conversation_id and fact.conversation_id not in {event.conversation_id, None}:
+                continue
+            if turn.turn_id not in set(fact.source_turn_ids):
+                continue
+            out.append(fact)
+        return tuple(out)
 
     def _tool_card(
         self,
@@ -516,6 +746,10 @@ def _score_breakdown(retrieved: RetrievedMemoryEvent) -> dict[str, object]:
         "related_from_event_id": getattr(retrieved, "related_from_event_id", None),
         "relation_type": getattr(retrieved, "relation_type", None),
         "relation_confidence": getattr(retrieved, "relation_confidence", 0.0),
+        "retrieval_index_used": getattr(retrieved, "retrieval_index_used", False),
+        "retrieval_text_hash": getattr(retrieved, "retrieval_text_hash", ""),
+        "source_fact_count": getattr(retrieved, "source_fact_count", 0),
+        "candidate_origin": getattr(retrieved, "candidate_origin", "anchor_window"),
     }
 
 
@@ -531,6 +765,141 @@ def _turn_score_breakdown(retrieved: RetrievedCanonicalTurn) -> dict[str, object
     }
 
 
+def _fact_card_score(
+    *,
+    query_text: str,
+    fact: FactRecord,
+    parent_score: float,
+    enabled: bool,
+    semantic_score: float = 0.0,
+    bm25_score: float = 0.0,
+) -> tuple[float, dict[str, object]]:
+    if not enabled:
+        return parent_score, {
+            "parent_score": parent_score,
+            "fact_scoring_enabled": False,
+        }
+    semantic_score = _clamp01(semantic_score)
+    bm25_score = _clamp01(bm25_score)
+    relevance = max(semantic_score, bm25_score)
+    quality = _fact_quality(fact)
+    score = (
+        0.65 * relevance
+        + 0.25 * _clamp01(parent_score)
+        + 0.10 * quality
+    )
+    return _clamp01(score), {
+        "fact_scoring_enabled": True,
+        "fact_relevance": relevance,
+        "fact_semantic_score": semantic_score,
+        "fact_bm25_score": bm25_score,
+        "parent_score": parent_score,
+        "fact_quality": quality,
+        "fact_score_formula": (
+            "0.65*max(semantic_score,bm25_score)+0.25*parent_score+0.10*fact_quality"
+        ),
+    }
+
+
+def _fact_scoring_text(fact: FactRecord) -> str:
+    return " ".join(
+        part
+        for part in (
+            fact.fact_type,
+            fact.subject,
+            fact.verb,
+            fact.object,
+            fact.what,
+            " ".join(fact.source_refs),
+        )
+        if part
+    )
+
+
+def _fact_quality(fact: FactRecord) -> float:
+    values = [
+        value
+        for value in (_optional_float(fact.confidence), _optional_float(fact.importance))
+        if value is not None
+    ]
+    if not values:
+        return 0.5
+    return max(0.0, min(1.0, sum(values) / len(values)))
+
+
+def _optional_float(raw: object) -> float | None:
+    try:
+        return max(0.0, min(1.0, float(raw)))
+    except (TypeError, ValueError):
+        return None
+
+
+def _tokens_for_scoring(text: str) -> tuple[str, ...]:
+    return tuple(token.lower() for token in _TOKEN_RE.findall(text or ""))
+
+
+def _bm25_scores(query_text: str, fact_texts: Mapping[str, str]) -> dict[str, float]:
+    query_terms = _tokens_for_scoring(query_text)
+    if not query_terms or not fact_texts:
+        return {}
+    doc_terms = {
+        fact_id: _tokens_for_scoring(text)
+        for fact_id, text in fact_texts.items()
+    }
+    doc_terms = {fact_id: terms for fact_id, terms in doc_terms.items() if terms}
+    if not doc_terms:
+        return {}
+
+    doc_count = len(doc_terms)
+    avgdl = sum(len(terms) for terms in doc_terms.values()) / max(1, doc_count)
+    dfs: Counter[str] = Counter()
+    for terms in doc_terms.values():
+        dfs.update(set(terms))
+
+    raw_scores: dict[str, float] = {}
+    for fact_id, terms in doc_terms.items():
+        counts = Counter(terms)
+        doc_len = len(terms)
+        score = 0.0
+        for term in query_terms:
+            df = dfs.get(term, 0)
+            if df <= 0:
+                continue
+            idf = math.log(1.0 + (doc_count - df + 0.5) / (df + 0.5))
+            tf = counts.get(term, 0)
+            if tf <= 0:
+                continue
+            denom = tf + _BM25_K1 * (
+                1.0 - _BM25_B + _BM25_B * doc_len / max(avgdl, 1e-12)
+            )
+            score += idf * (tf * (_BM25_K1 + 1.0)) / denom
+        raw_scores[fact_id] = score
+
+    max_score = max(raw_scores.values(), default=0.0)
+    if max_score <= 0.0:
+        return {fact_id: 0.0 for fact_id in fact_texts}
+    return {fact_id: _clamp01(score / max_score) for fact_id, score in raw_scores.items()}
+
+
+def _coerce_score_map(raw: object) -> dict[str, float]:
+    if not isinstance(raw, Mapping):
+        return {}
+    out: dict[str, float] = {}
+    for key, value in raw.items():
+        try:
+            out[str(key)] = _clamp01(float(value))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _clamp01(value: object) -> float:
+    try:
+        return max(0.0, min(1.0, float(value)))
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def _dedupe_cards(
     cards: Sequence[ProjectedCard],
     retrieved_by_id: dict[str, RetrievedMemoryEvent],
@@ -541,8 +910,25 @@ def _dedupe_cards(
         if existing is None or _card_sort_key(card, retrieved_by_id) < _card_sort_key(
             existing, retrieved_by_id
         ):
-            by_id[card.card_id] = card
+            by_id[card.card_id] = _merge_duplicate_card(existing, card) if existing else card
+        elif existing is not None and card.card_kind == "fact":
+            by_id[card.card_id] = _merge_duplicate_card(existing, card)
     return list(by_id.values())
+
+
+def _merge_duplicate_card(existing: ProjectedCard, candidate: ProjectedCard) -> ProjectedCard:
+    if existing.card_kind != "fact" or candidate.card_kind != "fact":
+        return candidate
+    chosen = candidate if candidate.retrieval_score > existing.retrieval_score else existing
+    sources = []
+    for card in (existing, candidate):
+        raw = card.provenance.get("projection_sources")
+        if isinstance(raw, list | tuple):
+            sources.extend(str(item) for item in raw)
+    merged_sources = list(dict.fromkeys(sources))
+    provenance = dict(chosen.provenance)
+    provenance["projection_sources"] = merged_sources
+    return dataclasses.replace(chosen, provenance=provenance)
 
 
 def _rank_cards(cards: Sequence[ProjectedCard]) -> tuple[ProjectedCard, ...]:
@@ -585,10 +971,6 @@ def _representation_options(card: ProjectedCard) -> tuple[str, ...]:
     if card.card_kind == "source_span":
         return ("add", "remove", "inspect")
     return ("add", "remove")
-
-
-def _turn_tokens(turns: Sequence[CanonicalTurn]) -> int:
-    return sum(_tokens(_turn_text(turn)) for turn in turns)
 
 
 def _turn_preview(turns: Sequence[CanonicalTurn]) -> str:

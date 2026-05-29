@@ -37,6 +37,10 @@ class RetrievedMemoryEvent:
     related_from_event_id: str | None = None
     relation_type: str | None = None
     relation_confidence: float = 0.0
+    retrieval_index_used: bool = False
+    retrieval_text_hash: str = ""
+    source_fact_count: int = 0
+    candidate_origin: str = "anchor_window"
 
     def as_dict(self) -> JsonDict:
         data = dataclasses.asdict(self)

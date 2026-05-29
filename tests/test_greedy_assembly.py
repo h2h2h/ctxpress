@@ -7,7 +7,7 @@ from ctxpress.recipe.model import AtomId, Depth, Level
 from ctxpress.retrieval.models import CandidateSet, RetrievedMemoryEvent
 
 
-def test_greedy_prefers_full_then_downgrades_under_budget() -> None:
+def test_greedy_uses_event_summary_and_downgrades_other_cards_under_budget() -> None:
     cards = (
         _card(
             "event:first",
@@ -39,23 +39,25 @@ def test_greedy_prefers_full_then_downgrades_under_budget() -> None:
     plan = GreedyAssemblyPlanner().plan_cards(
         request_id="req-1",
         cards=cards,
-        budget=AssemblyBudget(context_window=100),
+        budget=AssemblyBudget(context_window=53),
     )
 
     assert [(item.card_id, item.depth, item.token_cost) for item in plan.items] == [
-        ("event:first", "full", 60),
+        ("event:first", "summary", 20),
         ("event:second", "summary", 25),
         ("tool_cluster:third", "stub", 8),
     ]
-    assert sum(item.token_cost for item in plan.items) == 93
-    assert plan.items[0].placement == "original"
+    assert sum(item.token_cost for item in plan.items) == 53
+    assert plan.items[0].placement == "manifest"
     assert plan.items[1].placement == "manifest"
     assert plan.items[2].placement == "manifest"
-    assert plan.decision_trace[1]["attempted_depths"] == ["full", "summary"]
-    assert plan.decision_trace[1]["blocked_depths"][0]["reason"] == "exceeds_remaining_budget"
+    assert plan.decision_trace[0]["attempted_depths"] == ["summary"]
+    assert "full" not in plan.decision_trace[0]["attempted_depths"]
+    assert plan.decision_trace[2]["attempted_depths"] == ["full", "stub"]
+    assert plan.decision_trace[2]["blocked_depths"][0]["reason"] == "exceeds_remaining_budget"
 
 
-def test_raw_unavailable_full_is_downgraded_to_summary() -> None:
+def test_event_full_depth_is_never_attempted() -> None:
     card = _card(
         "event:no-raw",
         "event",
@@ -72,11 +74,8 @@ def test_raw_unavailable_full_is_downgraded_to_summary() -> None:
     )
 
     assert plan.items[0].depth == "summary"
-    assert plan.decision_trace[0]["blocked_depths"][0] == {
-        "depth": "full",
-        "reason": "full_source_unavailable",
-        "token_cost": 30,
-    }
+    assert plan.decision_trace[0]["attempted_depths"] == ["summary"]
+    assert plan.decision_trace[0]["blocked_depths"] == []
 
 
 def test_tool_cluster_never_uses_summary_depth() -> None:
@@ -243,7 +242,7 @@ def test_phase_four_sort_uses_card_score_before_parent_event_rank() -> None:
 
     assert [(item.card_id, item.depth) for item in plan.items] == [
         ("turn:lower-parent:important", "summary"),
-        ("event:high-parent", "preview"),
+        ("event:high-parent", "omit"),
     ]
 
 
@@ -304,6 +303,79 @@ def test_protected_recent_turn_cards_are_omitted_without_spending_budget() -> No
     assert plan.decision_trace[0]["protected_turn_overlap"] == ["turn-recent"]
     assert plan.decision_trace[1]["remaining_before"] == 50
     assert plan.materialization_policy["protected_turn_ids"] == ["turn-recent"]
+
+
+def test_path_b_parent_event_summary_is_implicit_and_not_ranked_alone() -> None:
+    parent = _card(
+        "event:event-1",
+        "event",
+        score=0.20,
+        rank=1,
+        depths=("summary", "omit"),
+        costs={"summary": 10, "omit": 0},
+        provenance={"projection": "event_parent", "role": "parent_context"},
+    )
+    child = _card(
+        "turn:event-1:turn-1",
+        "turn",
+        score=0.90,
+        rank=1,
+        full_text_ref="turn:turn-1",
+        costs={"full": 30, "summary": 12, "preview": 6, "stub": 4, "omit": 0},
+    )
+    unrelated_parent = _card(
+        "event:event-2",
+        "event",
+        score=0.99,
+        rank=2,
+        depths=("summary", "omit"),
+        costs={"summary": 10, "omit": 0},
+        provenance={"projection": "event_parent", "role": "parent_context"},
+    )
+
+    plan = GreedyAssemblyPlanner().plan_cards(
+        request_id="req-parent",
+        cards=(unrelated_parent, parent, child),
+        budget=AssemblyBudget(context_window=40),
+    )
+
+    assert [(item.card_id, item.depth, item.token_cost) for item in plan.items] == [
+        ("event:event-1", "summary", 10),
+        ("turn:event-1:turn-1", "full", 30),
+    ]
+    assert plan.items[0].reason == "implicit parent summary for selected child"
+    assert all(item.card_id != "event:event-2" for item in plan.items)
+
+
+def test_path_b_child_omits_when_parent_summary_cannot_fit() -> None:
+    parent = _card(
+        "event:event-1",
+        "event",
+        score=0.20,
+        rank=1,
+        depths=("summary", "omit"),
+        costs={"summary": 20, "omit": 0},
+        provenance={"projection": "event_parent", "role": "parent_context"},
+    )
+    child = _card(
+        "fact:event-1:decision",
+        "fact",
+        score=0.90,
+        rank=1,
+        depths=("full", "stub", "omit"),
+        costs={"full": 15, "stub": 4, "omit": 0},
+    )
+
+    plan = GreedyAssemblyPlanner().plan_cards(
+        request_id="req-parent-budget",
+        cards=(parent, child),
+        budget=AssemblyBudget(context_window=10),
+    )
+
+    assert [(item.card_id, item.depth) for item in plan.items] == [
+        ("fact:event-1:decision", "omit"),
+    ]
+    assert plan.decision_trace[0]["decision"] == "omitted_parent_summary_required"
 
 
 def test_recipe_compat_adapter_uses_backing_atoms_and_reports_skips() -> None:
@@ -370,6 +442,7 @@ def _card(
     costs: dict[str, int] | None = None,
     backing_atom_ids: tuple[str, ...] = (),
     backing_turn_ids: tuple[str, ...] = (),
+    provenance: dict[str, object] | None = None,
 ) -> ProjectedCard:
     return ProjectedCard(
         card_id=card_id,
@@ -386,4 +459,5 @@ def _card(
         or {"full": 40, "summary": 12, "preview": 6, "stub": 4, "omit": 0},
         retrieval_score=score,
         score_breakdown={"retrieval_rank": rank},
+        provenance=provenance or {},
     )

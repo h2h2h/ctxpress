@@ -69,6 +69,7 @@ class MemoryStore:
         self._fact_links: dict[str, object] = {}
         self._saved_recipes: dict[str, object] = {}
         self._staged_plans: dict[str, object] = {}
+        self._event_retrieval_indexes: dict[str, object] = {}
         self._segments_by_session: dict[str, list[object]] = {}
         self._semantic_units_by_session: dict[str, list[object]] = {}
 
@@ -240,6 +241,11 @@ class MemoryStore:
             }
         self._saved_recipes = _drop_by_session(self._saved_recipes, session_set)
         self._staged_plans = _drop_by_session(self._staged_plans, session_set)
+        self._event_retrieval_indexes = {
+            key: value
+            for key, value in self._event_retrieval_indexes.items()
+            if getattr(value, "session_id", None) not in session_set
+        }
         for session_id in session_ids:
             self._segments_by_session.pop(session_id, None)
 
@@ -481,6 +487,20 @@ class MemoryStore:
         import dataclasses
 
         self._staged_plans[staged_plan_id] = dataclasses.replace(plan, status=status)
+
+    def write_event_retrieval_index(self, index) -> None:
+        event_id = getattr(index, "event_id", "")
+        if event_id:
+            self._event_retrieval_indexes[str(event_id)] = index
+
+    def get_event_retrieval_index(self, event_id: str):
+        return self._event_retrieval_indexes.get(event_id)
+
+    def list_event_retrieval_indexes(self, session_id: str | None = None) -> list:
+        rows = list(self._event_retrieval_indexes.values())
+        if session_id is not None:
+            rows = [row for row in rows if getattr(row, "session_id", session_id) == session_id]
+        return sorted(rows, key=lambda row: getattr(row, "updated_at", 0.0) or 0.0, reverse=True)
 
 
 def _filter_artifacts(artifacts, *, sort_field: str, **filters) -> list:

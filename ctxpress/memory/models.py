@@ -191,6 +191,23 @@ class EventSummary:
 
 
 @dataclass(frozen=True)
+class EventRetrievalIndex:
+    event_id: str
+    summary_id: str
+    content_hash: str
+    source_fact_ids: tuple[str, ...] = ()
+    retrieval_text_hash: str = ""
+    embedding_ref: str | None = None
+    created_at: float = 0.0
+    updated_at: float = 0.0
+
+    def as_dict(self) -> JsonDict:
+        data = dataclasses.asdict(self)
+        data["source_fact_ids"] = list(self.source_fact_ids)
+        return data
+
+
+@dataclass(frozen=True)
 class RawEventContextRef:
     raw_context_ref_id: str
     event_id: str

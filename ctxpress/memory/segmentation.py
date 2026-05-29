@@ -39,6 +39,7 @@ from ctxpress.memory.models import (
     BoundaryDecision,
     CanonicalTurn,
     EmbeddingRecord,
+    EventRetrievalIndex,
     EventSummary,
     MemoryEvent,
     RawEventContextRef,
@@ -650,6 +651,12 @@ class MemoryEventBuilder:
                     content_hash=content_hash,
                     force_refresh=transitioned_to_closed or summary_content_changed,
                 )
+                await self._refresh_event_retrieval_index(
+                    event=event,
+                    turns=group,
+                    summary=summary,
+                    content_hash=content_hash,
+                )
                 if existing is None or getattr(existing, "status", None) != "closed":
                     closed_for_relation.append(event)
             events.append(event)
@@ -898,6 +905,49 @@ class MemoryEventBuilder:
             persisted.append(write_fact_with_lifecycle(self.store, record, now=now))
         _supersede_related_candidate_facts(self.store, persisted, candidate_facts, now=now)
         return tuple(persisted)
+
+    async def _refresh_event_retrieval_index(
+        self,
+        *,
+        event: MemoryEvent,
+        turns: Sequence[CanonicalTurn],
+        summary: EventSummary,
+        content_hash: str,
+    ) -> EventRetrievalIndex | None:
+        if not hasattr(self.store, "write_event_retrieval_index"):
+            return None
+        facts = _event_retrieval_facts(self.store, event.session_id, content_hash, turns)
+        text = _event_retrieval_text(summary, facts)
+        retrieval_text_hash = text_sha256(text)
+        source_fact_ids = tuple(fact.fact_id for fact in facts)
+        existing = (
+            self.store.get_event_retrieval_index(event.event_id)
+            if hasattr(self.store, "get_event_retrieval_index")
+            else None
+        )
+        if (
+            isinstance(existing, EventRetrievalIndex)
+            and existing.summary_id == summary.summary_id
+            and existing.content_hash == content_hash
+            and existing.source_fact_ids == source_fact_ids
+            and existing.retrieval_text_hash == retrieval_text_hash
+            and existing.embedding_ref
+        ):
+            return existing
+        embedding_ref = await self._embed_and_store(text)
+        now = self._clock()
+        index = EventRetrievalIndex(
+            event_id=event.event_id,
+            summary_id=summary.summary_id,
+            content_hash=content_hash,
+            source_fact_ids=source_fact_ids,
+            retrieval_text_hash=retrieval_text_hash,
+            embedding_ref=embedding_ref,
+            created_at=getattr(existing, "created_at", None) or now,
+            updated_at=now,
+        )
+        self.store.write_event_retrieval_index(index)
+        return index
 
     async def _embed_and_store(self, text: str) -> str:
         vector = (await self.embedding_provider.embed([text]))[0]
@@ -1214,6 +1264,59 @@ def _event_consolidated_facts(
         if turn_ids & set(fact.source_turn_ids):
             out.append(fact)
     return tuple(out)
+
+
+def _event_retrieval_facts(
+    store,
+    session_id: str,
+    content_hash: str,
+    turns: Sequence[CanonicalTurn],
+) -> tuple[FactRecord, ...]:
+    if not _store_supports_fact_records(store):
+        return ()
+    turn_index = {turn.turn_id: turn.turn_index for turn in turns}
+    turn_ids = set(turn_index)
+    facts: list[FactRecord] = []
+    for fact in store.list_fact_records(session_id=session_id) or []:
+        if not isinstance(fact, FactRecord):
+            continue
+        if fact.status not in {"active", "conflict"}:
+            continue
+        if fact.source_segment_id is not None or fact.content_hash != content_hash:
+            continue
+        if not (turn_ids & set(fact.source_turn_ids)):
+            continue
+        facts.append(fact)
+    return tuple(
+        sorted(
+            facts,
+            key=lambda fact: (
+                min((turn_index.get(turn_id, 999999) for turn_id in fact.source_turn_ids), default=999999),
+                fact.fact_id,
+            ),
+        )
+    )
+
+
+def _event_retrieval_text(
+    summary: EventSummary,
+    facts: Sequence[FactRecord],
+) -> str:
+    lines = [f"Summary: {summary.text.strip()}"]
+    if summary.keywords:
+        lines.append("Keywords: " + ", ".join(keyword for keyword in summary.keywords if keyword))
+    if facts:
+        lines.append("Facts:")
+        for fact in facts:
+            parts = [
+                str(fact.fact_type or "").strip(),
+                fact.subject.strip(),
+                fact.verb.strip(),
+                fact.object.strip(),
+                fact.what.strip(),
+            ]
+            lines.append("- " + " ".join(part for part in parts if part))
+    return "\n".join(line for line in lines if line.strip())
 
 
 def _supersede_related_candidate_facts(

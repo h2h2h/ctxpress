@@ -29,6 +29,7 @@ from ctxpress.memory.models import (
     BoundaryDecision,
     CanonicalTurn,
     EmbeddingRecord,
+    EventRetrievalIndex,
     EventSummary,
     MemoryEvent,
     RawEventContextRef,
@@ -99,8 +100,8 @@ def store(db_path: Path) -> SqliteStore:
     s.close()
 
 
-def test_fresh_db_creates_v10_schema(store: SqliteStore, db_path: Path) -> None:
-    assert store.user_version() == 10
+def test_fresh_db_creates_v11_schema(store: SqliteStore, db_path: Path) -> None:
+    assert store.user_version() == 11
     assert store.journal_mode().lower() == "wal"
     count = store._conn.execute(
         "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN "
@@ -109,12 +110,13 @@ def test_fresh_db_creates_v10_schema(store: SqliteStore, db_path: Path) -> None:
         "'block_sources','block_descriptors','summary_cache_refs','assembly_plans',"
         "'assembly_items','materialized_payloads','feedback_events','summary_artifacts',"
         "'semantic_candidates','semantic_blocks','saved_recipes','staged_plans','semantic_units',"
-        "'turn_topic_signals','memory_events','memory_event_turns','boundary_candidates',"
-        "'boundary_decisions','boundary_anchors','event_summaries','raw_event_context_refs',"
-        "'embedding_records','forwarded_payloads','memory_event_relations','fact_revisions')"
-    ).fetchone()[0]
-    assert count == 36
-    vrow = store._conn.execute("SELECT version FROM _schema_version WHERE version = 10").fetchone()
+            "'turn_topic_signals','memory_events','memory_event_turns','boundary_candidates',"
+            "'boundary_decisions','boundary_anchors','event_summaries','raw_event_context_refs',"
+            "'embedding_records','forwarded_payloads','memory_event_relations','fact_revisions',"
+            "'event_retrieval_indexes')"
+        ).fetchone()[0]
+    assert count == 37
+    vrow = store._conn.execute("SELECT version FROM _schema_version WHERE version = 11").fetchone()
     assert vrow is not None
 
 
@@ -225,7 +227,7 @@ def test_fresh_db_segment_tables_exist(store: SqliteStore) -> None:
     assert pk_cols == ["segment_id", "atom_id"]
 
 
-def test_v1_db_migrates_to_v10(db_path: Path) -> None:
+def test_v1_db_migrates_to_v11(db_path: Path) -> None:
     import sqlite3
 
     conn = sqlite3.connect(str(db_path))
@@ -255,7 +257,7 @@ def test_v1_db_migrates_to_v10(db_path: Path) -> None:
     conn.close()
 
     s = SqliteStore(db_path)
-    assert s.user_version() == 10
+    assert s.user_version() == 11
 
     event_count = s._conn.execute("SELECT count(*) FROM events").fetchone()[0]
     assert event_count == 1
@@ -272,12 +274,12 @@ def test_v1_db_migrates_to_v10(db_path: Path) -> None:
     feedback_cols = s._conn.execute("PRAGMA table_info(feedback_events)").fetchall()
     assert len(feedback_cols) > 0, "feedback_events table not created during migration"
 
-    vrow = s._conn.execute("SELECT version FROM _schema_version WHERE version = 10").fetchone()
+    vrow = s._conn.execute("SELECT version FROM _schema_version WHERE version = 11").fetchone()
     assert vrow is not None
     s.close()
 
 
-def test_v2_db_migrates_to_v10_preserves_recipes(db_path: Path) -> None:
+def test_v2_db_migrates_to_v11_preserves_recipes(db_path: Path) -> None:
     import sqlite3
 
     conn = sqlite3.connect(str(db_path))
@@ -315,7 +317,7 @@ def test_v2_db_migrates_to_v10_preserves_recipes(db_path: Path) -> None:
     conn.close()
 
     s = SqliteStore(db_path)
-    assert s.user_version() == 10
+    assert s.user_version() == 11
     recipe_count = s._conn.execute("SELECT count(*) FROM recipes").fetchone()[0]
     assert recipe_count == 1
     summary_cols = s._conn.execute("PRAGMA table_info(summary_cache)").fetchall()
@@ -366,7 +368,7 @@ def test_existing_v3_db_backfills_architecture_contract_tables(db_path: Path) ->
     conn.close()
 
     s = SqliteStore(db_path)
-    assert s.user_version() == 10
+    assert s.user_version() == 11
     assert s._conn.execute("PRAGMA table_info(segments)").fetchall()
     assert s._conn.execute("PRAGMA table_info(segment_atoms)").fetchall()
     assert s._conn.execute("PRAGMA table_info(source_refs)").fetchall()
@@ -390,7 +392,7 @@ def test_existing_v4_db_backfills_m6_feedback_tables(db_path: Path) -> None:
     conn.close()
 
     s = SqliteStore(db_path)
-    assert s.user_version() == 10
+    assert s.user_version() == 11
     assert s._conn.execute("PRAGMA table_info(feedback_events)").fetchall()
     assert s._conn.execute("PRAGMA table_info(summary_artifacts)").fetchall()
     assert s._conn.execute("PRAGMA table_info(semantic_candidates)").fetchall()
@@ -428,7 +430,7 @@ def test_existing_v6_db_backfills_memory_event_tables(db_path: Path) -> None:
     conn.close()
 
     s = SqliteStore(db_path)
-    assert s.user_version() == 10
+    assert s.user_version() == 11
     assert s._conn.execute("PRAGMA table_info(memory_events)").fetchall()
     canonical_cols = {row[1] for row in s._conn.execute("PRAGMA table_info(canonical_turns)")}
     assert "request_id" in canonical_cols
@@ -662,6 +664,16 @@ def test_memory_event_repository_round_trip(store: SqliteStore) -> None:
         payload_refs=("payload:req-1",),
         created_at=2.6,
     )
+    retrieval_index = EventRetrievalIndex(
+        event_id="event-1",
+        summary_id="summary-1",
+        content_hash="hash-summary-1",
+        source_fact_ids=("fact-1", "fact-2"),
+        retrieval_text_hash="hash-retrieval-text",
+        embedding_ref="emb:signal-1",
+        created_at=2.7,
+        updated_at=2.8,
+    )
 
     store.write_canonical_turn(turn1)
     store.write_canonical_turn(turn2)
@@ -672,6 +684,7 @@ def test_memory_event_repository_round_trip(store: SqliteStore) -> None:
     store.write_memory_event(event, turn_ids=("turn-1", "turn-2"))
     store.write_boundary_anchor(anchor)
     store.write_event_summary(summary)
+    store.write_event_retrieval_index(retrieval_index)
     store.write_raw_event_context_ref(raw_ref)
 
     assert store.get_canonical_turn("turn-1") == turn1
@@ -686,6 +699,8 @@ def test_memory_event_repository_round_trip(store: SqliteStore) -> None:
     assert store.list_memory_event_turn_ids("event-1") == ("turn-1", "turn-2")
     assert store.get_boundary_anchor("anchor-1") == anchor
     assert store.get_event_summary("summary-1") == summary
+    assert store.get_event_retrieval_index("event-1") == retrieval_index
+    assert store.list_event_retrieval_indexes("sess-memory") == [retrieval_index]
     assert store.get_raw_event_context_ref("rawctx-1") == raw_ref
 
 
@@ -752,6 +767,14 @@ def test_delete_sessions_cleans_memory_event_artifacts(store: SqliteStore) -> No
         event_id="event-delete",
         canonical_turn_ids=("turn-delete",),
     )
+    retrieval_index = EventRetrievalIndex(
+        event_id="event-delete",
+        summary_id="summary-delete",
+        content_hash="hash-delete",
+        source_fact_ids=(),
+        retrieval_text_hash="hash-delete-index",
+        embedding_ref="emb-delete",
+    )
 
     store.write_canonical_turn(turn)
     store.write_embedding_record(embedding)
@@ -761,6 +784,7 @@ def test_delete_sessions_cleans_memory_event_artifacts(store: SqliteStore) -> No
     store.write_memory_event(event, turn_ids=("turn-delete",))
     store.write_boundary_anchor(anchor)
     store.write_event_summary(summary)
+    store.write_event_retrieval_index(retrieval_index)
     store.write_raw_event_context_ref(raw_ref)
 
     store.delete_sessions(["sess-delete-memory"])
@@ -774,6 +798,7 @@ def test_delete_sessions_cleans_memory_event_artifacts(store: SqliteStore) -> No
     assert store.list_memory_event_turn_ids("event-delete") == ()
     assert store.get_boundary_anchor("anchor-delete") is None
     assert store.get_event_summary("summary-delete") is None
+    assert store.get_event_retrieval_index("event-delete") is None
     assert store.get_raw_event_context_ref("raw-delete") is None
 
 
