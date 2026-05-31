@@ -1,4 +1,4 @@
-"""REST API routes for the Web UI backend."""
+"""REST API routes for the ctxpress control backend."""
 
 from __future__ import annotations
 
@@ -9,8 +9,6 @@ import logging
 import time
 import uuid
 from dataclasses import dataclass, replace
-from pathlib import Path
-
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
@@ -2780,37 +2778,6 @@ def register_hitl_routes(app, config: Config, coordinator, latch) -> None:
             },
             200,
         )
-
-
-def mount_ui(app) -> None:
-    static_dir = Path(__file__).parent / "static" / "dist"
-    if static_dir.is_dir() and any(static_dir.iterdir()):
-        from fastapi.staticfiles import StaticFiles
-
-        app.mount("/_ui", StaticFiles(directory=str(static_dir), html=True), name="ui")
-    else:
-
-        @app.get("/_ui/{path:path}")
-        async def ui_placeholder(path: str = ""):
-            return JSONResponse(
-                {"status": "unavailable", "message": "Web UI not built yet (Phase 1.5 M3)"},
-                503,
-            )
-
-        @app.get("/_ui")
-        async def ui_root():
-            return JSONResponse(
-                {"status": "unavailable", "message": "Web UI not built yet (Phase 1.5 M3)"},
-                503,
-            )
-
-
-def register_root_redirect(app) -> None:
-    from fastapi.responses import RedirectResponse
-
-    @app.get("/")
-    async def root_redirect():
-        return RedirectResponse(url="/_ui/")
 
 
 def _find_turn(store, turn_id: str):

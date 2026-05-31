@@ -555,7 +555,7 @@ def test_memory_event_repository_round_trip(store: SqliteStore) -> None:
         timestamp=1.0,
         user_text="先熟悉 ctxpress 项目",
         assistant_text="已阅读项目结构",
-        tool_outline="Read README.md",
+        tool_outline="Read ctxpress/cli.py",
         source_refs=("src:readme",),
         content_hash="hash-turn-1",
         metadata={"provider": "anthropic"},

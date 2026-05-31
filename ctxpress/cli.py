@@ -1,7 +1,7 @@
 """Command-line entry point.
 
-ctxpress              # proxy + web + auto-open browser
-ctxpress proxy        # proxy + web backend, no browser
+ctxpress              # proxy + TUI API backend
+ctxpress proxy        # proxy + TUI API backend
 ctxpress proxy --status  # same, with ANSI status line
 ctxpress tui          # terminal UI for a running ctxpress backend
 ctxpress tui --demo   # terminal UI with stable demo DTOs
@@ -16,7 +16,6 @@ import contextlib
 import logging
 import os
 import sys
-import webbrowser
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -56,15 +55,10 @@ def build_parser() -> argparse.ArgumentParser:
         description="Lightweight, proxy-mode context observability for LLM agents.",
     )
     _add_common_flags(parser)
-    parser.add_argument(
-        "--no-open",
-        action="store_true",
-        help="Do not auto-open the browser (default command only).",
-    )
 
     sub = parser.add_subparsers(dest="command")
 
-    proxy_p = sub.add_parser("proxy", help="Run proxy + web backend (no browser).")
+    proxy_p = sub.add_parser("proxy", help="Run proxy + TUI API backend.")
     _add_common_flags(proxy_p)
     proxy_p.add_argument(
         "--status",
@@ -140,7 +134,6 @@ async def _run_server(
     bus: EventBus,
     store,
     *,
-    open_browser: bool = False,
     show_status: bool = False,
 ) -> None:
     app = create_app(cfg, bus, store)
@@ -181,21 +174,6 @@ async def _run_server(
         mem = store._mem if hasattr(store, "_mem") else store
         status_task = asyncio.create_task(run_status_line(cfg, mem), name="ctxpress-status")
 
-    opened = False
-
-    async def _maybe_open() -> None:
-        nonlocal opened
-        if opened:
-            return
-        await asyncio.sleep(0.5)
-        if server.started and not opened:
-            opened = True
-            webbrowser.open(f"http://{cfg.listen.host}:{cfg.listen.port}/_ui/")
-
-    open_task: asyncio.Task | None = None
-    if open_browser:
-        open_task = asyncio.create_task(_maybe_open(), name="ctxpress-browser")
-
     try:
         await server.serve()
     finally:
@@ -203,12 +181,6 @@ async def _run_server(
             status_task.cancel()
             try:
                 await status_task
-            except asyncio.CancelledError:
-                pass
-        if open_task:
-            open_task.cancel()
-            try:
-                await open_task
             except asyncio.CancelledError:
                 pass
         bridge_task.cancel()
@@ -270,14 +242,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     bus = EventBus()
     store = create_store(cfg)
 
-    open_browser = args.command != "proxy" and not args.no_open
     show_status = getattr(args, "status", False)
 
     pid_file = Path(args.pid_file).expanduser().resolve() if args.pid_file else None
     with _pid_file_guard(pid_file):
         try:
             asyncio.run(
-                _run_server(cfg, bus, store, open_browser=open_browser, show_status=show_status)
+                _run_server(cfg, bus, store, show_status=show_status)
             )
         except KeyboardInterrupt:
             return 130

@@ -3258,8 +3258,7 @@ class WriteAheadStore:
     blocks on disk I/O.
 
     Cold start: on ``__init__``, the most recent *warmup_events* are loaded
-    from SqliteStore into MemoryStore so the Web UI is not blank after a
-    restart.
+    from SqliteStore into MemoryStore so the TUI is not blank after a restart.
     """
 
     def __init__(

@@ -6,7 +6,6 @@ build-backend = "hatchling.build"
 name = "ctxpress"
 version = "0.3.0"
 description = "Lightweight proxy-mode context observability and HITL context editing for LLM agents"
-readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
 authors = [{ name = "ctxpress contributors" }]
@@ -62,17 +61,6 @@ Issues = "https://github.com/your-org/ctxpress/issues"
 
 [tool.hatch.build.targets.wheel]
 packages = ["ctxpress"]
-force-include = { "ctxpress/web/static/dist" = "ctxpress/web/static/dist" }
-
-[tool.hatch.build.targets.sdist]
-exclude = [
-    "frontend/node_modules",
-    "frontend/dist",
-    "ctxpress/web/static/dist",
-]
-
-[tool.hatch.build.hooks.custom]
-path = "build_hooks/frontend.py"
 
 [tool.ruff]
 line-length = 100

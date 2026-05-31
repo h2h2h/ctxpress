@@ -1,4 +1,4 @@
-"""Tests for Web UI REST API routes and proxy catch-all regression."""
+"""Tests for control REST API routes and proxy catch-all regression."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ from ctxpress.proxy.hold import PendingReview
 from ctxpress.proxy.server import create_app
 from ctxpress.recipe.model import AtomId, Level, Recipe, RecipeMetadata
 from ctxpress.store.memory import MemoryStore
-from ctxpress.web.routes import _inspector_source_tree_for_json_value
+from ctxpress.api.routes import _inspector_source_tree_for_json_value
 
 
 @pytest.fixture
@@ -236,7 +236,7 @@ def _anthropic_tool_linkage_raw() -> dict:
                     {
                         "type": "tool_result",
                         "tool_use_id": "toolu_1",
-                        "content": "README.md",
+                        "content": "ctxpress/cli.py",
                     },
                 ],
             },
@@ -1633,20 +1633,6 @@ def _latest_turn_id(store):
         if sess.turns:
             return sess.turns[-1].request_id
     return "unknown"
-
-
-def test_ui_placeholder_returns_503(client):
-    c, bus, store = client
-    r = c.get("/_ui")
-    assert r.status_code == 503
-    assert "not built yet" in r.json()["message"]
-
-
-def test_root_redirects_to_ui(client):
-    c, bus, store = client
-    r = c.get("/", follow_redirects=False)
-    assert r.status_code in (307, 308, 301, 302)
-    assert "/_ui/" in r.headers.get("location", "")
 
 
 def test_proxy_catchall_still_routes(client):

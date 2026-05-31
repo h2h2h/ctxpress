@@ -171,39 +171,22 @@ def create_app(config: Config, bus: EventBus, store=None) -> FastAPI:
     app.state.memory_retrieval = memory_retrieval
 
     # 1. Health check (first, for systemd probes)
-    from ctxpress.web.routes import register_health_routes
+    from ctxpress.api.routes import register_health_routes
 
     register_health_routes(app, config, bus, store)
 
-    # 2. Web UI: REST + WebSocket (before catch-all)
+    # 2. REST APIs for TUI/automation clients (before catch-all)
     if store is not None:
-        from ctxpress.web.routes import register_api_routes
+        from ctxpress.api.routes import register_api_routes
 
         register_api_routes(app, bus, store, config)
 
     # 2b. HITL control routes (always available, independent of store)
-    from ctxpress.web.routes import register_hitl_routes
+    from ctxpress.api.routes import register_hitl_routes
 
     register_hitl_routes(app, config, coordinator, latch)
 
-    from ctxpress.web.notify import WebSocketBroadcaster
-    from ctxpress.web.routes import mount_ui, register_root_redirect
-
-    broadcaster = WebSocketBroadcaster()
-    app.state.broadcaster = broadcaster
-    bus.add_callback(broadcaster.broadcast)
-
-    from ctxpress.web.ws import register_ws_routes
-
-    register_ws_routes(app, bus, broadcaster)
-
-    # 3. Static file mount /_ui/* (SPA fallback)
-    mount_ui(app)
-
-    # 4. Root redirect / → /_ui/
-    register_root_redirect(app)
-
-    # 5. Proxy catch-all (must be last)
+    # 3. Proxy catch-all (must be last)
     @app.api_route("/{path:path}", methods=_FORWARD_METHODS)
     async def catch_all(path: str, request: Request) -> Response:
         return await _dispatch(
